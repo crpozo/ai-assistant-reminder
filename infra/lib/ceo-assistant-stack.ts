@@ -1,0 +1,258 @@
+import * as path from 'node:path'
+import * as cdk from 'aws-cdk-lib'
+import { Construct } from 'constructs'
+import * as apigw from 'aws-cdk-lib/aws-apigatewayv2'
+import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers'
+import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations'
+import * as amplify from 'aws-cdk-lib/aws-amplify'
+import * as budgets from 'aws-cdk-lib/aws-budgets'
+import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
+import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
+import * as cognito from 'aws-cdk-lib/aws-cognito'
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb'
+import * as iam from 'aws-cdk-lib/aws-iam'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs'
+import * as logs from 'aws-cdk-lib/aws-logs'
+import * as s3 from 'aws-cdk-lib/aws-s3'
+import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment'
+
+export interface CeoAssistantStackProps extends cdk.StackProps {
+  /** Email that receives budget alerts. */
+  alertEmail: string
+  /** Monthly cost alert threshold in USD for the whole account. */
+  monthlyBudgetUsd: number
+  /**
+   * Host the web app on S3 + CloudFront. Off until AWS verifies the account
+   * (unverified accounts can't create CloudFront distributions).
+   */
+  withSite?: boolean
+  /**
+   * Bedrock (Amazon Ergo) and Polly are borrowed from another account through this role
+   * until this account gets Bedrock access.
+   */
+  ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
+}
+
+/** Prefix for SSM parameters holding third-party API keys (SecureString, created by hand). */
+const PARAM_PREFIX = '/ceo-assistant/'
+
+export class CeoAssistantStack extends cdk.Stack {
+  constructor(scope: Construct, id: string, props: CeoAssistantStackProps) {
+    super(scope, id, props)
+
+    // ---------- Data: one on-demand table, items keyed by user ----------
+    const table = new dynamodb.TableV2(this, 'Data', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
+      billing: dynamodb.Billing.onDemand(),
+      pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: false },
+      removalPolicy: cdk.RemovalPolicy.RETAIN, // keep user data if the stack is deleted
+    })
+
+    // ---------- Auth: invite-only user pool ----------
+    const userPool = new cognito.UserPool(this, 'Users', {
+      userPoolName: 'ceo-assistant-users',
+      selfSignUpEnabled: false,
+      signInAliases: { email: true },
+      autoVerify: { email: true },
+      standardAttributes: { email: { required: true, mutable: true } },
+      passwordPolicy: { minLength: 12, requireSymbols: false },
+      accountRecovery: cognito.AccountRecovery.EMAIL_ONLY,
+      featurePlan: cognito.FeaturePlan.ESSENTIALS,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    })
+    const webClient = userPool.addClient('WebClient', {
+      authFlows: { userSrp: true },
+      preventUserExistenceErrors: true,
+      accessTokenValidity: cdk.Duration.hours(1),
+      idTokenValidity: cdk.Duration.hours(1),
+      refreshTokenValidity: cdk.Duration.days(30),
+    })
+
+    // ---------- Frontend hosting (optional): private bucket behind CloudFront ----------
+    const site = props.withSite ? this.createSite() : undefined
+    const siteUrl = site ? `https://${site.distribution.distributionDomainName}` : undefined
+
+    // ---------- Frontend hosting: Amplify Hosting (manual deploys, no Git) ----------
+    // Works on unverified accounts; files are uploaded by scripts/publish-web.sh.
+    const webApp = new amplify.CfnApp(this, 'WebApp', {
+      name: 'ceo-assistant',
+      description: 'CEO Assistant web app',
+      platform: 'WEB',
+      // Single-page app: any path that isn't a file serves index.html
+      customRules: [{ source: '/<*>', target: '/index.html', status: '404-200' }],
+    })
+    const webBranch = new amplify.CfnBranch(this, 'WebMain', {
+      appId: webApp.attrAppId,
+      branchName: 'main',
+      stage: 'PRODUCTION',
+    })
+    const amplifyUrl = `https://${webBranch.branchName}.${webApp.attrDefaultDomain}`
+
+    // ---------- API: one Lambda behind an HTTP API with a Cognito JWT authorizer ----------
+    const apiFn = new NodejsFunction(this, 'ApiFn', {
+      entry: path.join(__dirname, '../lambda/api.ts'),
+      handler: 'handler',
+      runtime: lambda.Runtime.NODEJS_22_X,
+      architecture: lambda.Architecture.ARM_64,
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(25),
+      environment: {
+        TABLE_NAME: table.tableName,
+        PARAM_PREFIX,
+        AI_ROLE_ARN: props.ai.roleArn,
+        AI_EXTERNAL_ID: props.ai.externalId,
+        VOICE_ID: props.ai.voiceId,
+        MODEL_ID: props.ai.modelId,
+        TRANSCRIBE_VIA: props.ai.transcribeVia ?? 'self',
+      },
+      logGroup: new logs.LogGroup(this, 'ApiLogs', {
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
+      bundling: { minify: true, sourceMap: false, externalModules: ['@aws-sdk/*'] },
+    })
+    table.grantReadWriteData(apiFn)
+    // Read third-party API keys (Claude, voice) stored as SecureString parameters
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['ssm:GetParameter', 'ssm:GetParameters', 'ssm:GetParametersByPath'],
+        resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter${PARAM_PREFIX}*`],
+      })
+    )
+    // Live speech-to-text: the browser streams to Transcribe with a URL this function signs
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({ actions: ['transcribe:StartStreamTranscriptionWebSocket'], resources: ['*'] })
+    )
+    // Borrow Bedrock + Polly from the AI account
+    apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sts:AssumeRole'], resources: [props.ai.roleArn] }))
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt'],
+        resources: ['*'],
+        conditions: { StringEquals: { 'kms:ViaService': `ssm.${this.region}.amazonaws.com` } },
+      })
+    )
+
+    const httpApi = new apigw.HttpApi(this, 'Api', {
+      apiName: 'ceo-assistant-api',
+      corsPreflight: {
+        allowOrigins: [amplifyUrl, ...(siteUrl ? [siteUrl] : []), 'http://localhost:5173'],
+        allowMethods: [
+          apigw.CorsHttpMethod.GET,
+          apigw.CorsHttpMethod.POST,
+          apigw.CorsHttpMethod.PATCH,
+          apigw.CorsHttpMethod.DELETE,
+          apigw.CorsHttpMethod.OPTIONS,
+        ],
+        allowHeaders: ['authorization', 'content-type'],
+        maxAge: cdk.Duration.hours(1),
+      },
+    })
+    // Keep a runaway client from running up costs
+    const stage = httpApi.defaultStage?.node.defaultChild as apigw.CfnStage
+    stage.defaultRouteSettings = { throttlingBurstLimit: 20, throttlingRateLimit: 10 }
+    // /chat is public for the demo and calls paid models: keep it tight
+    stage.routeSettings = {
+      'POST /chat': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
+      'POST /listen': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
+    } // raw JSON: PascalCase
+
+    const authorizer = new HttpJwtAuthorizer(
+      'CognitoAuthorizer',
+      `https://cognito-idp.${this.region}.amazonaws.com/${userPool.userPoolId}`,
+      { jwtAudience: [webClient.userPoolClientId] }
+    )
+    const integration = new HttpLambdaIntegration('ApiIntegration', apiFn)
+
+    httpApi.addRoutes({ path: '/health', methods: [apigw.HttpMethod.GET], integration })
+    const chatRoutes = httpApi.addRoutes({ path: '/chat', methods: [apigw.HttpMethod.POST], integration })
+    // Route settings need the route to exist first
+    const listenRoutes = httpApi.addRoutes({ path: '/listen', methods: [apigw.HttpMethod.POST], integration })
+    ;[...chatRoutes, ...listenRoutes].forEach((r) => stage.node.addDependency(r))
+    httpApi.addRoutes({ path: '/tasks', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration, authorizer })
+    httpApi.addRoutes({
+      path: '/tasks/{id}',
+      methods: [apigw.HttpMethod.PATCH, apigw.HttpMethod.DELETE],
+      integration,
+      authorizer,
+    })
+
+    // ---------- Publish the built frontend plus a runtime config file ----------
+    if (site) {
+      new s3deploy.BucketDeployment(this, 'DeploySite', {
+        sources: [
+          s3deploy.Source.asset(path.join(__dirname, '../../dist')),
+          s3deploy.Source.jsonData('config.json', {
+            region: this.region,
+            apiUrl: httpApi.apiEndpoint,
+            userPoolId: userPool.userPoolId,
+            userPoolClientId: webClient.userPoolClientId,
+          }),
+        ],
+        destinationBucket: site.bucket,
+        distribution: site.distribution,
+        distributionPaths: ['/*'],
+      })
+    }
+
+    // ---------- Cost guardrail (whole account) ----------
+    new budgets.CfnBudget(this, 'MonthlyBudget', {
+      budget: {
+        budgetName: 'ceo-assistant-monthly',
+        budgetType: 'COST',
+        timeUnit: 'MONTHLY',
+        budgetLimit: { amount: props.monthlyBudgetUsd, unit: 'USD' },
+      },
+      notificationsWithSubscribers: [
+        {
+          notification: { notificationType: 'ACTUAL', comparisonOperator: 'GREATER_THAN', threshold: 80, thresholdType: 'PERCENTAGE' },
+          subscribers: [{ subscriptionType: 'EMAIL', address: props.alertEmail }],
+        },
+        {
+          notification: { notificationType: 'FORECASTED', comparisonOperator: 'GREATER_THAN', threshold: 100, thresholdType: 'PERCENTAGE' },
+          subscribers: [{ subscriptionType: 'EMAIL', address: props.alertEmail }],
+        },
+      ],
+    })
+
+    // ---------- Outputs ----------
+    new cdk.CfnOutput(this, 'AmplifyUrl', { value: amplifyUrl })
+    new cdk.CfnOutput(this, 'AmplifyAppId', { value: webApp.attrAppId })
+    if (siteUrl) new cdk.CfnOutput(this, 'SiteUrl', { value: siteUrl })
+    new cdk.CfnOutput(this, 'ApiUrl', { value: httpApi.apiEndpoint })
+    new cdk.CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId })
+    new cdk.CfnOutput(this, 'UserPoolClientId', { value: webClient.userPoolClientId })
+    new cdk.CfnOutput(this, 'TableName', { value: table.tableName })
+    new cdk.CfnOutput(this, 'ParamPrefix', { value: PARAM_PREFIX })
+  }
+
+  /** Private S3 bucket served through CloudFront with Origin Access Control. */
+  private createSite() {
+    const bucket = new s3.Bucket(this, 'Site', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    })
+    const distribution = new cloudfront.Distribution(this, 'Cdn', {
+      comment: 'CEO Assistant web app',
+      defaultRootObject: 'index.html',
+      priceClass: cloudfront.PriceClass.PRICE_CLASS_100,
+      defaultBehavior: {
+        origin: origins.S3BucketOrigin.withOriginAccessControl(bucket),
+        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+        cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+        compress: true,
+      },
+      // Single-page app: unknown paths serve index.html
+      errorResponses: [
+        { httpStatus: 403, responseHttpStatus: 200, responsePagePath: '/index.html', ttl: cdk.Duration.minutes(5) },
+        { httpStatus: 404, responseHttpStatus: 200, responsePagePath: '/index.html', ttl: cdk.Duration.minutes(5) },
+      ],
+    })
+    return { bucket, distribution }
+  }
+}

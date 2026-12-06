@@ -1,0 +1,317 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { getListenUrl } from './api.js'
+import { audioEvent, readMessage, workletModule } from './transcribeStream.js'
+
+// End of turn: how long a pause means "I'm done"
+const SILENCE_MS = 1100
+// ...longer when the sentence is clearly unfinished ("and…", "the…", "y…", "que…")
+const SILENCE_UNFINISHED_MS = 2800
+// Transcribe runs about a second behind the audio: wait for its words to settle, up to this long
+const SETTLE_MAX_MS = 4000
+const UNFINISHED =
+  /\b(and|or|but|so|because|to|the|a|an|of|for|with|at|on|in|my|your|um+|uh+|like|then|that|if|about|from|is|are|i'm|i|y|o|pero|que|de|del|el|la|los|las|un|una|para|con|en|mi|tu|este|esta|eh+|em+|entonces|porque|como)\s*$/i
+const MAX_MS = 60000 // hard cap on one turn
+const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe bills streamed audio)
+const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
+const MIN_LEVEL = 0.025 // quietest sound that counts as voice (taps, clicks and room noise stay below)
+const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
+
+// The language she spoke last (English or Spanish), so the next stream expects it
+const LANG_KEY = 'ceo-assistant:lang'
+const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'es-US' ? 'es-US' : 'en-US')
+
+const supportedHere =
+  typeof window !== 'undefined' &&
+  Boolean(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.WebSocket)
+
+/**
+ * Speech-to-text with Amazon Transcribe, English and Spanish, from an always-open microphone.
+ *
+ * The mic is captured with the phone's echo cancellation (as in a call), so the assistant's
+ * own voice is removed before anything is transcribed and you can talk over her.
+ * Audio is only streamed while someone is talking (plus a short tail), to keep costs down.
+ *
+ * Same interface as useSpeechInput: start() begins a turn, onFinal(text) ends it once,
+ * onPartial(text) fires as words arrive. open() / close() turn the microphone on and off.
+ * onError: 'not-allowed' (mic blocked) or 'transcribe-unavailable' (fall back to the browser).
+ * onLevel(rms) reports the mic loudness every 100 ms (for the orb).
+ */
+export default function useTranscribe({ onFinal, onError, onPartial, onLevel } = {}) {
+  const cbs = useRef({})
+  cbs.current = { onFinal, onError, onPartial, onLevel }
+  const [interim, setInterim] = useState('')
+  const eng = useRef({
+    mic: null, // { stream, ctx, node }
+    opening: null,
+    ws: null,
+    wsState: 'closed', // closed | connecting | open
+    ring: [],
+    pending: [],
+    lastVoice: 0,
+    voiceRun: 0,
+    floor: 0.004,
+    failures: 0,
+  })
+  const turn = useRef(null) // { segs: Map(resultId → text), timers, started }
+  const consumed = useRef(new Set()) // results already delivered (Transcribe keeps updating them)
+
+  const heardOf = (t) => [...t.segs.values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+
+  const clearTurn = (t) => {
+    Object.values(t.timers).forEach(clearTimeout)
+    t.timers = {}
+  }
+  const consume = (t) => {
+    const c = consumed.current
+    t.segs.forEach((_, id) => c.add(id))
+    if (c.size > 500) consumed.current = new Set([...c].slice(-200))
+  }
+
+  const deliver = useCallback(() => {
+    const t = turn.current
+    if (!t) return
+    turn.current = null
+    clearTurn(t)
+    consume(t)
+    setInterim('')
+    cbs.current.onFinal?.(heardOf(t))
+  }, [])
+
+  // ---------- Transcribe connection
+
+  const endStream = useCallback(() => {
+    const e = eng.current
+    const ws = e.ws
+    e.ws = null
+    e.wsState = 'closed'
+    e.pending = []
+    if (!ws) return
+    try {
+      if (ws.readyState === WebSocket.OPEN) ws.send(audioEvent(new Uint8Array(0))) // "that's all"
+    } catch {
+      // closing anyway
+    }
+    setTimeout(() => ws.close(), 1500) // let the last results arrive
+  }, [])
+
+  const scheduleEnd = useCallback(
+    (t) => {
+      clearTimeout(t.timers.silence)
+      const heard = heardOf(t)
+      if (!heard) return
+      const wait = UNFINISHED.test(heard) ? SILENCE_UNFINISHED_MS : SILENCE_MS
+      const check = () => {
+        if (turn.current !== t) return
+        const quietFor = Date.now() - eng.current.lastVoice
+        // Still hearing a voice, or Transcribe still revising the last words: wait a little longer
+        if (quietFor < 600 || (t.unsettled.size && quietFor < SETTLE_MAX_MS)) t.timers.silence = setTimeout(check, 300)
+        else deliver()
+      }
+      t.timers.silence = setTimeout(check, wait)
+    },
+    [deliver]
+  )
+
+  const onResults = useCallback(
+    (results = []) => {
+      const t = turn.current
+      if (!t) return // between turns: later updates of the same phrase are picked up by the next turn
+      let changed = false
+      for (const r of results) {
+        const id = r.ResultId
+        if (!id || consumed.current.has(id)) continue
+        if (!r.IsPartial && (r.LanguageCode === 'es-US' || r.LanguageCode === 'en-US')) localStorage.setItem(LANG_KEY, r.LanguageCode)
+        const alt = r.Alternatives?.[0]
+        let text = alt?.Transcript?.trim() ?? ''
+        // A short finished phrase that Transcribe barely believes is a cough, a door, the TV…: drop it
+        const words = (alt?.Items ?? []).filter((i) => i.Type === 'pronunciation' && typeof i.Confidence === 'number')
+        if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < MIN_CONFIDENCE) text = ''
+        if (r.IsPartial) t.unsettled.add(id)
+        else t.unsettled.delete(id)
+        if (t.segs.get(id) !== text) {
+          t.segs.set(id, text)
+          changed = true
+        }
+      }
+      if (!changed) return
+      const heard = heardOf(t)
+      setInterim(heard)
+      cbs.current.onPartial?.(heard)
+      scheduleEnd(t)
+    },
+    [scheduleEnd]
+  )
+
+  const connect = useCallback(async () => {
+    const e = eng.current
+    if (e.wsState !== 'closed') return
+    e.wsState = 'connecting'
+    e.pending = e.ring
+    e.ring = []
+    let url
+    try {
+      url = (await getListenUrl(lastLanguage())).url
+    } catch {
+      url = null
+    }
+    if (e.wsState !== 'connecting') return // closed meanwhile
+    if (!url) {
+      e.wsState = 'closed'
+      e.pending = []
+      if (++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
+      return
+    }
+    const ws = new WebSocket(url)
+    ws.binaryType = 'arraybuffer'
+    e.ws = ws
+    ws.onopen = () => {
+      if (e.ws !== ws) return ws.close()
+      e.wsState = 'open'
+      for (const chunk of e.pending) ws.send(audioEvent(chunk))
+      e.pending = []
+    }
+    ws.onmessage = ({ data }) => {
+      const m = readMessage(data)
+      if (m.type === 'event' && m.name === 'TranscriptEvent') {
+        e.failures = 0
+        onResults(m.body?.Transcript?.Results)
+      } else if (m.type === 'exception') {
+        console.warn('Transcribe', m.name, m.body?.Message)
+        if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
+      }
+    }
+    ws.onclose = () => {
+      if (e.ws === ws) {
+        e.ws = null
+        e.wsState = 'closed'
+        e.pending = []
+      }
+    }
+    ws.onerror = () => {
+      if (e.ws === ws && e.wsState === 'connecting' && ++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
+    }
+  }, [onResults])
+
+  // ---------- Microphone (100 ms chunks of 16 kHz PCM from the audio worklet)
+
+  const onChunk = useCallback(
+    (pcm, rms) => {
+      const e = eng.current
+      cbs.current.onLevel?.(rms)
+      const voice = rms > Math.max(MIN_LEVEL, e.floor * 4)
+      if (voice) {
+        e.voiceRun++
+        e.lastVoice = Date.now()
+      } else {
+        e.voiceRun = 0
+        e.floor = Math.max(0.002, e.floor * 0.95 + rms * 0.05) // background noise level
+      }
+      const chunk = new Uint8Array(pcm.buffer)
+      if (e.wsState === 'open') {
+        try {
+          e.ws.send(audioEvent(chunk))
+        } catch {
+          // closing
+        }
+        const t = turn.current
+        if (Date.now() - e.lastVoice > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
+      } else if (e.wsState === 'connecting') {
+        e.pending.push(chunk)
+      } else {
+        e.ring.push(chunk)
+        if (e.ring.length > PRE_ROLL) e.ring.shift()
+        // Three chunks of voice (300 ms) during a turn: start streaming, pre-roll first
+        if (turn.current && e.voiceRun >= 3) connect()
+      }
+    },
+    [connect, endStream]
+  )
+
+  const open = useCallback(() => {
+    const e = eng.current
+    if (e.mic) return Promise.resolve(true)
+    if (e.opening) return e.opening
+    if (!supportedHere) return Promise.resolve(false)
+    // Created inside the tap, so iPhone lets it run
+    const ctx = new (window.AudioContext || window.webkitAudioContext)()
+    ctx.resume().catch(() => {})
+    e.opening = (async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+        })
+        await ctx.audioWorklet.addModule(workletModule())
+        const source = ctx.createMediaStreamSource(stream)
+        const node = new AudioWorkletNode(ctx, 'pcm-16k')
+        const mute = ctx.createGain()
+        mute.gain.value = 0
+        source.connect(node)
+        node.connect(mute).connect(ctx.destination) // keeps the worklet running, silently
+        node.port.onmessage = ({ data }) => onChunk(data.pcm, data.rms)
+        if (ctx.state !== 'running') await ctx.resume().catch(() => {})
+        e.mic = { stream, ctx, node }
+        return true
+      } catch (err) {
+        ctx.close().catch(() => {})
+        cbs.current.onError?.(err?.name === 'NotAllowedError' || err?.name === 'SecurityError' ? 'not-allowed' : 'transcribe-unavailable')
+        return false
+      } finally {
+        e.opening = null
+      }
+    })()
+    return e.opening
+  }, [onChunk])
+
+  // ---------- Turns
+
+  const start = useCallback(() => {
+    if (!supportedHere) return false
+    if (turn.current) {
+      clearTurn(turn.current)
+      consume(turn.current)
+    }
+    setInterim('')
+    const t = { segs: new Map(), unsettled: new Set(), timers: {}, started: Date.now() }
+    turn.current = t
+    t.timers.max = setTimeout(() => turn.current === t && deliver(), MAX_MS)
+    open()
+    // Already talking (or still streaming): pick it up now
+    const e = eng.current
+    if (e.wsState === 'closed' && Date.now() - e.lastVoice < 1000) connect()
+    return true
+  }, [connect, deliver, open])
+
+  // Ends the turn now; onFinal follows with what was heard
+  const stop = useCallback(() => deliver(), [deliver])
+
+  // Ends the turn without calling onFinal
+  const cancel = useCallback(() => {
+    const t = turn.current
+    turn.current = null
+    if (t) {
+      clearTurn(t)
+      consume(t)
+    }
+    setInterim('')
+  }, [])
+
+  // Microphone off
+  const close = useCallback(() => {
+    cancel()
+    endStream()
+    const e = eng.current
+    e.ring = []
+    e.voiceRun = 0
+    const m = e.mic
+    e.mic = null
+    if (m) {
+      m.node.port.onmessage = null
+      m.stream.getTracks().forEach((tr) => tr.stop())
+      m.ctx.close().catch(() => {})
+    }
+  }, [cancel, endStream])
+
+  useEffect(() => close, [close])
+
+  return { supported: supportedHere, interim, start, stop, cancel, open, close, keepsTurn: true }
+}

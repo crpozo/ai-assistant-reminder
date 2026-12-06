@@ -1,0 +1,6 @@
+{
+  "region": "us-east-2",
+  "apiUrl": "<API_URL from cdk-outputs.json>",
+  "userPoolId": "<USER_POOL_ID>",
+  "userPoolClientId": "<USER_POOL_CLIENT_ID>"
+}

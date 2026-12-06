@@ -1,0 +1,20 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeAmazonErgo",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:*:<AI_ACCOUNT_ID>:inference-profile/us.amazon.ergo-1.0",
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0"
+      ]
+    },
+    {
+      "Sid": "PollySpeech",
+      "Effect": "Allow",
+      "Action": ["polly:SynthesizeSpeech", "polly:DescribeVoices"],
+      "Resource": "*"
+    }
+  ]
+}

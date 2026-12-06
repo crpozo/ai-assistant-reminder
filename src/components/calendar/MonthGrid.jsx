@@ -1,0 +1,76 @@
+import { addDays, formatTime, isSameDay, startOfMonth, startOfWeek } from '../../lib/date.js'
+import { SOURCE_STYLES } from './sourceStyles.js'
+
+const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const MAX_PER_DAY = 3
+
+export default function MonthGrid({ cursor, events, sources, selectedId, onSelect, onOpenDay, now }) {
+  const first = startOfWeek(startOfMonth(cursor))
+  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-fg/[0.06]">
+      <div className="grid grid-cols-7 border-b border-fg/[0.06] bg-sunken">
+        {WEEKDAYS.map((d) => (
+          <div key={d} className="py-2 text-center tabular-nums text-xs text-tone-500">
+            {d}
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7">
+        {days.map((d, i) => {
+          const inMonth = d.getMonth() === cursor.getMonth()
+          const today = isSameDay(d, now)
+          const dayEvents = events
+            .filter((e) => isSameDay(e.start, d) && sources[e.source])
+            .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start)
+          const extra = dayEvents.length - MAX_PER_DAY
+
+          return (
+            <div
+              key={+d}
+              role="button"
+              data-press="soft"
+              tabIndex={0}
+              onClick={() => onOpenDay(d)}
+              onKeyDown={(e) => e.key === 'Enter' && onOpenDay(d)}
+              aria-label={`Open ${d.toDateString()}`}
+              className={`min-h-28 cursor-pointer p-1.5 transition-ui hover:bg-fg/[0.03] ${
+                i % 7 ? 'border-l border-fg/[0.06]' : ''
+              } ${i >= 7 ? 'border-t border-fg/[0.06]' : ''} ${inMonth ? '' : 'bg-sunken/60'}`}
+            >
+              <span
+                className={`mb-1 flex h-6 w-6 items-center justify-center rounded-full text-sm font-semibold ${
+                  today ? 'bg-cyan-400 text-ink-950' : inMonth ? 'text-tone-200' : 'text-tone-600'
+                }`}
+              >
+                {d.getDate()}
+              </span>
+              <div className="space-y-0.5">
+                {dayEvents.slice(0, MAX_PER_DAY).map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={(ev) => {
+                      ev.stopPropagation()
+                      onSelect(e.id)
+                    }}
+                    className={`flex w-full items-center gap-1 truncate rounded px-1 py-0.5 text-left text-xs hover:bg-fg/[0.06] ${
+                      selectedId === e.id ? 'bg-fg/[0.08]' : ''
+                    } ${inMonth ? 'text-tone-300' : 'text-tone-500'}`}
+                  >
+                    <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SOURCE_STYLES[sources[e.source].color].dot}`} />
+                    {!e.allDay && <span className="hidden tabular-nums text-tone-500 xl:inline">{formatTime(e.start)}</span>}
+                    <span className="truncate">{e.title}</span>
+                  </button>
+                ))}
+                {extra > 0 && <p className="px-1 text-xs font-medium text-accent">+{extra} more</p>}
+              </div>
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}

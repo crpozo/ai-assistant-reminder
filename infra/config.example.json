@@ -1,0 +1,12 @@
+{
+  "account": "<APP_ACCOUNT_ID>",
+  "region": "us-east-2",
+  "alertEmail": "<BUDGET_ALERT_EMAIL>",
+  "monthlyBudgetUsd": 40,
+  "ai": {
+    "roleArn": "arn:aws:iam::<AI_ACCOUNT_ID>:role/ceo-assistant-ai-access",
+    "externalId": "<EXTERNAL_ID>",
+    "voiceId": "Ruth",
+    "modelId": "us.amazon.nova-2-lite-v1:0"
+  }
+}

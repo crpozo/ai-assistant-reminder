@@ -1,0 +1,13 @@
+node_modules
+dist
+
+# Local, account-specific or private files (never commit)
+.env
+.env.*
+public/config.json
+infra/config.local.json
+infra/private/
+voice-samples/
+.claude/settings.local.json
+*.pem
+*.key

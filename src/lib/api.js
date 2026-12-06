@@ -1,0 +1,37 @@
+// Backend calls. The API URL comes from /config.json (written at publish time),
+// or VITE_API_URL during local development.
+let configPromise
+
+function getConfig() {
+  configPromise ??= fetch('/config.json', { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : {}))
+    .catch(() => ({}))
+    .then((c) => ({ ...c, apiUrl: import.meta.env.VITE_API_URL || c.apiUrl }))
+  return configPromise
+}
+
+/** A 5-minute signed WebSocket URL for live speech-to-text (Amazon Transcribe). */
+export async function getListenUrl(prefer = 'en-US') {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) throw new Error('API URL not configured')
+  const res = await fetch(`${apiUrl}/listen`, { method: 'POST', body: JSON.stringify({ prefer }) })
+  if (!res.ok) throw new Error(`Listen error ${res.status}`)
+  return res.json()
+}
+
+/**
+ * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
+ * `fallback` is spoken if the model is unavailable.
+ */
+export async function askAssistant({ message, context, fallback, history = [], speed = 'normal', speak = true, signal }) {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) throw new Error('API URL not configured')
+  const res = await fetch(`${apiUrl}/chat`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message, context, fallback, history, speed, speak }),
+    signal,
+  })
+  if (!res.ok) throw new Error(`Assistant error ${res.status}`)
+  return res.json()
+}

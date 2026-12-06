@@ -1,0 +1,729 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import Orb from './Orb.jsx'
+import { CheckIcon, MicIcon, MicOffIcon, SpeakerIcon, SpeakerOffIcon } from './Icons.jsx'
+import { firstName, greeting } from '../lib/user.js'
+import useClock from '../lib/useClock.js'
+import { formatTime as clock, formatDay, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
+import { applyActions, buildContext } from '../lib/assistantContext.js'
+import useVoice from '../lib/useVoice.js'
+import useSpeechInput from '../lib/useSpeechInput.js'
+import useTranscribe from '../lib/useTranscribe.js'
+import useUserData from '../lib/userData.js'
+import { askAssistant } from '../lib/api.js'
+
+const BRIEFING = 'Brief me on today'
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+// Spoken when the model is unavailable, built only from what the user has entered
+function replyFor(prompt, now, { tasks, reminders, events }) {
+  const today = toDateInput(now)
+  const meetings = events.filter((e) => !e.allDay && isSameDay(e.start, now))
+  const next = meetings.find((e) => e.end > now)
+  const open = tasks.filter((t) => !t.done)
+  const due = open.filter((t) => t.due && t.due <= today)
+  const nextReminder = reminders.find((r) => fromInputs(r.date, r.time) >= now)
+  const p = prompt.toLowerCase()
+
+  if (!tasks.length && !reminders.length && !events.length) {
+    return "You don't have anything saved yet. Add your meetings, tasks and reminders on the dashboard and I'll keep track of them for you."
+  }
+  if (p.includes('task') || p.includes('to do') || p.includes('todo')) {
+    return open.length
+      ? `You have ${plural(open.length, 'open task')}. ${due.length ? `${due[0].title} is due today.` : 'Nothing is due today.'}`
+      : 'Your task list is clear.'
+  }
+  if (p.includes('remind')) {
+    return nextReminder
+      ? `Your next reminder is ${nextReminder.title}, ${formatDay(nextReminder.date, now).toLowerCase()} at ${clock(fromInputs(nextReminder.date, nextReminder.time))}.`
+      : 'You have no upcoming reminders.'
+  }
+  const meetingLine = meetings.length
+    ? `You have ${plural(meetings.length, 'meeting')} today. ${next ? `Next up is ${next.title} at ${clock(next.start)}.` : 'They are all done.'}`
+    : 'Your calendar is clear today.'
+  const taskLine = due.length ? ` ${plural(due.length, 'task')} due today.` : open.length ? ` ${plural(open.length, 'open task')}, none due today.` : ''
+  return meetingLine + taskLine
+}
+
+const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+const isIOS =
+  typeof navigator !== 'undefined' &&
+  (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1))
+
+// While she speaks the mic also hears her voice: ignore words that are just her own reply
+const wordsOf = (t) => (t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? [])
+function ownWords(heard, reply) {
+  const said = new Set(wordsOf(reply))
+  const words = wordsOf(heard)
+  return words.length > 0 && words.filter((w) => said.has(w)).length / words.length >= 0.6
+}
+// Drop her echoed words from the start of what was heard
+function stripEcho(heard, reply) {
+  const said = new Set(wordsOf(reply))
+  const parts = heard.trim().split(/\s+/)
+  let i = 0
+  while (i < parts.length && said.has(wordsOf(parts[i])[0] ?? '')) i++
+  return parts.slice(i).join(' ')
+}
+const STOP = /^[¡!]?(stop|wait|hold on|pause|ok(ay)? stop|never ?mind|shut up|quiet|para|p[aá]rale|espera|alto|basta|c[aá]llate|silencio|olv[ií]dalo)[.!]?$/i
+// Sounds that come through as a lone word ("What", "Ah", "Eh") are noise, not a request
+const FILLERS = new Set(['what', 'huh', 'ah', 'oh', 'uh', 'um', 'umm', 'hmm', 'mm', 'mhm', 'eh', 'em', 'ay', 'ha', 'the', 'a', 'and', 'i', 'y', 'e', 'o'])
+const realWords = (t) => wordsOf(t).filter((w) => !FILLERS.has(w))
+const worthAnswering = (t) => realWords(t).length > 0
+// Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
+const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
+
+// Voice preferences survive reloads
+const PREFS_KEY = 'ceo-assistant:voice'
+const loadPrefs = () => {
+  try {
+    return { speed: 'normal', voiceOn: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
+  } catch {
+    return { speed: 'normal', voiceOn: true }
+  }
+}
+const ALERTED_KEY = 'ceo-assistant:alerted'
+const mmss = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000))
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+export default function AssistantPanel({ user, active = true }) {
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const [mode, setModeState] = useState('idle') // 'idle' | 'listening' | 'thinking' | 'speaking'
+  const modeRef = useRef('idle')
+  const setMode = useCallback((m) => {
+    modeRef.current = m
+    setModeState(m)
+  }, [])
+  const barge = useRef(false) // listening while she speaks, so you can interrupt
+  const speaking = useRef({ id: null, text: '', shown: 0 }) // the answer being spoken
+  const speechRef = useRef(null)
+  const cutReply = useRef('') // answer that was just interrupted, to filter its echo
+  const startBargeRef = useRef(() => {})
+  const [messages, setMessages] = useState([]) // live transcript: { id, role: 'user' | 'assistant', text }
+  const messagesRef = useRef(messages)
+  messagesRef.current = messages
+  const [revealId, setRevealId] = useState(null) // assistant message being revealed word by word
+  const transcriptEnd = useRef(null)
+  const [shownWords, setShownWords] = useState(0)
+  const [voiceOn, setVoiceOnState] = useState(() => loadPrefs().voiceOn)
+  const [speed, setSpeedState] = useState(() => loadPrefs().speed)
+  const voiceRef = useRef(voiceOn)
+  const speedRef = useRef(speed)
+  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ voiceOn: voiceRef.current, speed: speedRef.current }))
+  const setVoiceOn = useCallback((on) => {
+    voiceRef.current = on
+    setVoiceOnState(on)
+    savePrefs()
+  }, [])
+  const setSpeed = useCallback((sp) => {
+    speedRef.current = sp
+    setSpeedState(sp)
+    savePrefs()
+  }, [])
+  // Quiet mode: keeps listening but only answers when called by name
+  const [quietUntil, setQuietUntilState] = useState(null) // ms timestamp, Infinity, or null
+  const quietRef = useRef(null)
+  const setQuietUntil = useCallback((v) => {
+    quietRef.current = v
+    setQuietUntilState(v)
+  }, [])
+  const hangUp = useRef(false) // she said goodbye: end the call after this answer
+  const [countdowns, setCountdowns] = useState([]) // timers: { id, label, endsAt }
+  const [tick, setTick] = useState(() => Date.now())
+  const [micOn, setMicOnState] = useState(false)
+  const micOnRef = useRef(false)
+  const setMicOn = useCallback((on) => {
+    micOnRef.current = on
+    setMicOnState(on)
+  }, [])
+  const listenRef = useRef(() => {})
+  const [notice, setNotice] = useState('')
+  const timers = useRef([])
+  const request = useRef(null) // AbortController of the reply in flight
+  const now = useClock()
+  const name = firstName(user?.email)
+  const data = useUserData(user?.email)
+  const dataRef = useRef(data)
+  dataRef.current = data
+  const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio } = useVoice()
+
+  const clearTimers = () => {
+    timers.current.forEach(clearTimeout)
+    timers.current = []
+  }
+  useEffect(() => clearTimers, [])
+
+  // Reveal the caption word by word across the speech duration
+  const showCaption = useCallback((answer, totalMs) => {
+    clearTimers()
+    const words = answer.split(' ')
+    const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+    setMessages((m) => [...m, { id, role: 'assistant', text: answer }].slice(-40))
+    setRevealId(id)
+    setShownWords(0)
+    speaking.current = { id, text: answer, shown: 0 }
+    const step = Math.max(150, (totalMs - 400) / words.length)
+    words.forEach((_, i) =>
+      timers.current.push(
+        setTimeout(() => {
+          speaking.current.shown = i + 1
+          setShownWords(i + 1)
+        }, 100 + i * step)
+      )
+    )
+    startBargeRef.current()
+  }, [])
+
+  // Answer finished: with the mic on, listen for the next question
+  const finish = useCallback(() => {
+    clearTimers()
+    setShownWords(Infinity)
+    const reply = speaking.current.text
+    speaking.current = { id: null, text: '', shown: 0 }
+    if (barge.current && speechRef.current?.keepsTurn && !hangUp.current) {
+      // The mic is still open: whatever you're saying carries on as your next turn
+      barge.current = false
+      cutReply.current = reply // to filter any echo of her last words
+      setMode('listening')
+      return
+    }
+    if (barge.current) {
+      barge.current = false
+      speechRef.current?.cancel()
+    }
+    setMode('idle')
+    if (hangUp.current) {
+      hangUp.current = false
+      setMicOn(false)
+      speechRef.current?.cancel()
+      speechRef.current?.close?.()
+      setMessages((m) => [...m, { id: `n${Date.now()}`, role: 'note', text: 'Call ended' }].slice(-40))
+      setNotice('Call ended · tap the mic to talk again')
+      return
+    }
+    if (micOnRef.current) setTimeout(() => listenRef.current(), 150)
+  }, [setMicOn, setMode])
+
+  // Speak with the browser's own voice (fallback when the recorded voice isn't available)
+  const speakLocally = useCallback(
+    (answer) => {
+      setMode('speaking')
+      const total = speak(answer, { voice: voiceRef.current, onEnd: finish })
+      showCaption(answer, total)
+    },
+    [finish, setMode, showCaption, speak]
+  )
+
+  const addNotes = useCallback((lines) => {
+    if (!lines.length) return
+    setMessages((m) => [...m, ...lines.map((n, i) => ({ id: `n${Date.now()}-${i}-${Math.random()}`, role: 'note', text: n }))].slice(-40))
+  }, [])
+
+  // Call-control actions (the dashboard ones are applied by applyActions)
+  const applyCallActions = useCallback(
+    (actions = []) => {
+      const lines = []
+      for (const { name, input: i = {} } of actions) {
+        if (name === 'voice_settings') {
+          if (i.speed) setSpeed(i.speed)
+          if (typeof i.textOnly === 'boolean') setVoiceOn(!i.textOnly)
+          lines.push(
+            typeof i.textOnly === 'boolean'
+              ? i.textOnly
+                ? 'Text only · answers on screen'
+                : 'Voice on'
+              : `Voice speed · ${i.speed}`
+          )
+        } else if (name === 'quiet_mode') {
+          setQuietUntil(i.minutes ? Date.now() + i.minutes * 60_000 : Infinity)
+          lines.push(`Quiet mode${i.minutes ? ` · ${i.minutes} min` : ''} · say “Pamina” to wake me`)
+        } else if (name === 'set_timer') {
+          setCountdowns((c) => [...c, { id: String(Date.now() + Math.random()), label: i.label, endsAt: Date.now() + i.seconds * 1000 }])
+          lines.push(`Timer · ${i.label}, ${mmss(i.seconds * 1000)}`)
+        } else if (name === 'end_conversation') {
+          hangUp.current = true
+        }
+      }
+      addNotes(lines)
+    },
+    [addNotes, setQuietUntil, setSpeed, setVoiceOn]
+  )
+
+  const respond = useCallback(
+    async (text) => {
+      request.current?.abort()
+      const controller = new AbortController()
+      request.current = controller
+      clearTimers()
+      stopSpeaking()
+      barge.current = false
+      speechRef.current?.cancel()
+      setShownWords(Infinity) // finish revealing any earlier answer
+      setNotice('')
+      setMode('thinking')
+      // Recent turns go to the model as conversation, so "At 1 PM" answers its last question
+      const history = messagesRef.current
+        .filter((m) => m.role !== 'note')
+        .slice(-6)
+        .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
+      setMessages((m) => [...m, { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
+      const t = new Date()
+      const fallback = replyFor(text, t, dataRef.current)
+      const ctx = buildContext(t, dataRef.current)
+
+      try {
+        const res = await askAssistant({
+          message: text,
+          context: ctx.text,
+          history,
+          fallback,
+          speed: speedRef.current,
+          speak: voiceRef.current,
+          signal: controller.signal,
+        })
+        if (controller.signal.aborted) return
+        const notes = applyActions(res.actions, ctx.refs, dataRef.current)
+        addNotes(notes)
+        applyCallActions(res.actions)
+        if (voiceRef.current && res.audio) {
+          let duration = 0
+          try {
+            setMode('speaking')
+            duration = await playAudio(res.audio, { onEnd: finish })
+          } catch {
+            if (!controller.signal.aborted) speakLocally(res.reply) // recorded voice couldn't play
+            return
+          }
+          if (!controller.signal.aborted) showCaption(res.reply, duration)
+        } else {
+          speakLocally(res.reply)
+        }
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === 'AbortError') return
+        setNotice('Offline mode')
+        speakLocally(fallback)
+      }
+    },
+    [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally, stopSpeaking]
+  )
+
+  // Hands-free conversation: while the mic is on it stays open (listen → answer → listen),
+  // and it keeps listening while she speaks so you can interrupt her.
+
+  // Cut her off: stop the voice and keep the part of the answer she already said
+  const interrupt = useCallback(() => {
+    const { id, text, shown } = speaking.current
+    cutReply.current = text
+    clearTimers()
+    stopSpeaking()
+    if (id) {
+      const said = text.split(' ').slice(0, Math.max(shown, 1)).join(' ')
+      setMessages((m) => m.map((x) => (x.id === id ? { ...x, text: said + '…' } : x)))
+    }
+    setRevealId(null)
+    setShownWords(Infinity)
+    speaking.current = { id: null, text: '', shown: 0 }
+    barge.current = false
+    setMode('listening') // the same recognizer turn carries on with what you're saying
+  }, [setMode, stopSpeaking])
+
+  const [engine, setEngine] = useState('aws') // 'aws' = Transcribe (English + Spanish), 'web' = browser (English)
+  const engineRef = useRef(engine)
+  const speechHandlers = {
+    onLevel: (rms) => {
+      if (modeRef.current === 'listening') levelRef.current = Math.min(1, 0.18 + Math.pow(rms * 9, 0.8))
+    },
+    onError: (code) => {
+      if (code === 'transcribe-unavailable' && engineRef.current === 'aws') {
+        // Keep the call going with the browser's own recognizer
+        engineRef.current = 'web'
+        setEngine('web')
+        speechRef.current?.close?.()
+        setNotice('Using the browser’s speech recognition (English only)')
+        if (micOnRef.current && modeRef.current === 'listening') setTimeout(() => listenRef.current(), 100)
+        return
+      }
+      barge.current = false
+      setMicOn(false)
+      setNotice(
+        code === 'service-not-allowed'
+          ? 'Turn on Dictation in Settings › General › Keyboard'
+          : 'Allow the microphone for this site in Settings › Safari'
+      )
+    },
+    onPartial: (heard) => {
+      if (!barge.current || modeRef.current !== 'speaking') return
+      if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
+      const reply = speaking.current.text
+      const yours = stripEcho(heard, reply)
+      // Two of your own words (or "stop") are enough to cut her off
+      if (STOP.test(heard.trim()) || (!ownWords(heard, reply) && realWords(yours).length >= 2)) interrupt()
+    },
+    onFinal: (heard) => {
+      stopMic()
+      const wasBarge = barge.current
+      barge.current = false
+      const reply = speaking.current.text || cutReply.current
+      cutReply.current = ''
+      if (wasBarge && modeRef.current === 'speaking') {
+        // The recognizer timed out while she was still talking
+        const yours = stripEcho(heard, reply)
+        if (heard && !ownWords(heard, reply) && (realWords(yours).length >= 2 || STOP.test(yours.trim()))) {
+          interrupt()
+          if (!STOP.test(yours.trim())) respond(yours)
+          else listenRef.current()
+        } else if (micOnRef.current) {
+          setTimeout(() => startBargeRef.current(), 150)
+        }
+        return
+      }
+      const text = reply ? stripEcho(heard, reply) : heard
+      if (quietRef.current) {
+        if (text && WAKE.test(text)) {
+          setQuietUntil(null)
+          addNotes(['Quiet mode off'])
+          respond(text)
+        } else {
+          setMode('idle')
+          if (micOnRef.current) listenRef.current()
+        }
+        return
+      }
+      if (text && worthAnswering(text) && !STOP.test(text.trim())) {
+        respond(text)
+        return
+      }
+      // Nothing (or just "stop") heard: stay open until the mic is muted
+      setMode('idle')
+      if (micOnRef.current) listenRef.current()
+    },
+  }
+  const aws = useTranscribe(speechHandlers)
+  const web = useSpeechInput(speechHandlers)
+  const speech = engine === 'aws' && aws.supported ? aws : web
+  speechRef.current = speech
+
+  const listen = useCallback(() => {
+    if (!micOnRef.current) return
+    setMode('listening')
+    if (!speech.supported) {
+      // No speech recognition in this browser: demo the briefing instead
+      setMicOn(false)
+      respond(BRIEFING)
+      return
+    }
+    if (!speech.start()) {
+      setMicOn(false)
+      setMode('idle')
+      setNotice('Tap the mic to talk')
+      return
+    }
+    // iOS can't share the mic between the browser recognizer and the level meter
+    if (!speech.keepsTurn && !isIOS) startMic()
+  }, [respond, setMicOn, setMode, speech, startMic])
+  listenRef.current = listen
+
+  // Listen while she speaks (no level meter: the orb is showing her voice)
+  const startBarge = useCallback(() => {
+    if (!micOnRef.current || !speech.supported || modeRef.current !== 'speaking') return
+    barge.current = speech.start()
+  }, [speech])
+  startBargeRef.current = startBarge
+
+  const toggleMic = useCallback(() => {
+    if (micOnRef.current) {
+      setMicOn(false)
+      barge.current = false
+      speech.cancel()
+      speech.close?.()
+      stopMic()
+      if (modeRef.current === 'listening') setMode('idle')
+      return
+    }
+    unlockAudio() // inside the tap, so replies can play on iPhone
+    speech.open?.() // the mic, also inside the tap
+    setNotice('')
+    setMicOn(true)
+    if (modeRef.current === 'idle') listen()
+    else if (modeRef.current === 'speaking') startBarge()
+  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio])
+
+  // Tap the orb while she speaks to cut her off and talk
+  const tapOrb = useCallback(() => {
+    if (modeRef.current !== 'speaking') return
+    unlockAudio()
+    speech.open?.()
+    speech.cancel()
+    interrupt()
+    if (!micOnRef.current) setMicOn(true)
+    listen()
+  }, [interrupt, listen, setMicOn, speech, unlockAudio])
+
+  const toggleSpeaker = useCallback(() => {
+    const on = voiceRef.current
+    if (on) {
+      stopSpeaking()
+      if (modeRef.current === 'speaking') finish() // the caption still completes
+    }
+    setVoiceOn(!on)
+  }, [finish, setVoiceOn, stopSpeaking])
+
+  // Something to say out loud without asking the model (timers, reminders)
+  const announce = useCallback(
+    (line, spoken) => {
+      addNotes([line])
+      navigator.vibrate?.([200, 100, 200])
+      if (voiceRef.current && (modeRef.current === 'idle' || modeRef.current === 'listening')) {
+        speak(spoken, { voice: true })
+      }
+    },
+    [addNotes, speak]
+  )
+
+  // Timers: tick every second while any is running, and ring when one ends
+  useEffect(() => {
+    if (!countdowns.length) return
+    const id = setInterval(() => {
+      const t = Date.now()
+      setTick(t)
+      const done = countdowns.filter((c) => c.endsAt <= t)
+      if (done.length) {
+        setCountdowns((c) => c.filter((x) => x.endsAt > t))
+        done.forEach((c) => announce(`Timer done · ${c.label}`, `Your ${c.label === 'Timer' ? '' : c.label + ' '}timer is done.`))
+      }
+    }, 1000)
+    return () => clearInterval(id)
+  }, [announce, countdowns])
+
+  // Reminders: say them when their time comes (while the app is open)
+  useEffect(() => {
+    const check = () => {
+      let alerted
+      try {
+        alerted = new Set(JSON.parse(localStorage.getItem(ALERTED_KEY) ?? '[]'))
+      } catch {
+        alerted = new Set()
+      }
+      const t = Date.now()
+      for (const r of dataRef.current.reminders ?? []) {
+        const at = fromInputs(r.date, r.time).getTime()
+        if (at <= t && at > t - 5 * 60_000 && !alerted.has(r.id)) {
+          alerted.add(r.id)
+          announce(`Reminder · ${r.title}`, `Reminder: ${r.title}.`)
+        }
+      }
+      localStorage.setItem(ALERTED_KEY, JSON.stringify([...alerted].slice(-200)))
+    }
+    check()
+    const id = setInterval(check, 15_000)
+    return () => clearInterval(id)
+  }, [announce])
+
+  useEffect(() => {
+    if (!quietUntil || quietUntil === Infinity) return
+    const id = setInterval(() => setTick(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [quietUntil])
+
+  // Quiet mode ends by itself when its time is up
+  useEffect(() => {
+    if (!quietUntil || quietUntil === Infinity) return
+    const id = setTimeout(() => {
+      setQuietUntil(null)
+      addNotes(['Quiet mode ended'])
+    }, Math.max(0, quietUntil - Date.now()))
+    return () => clearTimeout(id)
+  }, [addNotes, quietUntil, setQuietUntil])
+
+  // [Space] turns the mic on/off (ignored while typing in a field)
+  useEffect(() => {
+    const down = (e) => {
+      if (!activeRef.current || e.code !== 'Space' || e.repeat || isTyping(document.activeElement)) return
+      e.preventDefault()
+      toggleMic()
+    }
+    window.addEventListener('keydown', down)
+    return () => window.removeEventListener('keydown', down)
+  }, [toggleMic])
+
+  useEffect(
+    () => () => {
+      micOnRef.current = false
+      request.current?.abort()
+    },
+    []
+  )
+
+  const listening = mode === 'listening'
+
+  useEffect(() => {
+    transcriptEnd.current?.scrollIntoView({ block: 'end' })
+  }, [messages.length, shownWords, speech.interim])
+  const statusText = quietUntil
+    ? `Quiet${quietUntil !== Infinity ? ` for ${mmss(quietUntil - tick)}` : ''} · say “Pamina” to wake me`
+    : listening
+    ? 'Listening…'
+    : mode === 'thinking'
+      ? 'Thinking…'
+      : mode === 'speaking'
+        ? micOn
+          ? 'Talk or tap the orb to interrupt'
+          : 'Tap the orb to interrupt'
+      : notice || (micOn ? '' : 'Tap the mic to talk')
+
+  // Fills exactly the space under the top bar: no scrolling on this page
+  return (
+    <section className="mx-auto flex h-[calc(100dvh-4rem-1px-env(safe-area-inset-top))] max-w-xl flex-col items-center justify-between overflow-hidden px-6 pt-[clamp(1rem,4dvh,2.5rem)] pb-[max(clamp(0.75rem,3dvh,2rem),calc(env(safe-area-inset-bottom)+0.5rem))]">
+      {/* Greeting */}
+      <div className="text-center">
+        <h1 className="text-[clamp(1.6rem,4.5dvh,2.5rem)] font-semibold tracking-tight text-fg">
+          {greeting(now)}
+          {name && (
+            <>
+              ,{' '}
+              <span className="bg-gradient-to-r from-fg via-sky-400 to-cyan-500 bg-clip-text text-transparent">{name}</span>
+            </>
+          )}
+        </h1>
+      </div>
+
+      {/* Orb: fills the space the transcript leaves, never past the greeting */}
+      <div className="flex min-h-[7rem] w-full flex-1 items-center justify-center py-[clamp(0.5rem,2dvh,1.5rem)] [container-type:size]">
+        <button
+          type="button"
+          onClick={tapOrb}
+          disabled={mode !== 'speaking'}
+          aria-label="Interrupt the assistant"
+          title={mode === 'speaking' ? 'Tap to interrupt' : undefined}
+          className="rounded-full disabled:cursor-default"
+        >
+          <Orb mode={mode === 'thinking' ? 'listening' : mode} levelRef={levelRef} size="fluid" />
+        </button>
+      </div>
+
+      {/* Live transcript: what you say and what the assistant answers */}
+      {(messages.length > 0 || (listening && speech.interim)) && (
+        <div
+          aria-live="polite"
+          className="w-full max-h-[42%] shrink-0 overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,transparent,black_1.25rem)]"
+        >
+          <ul className="flex flex-col gap-2 pt-5 pb-1">
+            {messages.map((m) =>
+              m.role === 'note' ? (
+                <li key={m.id} className="flex justify-center">
+                  <span className="flex items-center gap-1.5 rounded-full border border-cyan-400/30 bg-cyan-400/10 px-3 py-1 text-[13px] text-accent">
+                    <CheckIcon width={13} height={13} strokeWidth={2.5} />
+                    {m.text}
+                  </span>
+                </li>
+              ) : (
+              <li key={m.id} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <p
+                  className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-[15px] leading-snug ${
+                    m.role === 'user'
+                      ? 'rounded-br-md bg-cyan-400/15 text-fg'
+                      : 'rounded-bl-md border border-fg/[0.07] bg-card text-tone-100'
+                  }`}
+                >
+                  {m.id === revealId && shownWords !== Infinity ? (
+                    <>
+                      {m.text
+                        .split(' ')
+                        .slice(0, shownWords)
+                        .map((w, i) => (
+                          <span key={i} className="word-in">
+                            {w}{' '}
+                          </span>
+                        ))}
+                      <span className="ml-0.5 inline-block h-4 w-0.5 animate-pulse bg-cyan-400 align-middle" />
+                    </>
+                  ) : (
+                    m.text
+                  )}
+                </p>
+              </li>
+              )
+            )}
+            {listening && speech.interim && (
+              <li className="flex justify-end">
+                <p className="max-w-[85%] rounded-2xl rounded-br-md border border-dashed border-cyan-400/40 px-3.5 py-2 text-[15px] leading-snug text-tone-300">
+                  {speech.interim}
+                </p>
+              </li>
+            )}
+            <li ref={transcriptEnd} aria-hidden />
+          </ul>
+        </div>
+      )}
+
+      {/* Running timers */}
+      {countdowns.length > 0 && (
+        <ul className="mt-1 flex flex-wrap justify-center gap-2">
+          {countdowns.map((c) => (
+            <li
+              key={c.id}
+              className="flex items-center gap-2 rounded-full border border-fg/10 bg-card px-3 py-1 text-sm tabular-nums text-tone-200 shadow-card"
+            >
+              {c.label} · {mmss(c.endsAt - tick)}
+              <button
+                type="button"
+                onClick={() => setCountdowns((x) => x.filter((y) => y.id !== c.id))}
+                aria-label={`Cancel ${c.label} timer`}
+                className="text-tone-500 hover:text-fg"
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* Status */}
+      <p className="flex h-7 shrink-0 items-center justify-center text-sm text-tone-400">
+        {statusText && (
+          <span className="flex items-center gap-2">
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'idle' ? 'bg-tone-500' : 'status-dot bg-cyan-400'}`} />
+            {statusText}
+          </span>
+        )}
+      </p>
+
+      {/* Controls: mic on/off in the middle, speaker on/off bottom right */}
+      <div className="mt-1 flex w-full shrink-0 flex-col items-center">
+        <button
+          type="button"
+          onClick={toggleMic}
+          aria-pressed={micOn}
+          aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
+          title={micOn ? 'Mic on · tap to mute' : 'Mic off · tap to talk'}
+          className={`flex h-16 w-16 items-center justify-center rounded-full border transition-ui duration-200 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-cyan-400 ${
+            micOn
+              ? listening
+                ? 'border-cyan-300 bg-cyan-400 text-ink-950 shadow-[0_0_30px_rgba(34,211,238,0.6)]'
+                : 'border-cyan-400/60 bg-card text-accent shadow-card'
+              : 'border-fg/10 bg-card text-tone-300 shadow-card hover:border-cyan-400/50'
+          }`}
+        >
+          {micOn ? <MicIcon width={24} height={24} /> : <MicOffIcon width={24} height={24} />}
+        </button>
+
+        <div className="mt-2 flex w-full justify-end">
+          <button
+            type="button"
+            onClick={toggleSpeaker}
+            aria-pressed={voiceOn}
+            aria-label={voiceOn ? 'Turn speaker off' : 'Turn speaker on'}
+            title={voiceOn ? 'Speaker on' : 'Speaker off'}
+            className={`flex h-12 w-12 items-center justify-center rounded-full border shadow-card transition-ui active:scale-95 ${
+              voiceOn ? 'border-fg/10 bg-card text-fg' : 'border-fg/10 bg-card text-tone-500'
+            }`}
+          >
+            {voiceOn ? <SpeakerIcon width={20} height={20} /> : <SpeakerOffIcon width={20} height={20} />}
+          </button>
+        </div>
+      </div>
+    </section>
+  )
+}

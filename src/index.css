@@ -1,0 +1,233 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Consolas, monospace;
+  --color-ink-950: #05080f;
+
+  /* Motion: one strong ease-out for every UI interaction */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --default-transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+
+  /* Theme-aware tokens (dark values; light overrides below) */
+  --color-bg: #05080f;
+  --color-panel: rgba(10, 15, 26, 0.6);
+  --color-card: rgba(255, 255, 255, 0.03);
+  --color-sunken: rgba(0, 0, 0, 0.2);
+  --color-fg: #ffffff;
+  --color-tone-100: #f1f5f9;
+  --color-tone-200: #e2e8f0;
+  --color-tone-300: #cbd5e1;
+  --color-tone-400: #94a3b8;
+  --color-tone-500: #64748b;
+  --color-tone-600: #475569;
+  --color-accent: #67e8f9;
+  --color-accent-strong: #a5f3fc;
+  --color-danger: #fda4af;
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.18);
+  --glow-1: rgba(14, 165, 233, 0.1);
+  --glow-2: rgba(34, 211, 238, 0.05);
+}
+
+:root {
+  color-scheme: dark;
+}
+
+/* Light theme: flips neutrals and darkens accents for contrast on white */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-bg: #f3f5f9;
+  --color-panel: #ffffff;
+  --color-card: #ffffff;
+  --color-sunken: #f1f5f9;
+  --color-fg: #0f172a;
+  --color-tone-100: #0f172a;
+  --color-tone-200: #1e293b;
+  --color-tone-300: #334155;
+  --color-tone-400: #475569;
+  --color-tone-500: #64748b;
+  --color-tone-600: #94a3b8;
+  --color-accent: #0e7490;
+  --color-accent-strong: #155e75;
+  --color-danger: #e11d48;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.03), 0 2px 8px rgba(15, 23, 42, 0.035);
+  --glow-1: rgba(14, 165, 233, 0.08);
+  --glow-2: rgba(34, 211, 238, 0.06);
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  font-family: var(--font-sans);
+  background:
+    radial-gradient(circle at 18% 45%, var(--glow-1), transparent 40%),
+    radial-gradient(circle at 90% 0%, var(--glow-2), transparent 35%),
+    var(--color-bg);
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* Faster taps on iOS (no double-tap zoom delay on controls) */
+button,
+a,
+[role='button'] {
+  touch-action: manipulation;
+}
+
+/* One transition for interactive UI: colours for hover, scale for press. Never "all". */
+@utility transition-ui {
+  transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+  transition-timing-function: var(--ease-out);
+  transition-duration: 150ms;
+}
+
+/* Press feedback on every control (replaces the iOS tap highlight we turned off) */
+@layer base {
+  button,
+  [role='button'] {
+    transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+    transition-timing-function: var(--ease-out);
+    transition-duration: 150ms;
+  }
+  button:not(:disabled):active,
+  a[href]:active,
+  [role='button']:active {
+    scale: 0.97;
+  }
+  /* Wide rows press more gently so they don't visibly shrink */
+  [data-press='soft']:not(:disabled):active {
+    scale: 0.99;
+  }
+}
+
+/* Theme switch: freeze per-element transitions so the page swaps in one piece */
+.theme-switching *,
+.theme-switching *::before,
+.theme-switching *::after {
+  transition: none !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 200ms;
+  animation-timing-function: var(--ease-out);
+}
+
+/* Small menus grow from the control that opened them (entry only; exit is instant) */
+.pop-in {
+  transform-origin: top center;
+  animation: pop-in 150ms var(--ease-out) both;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+/* Live caption: each new word fades in from a slight blur */
+.word-in {
+  animation: word-in 120ms var(--ease-out) both;
+}
+@keyframes word-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+}
+
+/* Thin scrollbars for the dashboard column */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.2) transparent;
+}
+
+/* ---------- Assistant orb ---------- */
+.orb {
+  background: radial-gradient(
+    circle at 38% 32%,
+    #e0f7ff 0%,
+    #7dd3fc 14%,
+    #0ea5e9 38%,
+    #1d4ed8 68%,
+    #0b1f4d 100%
+  );
+  box-shadow:
+    0 0 60px rgba(14, 165, 233, 0.35),
+    inset -24px -34px 60px rgba(8, 20, 60, 0.7),
+    inset 14px 14px 40px rgba(224, 247, 255, 0.25);
+  will-change: transform, box-shadow;
+}
+
+/* Soft specular highlight on the top-left of the sphere */
+.orb::before {
+  content: "";
+  position: absolute;
+  top: 10%;
+  left: 18%;
+  width: 46%;
+  height: 22%;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.55);
+  filter: blur(14px);
+}
+
+/* Shadow pocket on the lower right for depth */
+.orb::after {
+  content: "";
+  position: absolute;
+  bottom: 14%;
+  right: 16%;
+  width: 26%;
+  height: 14%;
+  border-radius: 9999px;
+  background: rgba(3, 7, 18, 0.55);
+  filter: blur(12px);
+}
+
+.orb-idle {
+  animation: orb-breathe 4s ease-in-out infinite;
+}
+
+@keyframes orb-breathe {
+  0%, 100% { transform: scale(1); }
+  50%      { transform: scale(1.03); }
+}
+
+/* Shell around the WebGL orb: glow follows the live energy value (0..1) set from JS */
+.orb-shell {
+  --orb-energy: 0.1;
+  box-shadow:
+    0 0 calc(30px + 90px * var(--orb-energy)) calc(-6px + 14px * var(--orb-energy)) rgba(56, 189, 248, calc(0.25 + 0.45 * var(--orb-energy))),
+    0 calc(18px + 10px * var(--orb-energy)) 50px -18px rgba(8, 20, 60, 0.45);
+  will-change: transform;
+}
+
+.orb-shell[data-palette='ember'] {
+  box-shadow:
+    0 0 calc(30px + 90px * var(--orb-energy)) calc(-6px + 14px * var(--orb-energy)) rgba(249, 115, 22, calc(0.25 + 0.45 * var(--orb-energy))),
+    0 calc(18px + 10px * var(--orb-energy)) 50px -18px rgba(80, 20, 5, 0.45);
+}
+
+/* Live status dot */
+.status-dot {
+  box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.6);
+  animation: dot-ping 2s ease-out infinite;
+}
+
+@keyframes dot-ping {
+  0%   { box-shadow: 0 0 0 0 rgba(34, 211, 238, 0.6); }
+  80%, 100% { box-shadow: 0 0 0 6px rgba(34, 211, 238, 0); }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orb-idle, .status-dot { animation: none !important; }
+  .word-in { animation-name: fade-in; }
+  .pop-in { animation-name: fade-in; }
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; }
+}

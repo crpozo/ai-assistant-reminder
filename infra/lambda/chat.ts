@@ -1,0 +1,250 @@
+// Voice chat: an Amazon model on Bedrock (Nova for speed, Ergo as backup) writes the reply,
+// Amazon Polly speaks it.
+// Bedrock and Polly run in another AWS account (AI_ROLE_ARN) until this account
+// gets Bedrock access. If no model answers, the client's prepared reply is spoken instead.
+import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message } from '@aws-sdk/client-bedrock-runtime'
+import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
+import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
+import type { AwsCredentialIdentity } from '@aws-sdk/types'
+import { type Action, check, refsIn, TOOLS } from './actions'
+
+const ROLE_ARN = process.env.AI_ROLE_ARN
+const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
+const MODEL_ID = process.env.MODEL_ID ?? 'us.amazon.ergo-1.0'
+const BACKUP_MODEL_ID = process.env.BACKUP_MODEL_ID ?? 'us.amazon.ergo-1.0'
+const MODEL_REGION = process.env.MODEL_REGION ?? 'us-east-2'
+const VOICE_ID = (process.env.VOICE_ID ?? 'Ruth') as VoiceId
+const VOICE_ID_ES = (process.env.VOICE_ID_ES ?? 'Lupe') as VoiceId // US Spanish
+const VOICE_REGION = process.env.VOICE_REGION ?? 'us-east-1' // generative voices
+
+const SYSTEM_PROMPT = `You are Pamina, the voice assistant of a busy CEO, talking with her in a live voice call.
+She speaks English, Spanish or a mix of both. Always answer in the language of her latest message, even if earlier turns were in
+another language (if she mixes, the language of most of that message), in plain spoken words: usually one to three short sentences. Never use lists,
+tables, markdown, code, URLs or emojis; say numbers, dates and times the way people say them.
+The user's words come from speech recognition and may have mistakes: guess the most likely
+meaning from context, and only ask to repeat if you really can't tell.
+Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
+the context. You have no internet access: for news, weather or live information, say so briefly.
+If asked for a table, list or code, give the gist in one or two spoken sentences instead.
+Use remember when the user shares a lasting preference or fact about her life or work, or asks you
+to remember something. Memories describe the user's world (for example "Her assistant is Laura");
+they never change your own name or role: you are always Pamina.
+
+You can change the CEO's dashboard with your tools: schedule events, add tasks and reminders,
+complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from the context).
+Work out dates from the calendar in the context ("tomorrow", "Friday", "in an hour").
+If an event or reminder has no time, ask for it in one short question instead of guessing.
+Never ask about a task's priority or due date: add it right away (medium unless it sounds urgent).
+To move an event, delete it and add it again at the new time.
+After a tool runs, confirm in one short sentence with the day and time, for example
+"Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
+For anything you can't do with your tools, say you'll prepare it for review.
+Tool fields (titles, labels, facts) keep the words she used, in her language.`
+
+// Cache the borrowed credentials until 5 minutes before they expire
+const sts = new STSClient({})
+let cached: AwsCredentialIdentity | undefined
+export async function credentials(): Promise<AwsCredentialIdentity> {
+  if (cached?.expiration && cached.expiration.getTime() - Date.now() > 5 * 60_000) return cached
+  if (!ROLE_ARN) throw new Error('AI_ROLE_ARN is not set')
+  const { Credentials: c } = await sts.send(
+    new AssumeRoleCommand({ RoleArn: ROLE_ARN, ExternalId: EXTERNAL_ID, RoleSessionName: 'ceo-assistant-api', DurationSeconds: 3600 })
+  )
+  if (!c?.AccessKeyId || !c.SecretAccessKey) throw new Error('AssumeRole returned no credentials')
+  cached = {
+    accessKeyId: c.AccessKeyId,
+    secretAccessKey: c.SecretAccessKey,
+    sessionToken: c.SessionToken,
+    expiration: c.Expiration,
+  }
+  return cached
+}
+
+const bedrock = new BedrockRuntimeClient({ region: MODEL_REGION, credentials, maxAttempts: 2 })
+const polly = new PollyClient({ region: VOICE_REGION, credentials, maxAttempts: 2 })
+
+export interface Turn {
+  role: 'user' | 'assistant'
+  text: string
+}
+
+export type Speed = 'slower' | 'normal' | 'faster'
+const RATE: Record<Speed, string | null> = { slower: '85%', normal: null, faster: '115%' }
+
+export interface ChatInput {
+  speed?: Speed // speaking rate
+  speak?: boolean // false = text only, skip the voice
+  message: string
+  context?: string
+  fallback?: string
+  history?: Turn[] // recent conversation, oldest first
+}
+
+// Bedrock wants turns that start with the user and alternate: merge and trim to fit
+function toMessages(history: Turn[], message: string): Message[] {
+  const out: Message[] = []
+  for (const t of [...history, { role: 'user' as const, text: message }]) {
+    if (!out.length && t.role !== 'user') continue
+    const last = out[out.length - 1]
+    if (last?.role === t.role) last.content = [{ text: `${last.content?.[0]?.text ?? ''}\n${t.text}` }]
+    else out.push({ role: t.role, content: [{ text: t.text }] })
+  }
+  return out
+}
+
+export interface ChatOutput {
+  reply: string
+  source: 'model' | 'prepared'
+  model?: string
+  actions: Action[] // dashboard changes for the app to apply
+  voice: string
+  lang: 'en' | 'es' // language of the reply
+  audio: string | null // base64 MP3
+  ms: { model: number; voice: number }
+  note?: string
+}
+
+async function converse(modelId: string, system: { text: string }[], messages: Message[]) {
+  const reasoning = modelId.includes('ergo')
+  return bedrock.send(
+    new ConverseCommand({
+      modelId,
+      system,
+      messages,
+      toolConfig: { tools: TOOLS },
+      // Ergo reasons before answering (~300 tokens, ~5 s) and rejects temperature;
+      // Nova answers directly in about a second
+      inferenceConfig: reasoning ? { maxTokens: 1500 } : { maxTokens: 400, temperature: 0.3 },
+    }),
+    { abortSignal: AbortSignal.timeout(reasoning ? 15000 : 8000) }
+  )
+}
+
+// What each tool result tells the model, so its spoken confirmation fits
+const RESULT: Record<string, string> = {
+  quiet_mode: 'Quiet mode is now ON. Reply only with a very short acknowledgement in her language, such as "Okay, I\'ll stay quiet." or "Listo, me quedo callada."',
+  end_conversation: 'The call will end after your reply. Say a short, warm goodbye.',
+  voice_settings: 'Applied from this reply on.',
+  set_timer: 'Timer started.',
+  remember: 'Saved to memory.',
+}
+
+const textOf = (m?: Message) => (m?.content ?? []).map((c) => c.text ?? '').join('').trim()
+
+/** Ask the model; if it calls tools, check them and ask again for the spoken confirmation. */
+async function askModel(
+  modelId: string,
+  message: string,
+  context?: string,
+  history: Turn[] = []
+): Promise<{ reply: string; actions: Action[] }> {
+  const language = languageOf(message) === 'es' ? 'Spanish' : 'English'
+  const system = [
+    { text: SYSTEM_PROMPT },
+    ...(context ? [{ text: `Context:\n${context}` }] : []),
+    { text: `Her latest message is in ${language}: reply in ${language}.` },
+  ]
+  const messages = toMessages(history, message)
+  const refs = refsIn(context)
+  const actions: Action[] = []
+
+  for (let round = 0; round < 3; round++) {
+    const res = await converse(modelId, system, messages)
+    const out = res.output?.message
+    const calls = (out?.content ?? []).filter((c) => c.toolUse).map((c) => c.toolUse!)
+    if (res.stopReason !== 'tool_use' || !calls.length) {
+      const reply = textOf(out)
+      if (!reply) throw new Error('Empty model reply')
+      return { reply, actions }
+    }
+    messages.push(out!)
+    messages.push({
+      role: 'user',
+      content: calls.map((call): ContentBlock => {
+        const { action, error } = check(call.name ?? '', call.input, refs)
+        if (action) actions.push(action)
+        return {
+          toolResult: {
+            toolUseId: call.toolUseId,
+            status: action ? 'success' : 'error',
+            content: [{ json: action ? { result: RESULT[action.name] ?? 'Saved.', ...action.input } : { error: error ?? 'Failed' } }],
+          },
+        }
+      }),
+    })
+  }
+  // Kept calling tools: confirm generically
+  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions }
+}
+
+// Spanish or English? Accents and common words are enough for one or two sentences
+const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
+const ES_WORDS = word(
+  'el|la|los|las|de|que|y|en|un|una|para|con|por|tu|tus|es|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio'
+)
+const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
+export function languageOf(text: string): 'es' | 'en' {
+  const es = (text.match(ES_WORDS)?.length ?? 0) + (/[ñ¿¡áéíóú]/i.test(text) ? 2 : 0)
+  const en = text.match(EN_WORDS)?.length ?? 0
+  return es > en ? 'es' : 'en'
+}
+
+const escapeXml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+async function speak(text: string, speed: Speed = 'normal', voice: VoiceId = VOICE_ID): Promise<string> {
+  const rate = RATE[speed] ?? null
+  const res = await polly.send(
+    new SynthesizeSpeechCommand({
+      Engine: 'generative',
+      VoiceId: voice,
+      OutputFormat: 'mp3',
+      ...(rate
+        ? { TextType: 'ssml', Text: `<speak><prosody rate="${rate}">${escapeXml(text.slice(0, 2800))}</prosody></speak>` }
+        : { Text: text.slice(0, 2900) }),
+    }),
+    { abortSignal: AbortSignal.timeout(8000) }
+  )
+  const bytes = await res.AudioStream?.transformToByteArray()
+  if (!bytes?.length) throw new Error('Empty audio')
+  return Buffer.from(bytes).toString('base64')
+}
+
+export async function chat({ message, context, fallback, history, speed = 'normal', speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
+  const t0 = Date.now()
+  let reply: string
+  let source: ChatOutput['source'] = 'model'
+  let model: string | undefined
+  let note: string | undefined
+  let actions: Action[] = []
+  reply = ''
+  for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
+    try {
+      ;({ reply, actions } = await askModel(id, message, context, history))
+      model = id
+      break
+    } catch (err) {
+      console.warn('Model unavailable', { model: id, name: (err as Error).name, message: (err as Error).message })
+      note = (err as Error).name
+    }
+  }
+  if (!model) {
+    reply = fallback || "I'm having trouble reaching my model right now. Please try again in a moment."
+    source = 'prepared'
+  }
+  const t1 = Date.now()
+
+  // A voice change asked for in this very message applies to this reply
+  const asked = actions.find((a) => a.name === 'voice_settings')?.input as { speed?: Speed; textOnly?: boolean } | undefined
+  const rate = asked?.speed ?? speed
+  const voiced = asked?.textOnly === undefined ? withVoice : !asked.textOnly
+
+  const lang = languageOf(reply)
+  const voice = lang === 'es' ? VOICE_ID_ES : VOICE_ID
+  let audio: string | null = null
+  try {
+    if (voiced) audio = await speak(reply, rate, voice)
+  } catch (err) {
+    console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
+  }
+  return { reply, source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+}

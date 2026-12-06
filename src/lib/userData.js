@@ -1,0 +1,107 @@
+// The signed-in user's own tasks, reminders and calendar events. Starts empty.
+// Saved in this browser only, one copy per email, until the real login (Cognito)
+// moves it to the backend.
+import { useCallback, useSyncExternalStore } from 'react'
+
+// memories: lasting facts the assistant was asked to remember ({ id, fact })
+const EMPTY = { tasks: [], reminders: [], events: [], memories: [] }
+const key = (email) => `ceo-assistant:data:${(email || 'guest').toLowerCase()}`
+const listeners = new Set()
+const cache = new Map() // email -> parsed data (stable reference between changes)
+
+// Events keep Date objects in memory and ISO strings on disk
+const revive = (d) => ({
+  ...EMPTY,
+  ...d,
+  events: (d.events ?? []).map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) })),
+})
+
+function read(email) {
+  if (!cache.has(email)) {
+    let data = EMPTY
+    try {
+      const raw = localStorage.getItem(key(email))
+      if (raw) data = revive(JSON.parse(raw))
+    } catch {
+      // corrupt or unavailable storage: start empty
+    }
+    cache.set(email, data)
+  }
+  return cache.get(email)
+}
+
+function write(email, data) {
+  cache.set(email, data)
+  try {
+    localStorage.setItem(key(email), JSON.stringify(data))
+  } catch {
+    // storage full or blocked: keep it in memory for this visit
+  }
+  listeners.forEach((l) => l())
+}
+
+const subscribe = (l) => {
+  listeners.add(l)
+  return () => listeners.delete(l)
+}
+
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()))
+const byStart = (a, b) => a.start - b.start
+const byTime = (a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`)
+
+/** The user's data plus add / update / remove helpers for each list. */
+export default function useUserData(email) {
+  const data = useSyncExternalStore(subscribe, () => read(email))
+
+  const change = useCallback((fn) => write(email, fn(read(email))), [email])
+
+  const addTask = useCallback(
+    (t) => change((d) => ({ ...d, tasks: [{ id: newId(), done: false, priority: 'medium', ...t }, ...d.tasks] })),
+    [change]
+  )
+  const updateTask = useCallback(
+    (id, patch) => change((d) => ({ ...d, tasks: d.tasks.map((t) => (t.id === id ? { ...t, ...patch } : t)) })),
+    [change]
+  )
+  const removeTask = useCallback((id) => change((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })), [change])
+
+  const addReminder = useCallback(
+    (r) => change((d) => ({ ...d, reminders: [...d.reminders, { id: newId(), ...r }].sort(byTime) })),
+    [change]
+  )
+  const removeReminder = useCallback(
+    (id) => change((d) => ({ ...d, reminders: d.reminders.filter((r) => r.id !== id) })),
+    [change]
+  )
+
+  const addEvent = useCallback(
+    (e) => change((d) => ({ ...d, events: [...d.events, { id: newId(), allDay: false, ...e }].sort(byStart) })),
+    [change]
+  )
+  const removeEvent = useCallback((id) => change((d) => ({ ...d, events: d.events.filter((e) => e.id !== id) })), [change])
+
+  const addMemory = useCallback(
+    (fact) => change((d) => ({ ...d, memories: [...(d.memories ?? []), { id: newId(), fact }].slice(-50) })),
+    [change]
+  )
+  const removeMemory = useCallback(
+    (id) => change((d) => ({ ...d, memories: (d.memories ?? []).filter((m) => m.id !== id) })),
+    [change]
+  )
+
+  const clearAll = useCallback(() => write(email, EMPTY), [email])
+
+  return {
+    ...data,
+    addTask,
+    updateTask,
+    removeTask,
+    addReminder,
+    removeReminder,
+    addEvent,
+    removeEvent,
+    addMemory,
+    removeMemory,
+    clearAll,
+  }
+}

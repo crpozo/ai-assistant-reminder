@@ -1,0 +1,117 @@
+// What the assistant knows about the user's day, and how its actions change the dashboard.
+// Items get short refs ([e1] events, [t1] tasks, [r1] reminders, [m1] memories) so the model can point at them;
+// the refs map back to real ids only for this one request.
+import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isSameDay, startOfDay, toDateInput, toTimeInput } from './date.js'
+
+const weekday = (d) => new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(d)
+
+export function buildContext(now, { tasks, reminders, events, memories = [] }) {
+  const refs = {}
+  const today = toDateInput(now)
+  const ref = (prefix, list) => list.map((item, i) => ((refs[`${prefix}${i + 1}`] = item.id), `[${prefix}${i + 1}]`))
+
+  // Today's events (even finished ones, so they can be deleted) and the next ones after today
+  const evs = events.filter((e) => e.start >= startOfDay(now)).slice(0, 25)
+  const evRefs = ref('e', evs)
+  const eventLines = evs.map(
+    (e, i) =>
+      `- ${evRefs[i]} ${isSameDay(e.start, now) ? 'Today' : formatLongDate(e.start)}, ${
+        e.allDay ? 'all day' : `${clock(e.start)}–${clock(e.end)}`
+      }: ${e.title}${e.location ? ` (${e.location})` : ''}`
+  )
+
+  const open = tasks.filter((t) => !t.done).slice(0, 30)
+  const taskRefs = ref('t', open)
+  const taskLines = open.map(
+    (t, i) =>
+      `- ${taskRefs[i]} ${t.title} (${t.priority} priority${
+        t.due ? `, due ${t.due < today ? 'overdue, ' : ''}${formatDay(t.due, now).toLowerCase()}` : ''
+      })`
+  )
+
+  const rems = reminders.filter((r) => fromInputs(r.date, r.time) >= now).slice(0, 20)
+  const remRefs = ref('r', rems)
+  const remLines = rems.map(
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}`
+  )
+
+  const mems = memories.slice(-30)
+  const memRefs = ref('m', mems)
+  const memLines = mems.map((m, i) => `- ${memRefs[i]} ${m.fact}`)
+
+  const days = Array.from({ length: 8 }, (_, i) => {
+    const d = addDays(startOfDay(now), i)
+    return `${weekday(d)} ${toDateInput(d)}${i === 0 ? ' (today)' : i === 1 ? ' (tomorrow)' : ''}`
+  })
+
+  const base = [
+    `Current time: ${formatLongDate(now)}, ${clock(now)} (${today} ${toTimeInput(now)}).`,
+    `Calendar for the next days: ${days.join(', ')}.`,
+    `Things to remember about the user:\n${memLines.join('\n') || '- none'}`,
+    'Only the items below exist. If a list is empty, say so plainly.',
+    `Events:\n${eventLines.join('\n') || '- none'}`,
+    `Open tasks:\n${taskLines.join('\n') || '- none'}`,
+    `Upcoming reminders:\n${remLines.join('\n') || '- none'}`,
+  ].join('\n\n')
+
+  return { text: base.slice(0, 7800), refs }
+}
+
+const CALENDARS = ['work', 'board', 'personal', 'travel']
+
+/**
+ * Apply the assistant's actions to the user's data.
+ * Returns one short line per change, shown in the transcript.
+ */
+export function applyActions(actions = [], refs = {}, data) {
+  const notes = []
+  for (const { name, input: i = {} } of actions) {
+    try {
+      if (name === 'add_event') {
+        const allDay = Boolean(i.allDay)
+        const start = fromInputs(i.date, allDay ? '00:00' : i.start)
+        const end = allDay ? start : fromInputs(i.date, i.end)
+        if (Number.isNaN(start.getTime())) continue
+        data.addEvent({
+          title: i.title,
+          source: CALENDARS.includes(i.calendar) ? i.calendar : 'work',
+          start,
+          end,
+          allDay,
+          location: i.location || undefined,
+        })
+        notes.push(`Added to calendar · ${i.title}, ${formatDay(i.date)}${allDay ? '' : ` ${clock(start)}`}`)
+      } else if (name === 'add_task') {
+        data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
+        notes.push(`Task added · ${i.title}`)
+      } else if (name === 'add_reminder') {
+        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '' })
+        notes.push(`Reminder set · ${i.title}, ${formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}`)
+      } else if (name === 'complete_task') {
+        const id = refs[i.ref]
+        const task = data.tasks.find((t) => t.id === id)
+        if (!task) continue
+        data.updateTask(id, { done: true })
+        notes.push(`Task done · ${task.title}`)
+      } else if (name === 'delete_item') {
+        const id = refs[i.ref]
+        const kind = i.ref?.[0]
+        const list = { e: data.events, t: data.tasks, r: data.reminders, m: data.memories ?? [] }[kind] ?? []
+        const item = list.find((x) => x.id === id)
+        if (!item) continue
+        if (kind === 'e') data.removeEvent(id)
+        else if (kind === 't') data.removeTask(id)
+        else if (kind === 'm') data.removeMemory(id)
+        else data.removeReminder(id)
+        const label = { e: 'Removed from calendar', t: 'Task deleted', r: 'Reminder deleted', m: 'Forgotten' }[kind]
+        notes.push(`${label} · ${item.title ?? item.fact}`)
+      } else if (name === 'remember') {
+        data.addMemory(i.fact)
+        notes.push(`Remembered · ${i.fact}`)
+      }
+    } catch {
+      // skip a malformed action; the rest still apply
+    }
+  }
+  return notes
+}

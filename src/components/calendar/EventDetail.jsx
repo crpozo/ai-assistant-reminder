@@ -1,0 +1,56 @@
+import { formatLongDate, formatRelative, formatTime } from '../../lib/date.js'
+import { MapPinIcon } from '../Icons.jsx'
+import { SOURCE_STYLES } from './sourceStyles.js'
+
+export default function EventDetail({ event, source, now, isNext, empty, onDelete }) {
+  if (!event) {
+    return (
+      <p className="py-6 text-center text-[15px] text-tone-500">
+        {empty ? 'No events yet. Tap “Add event” to create one.' : 'Select an event to see its details.'}
+      </p>
+    )
+  }
+
+  const style = SOURCE_STYLES[source?.color] ?? SOURCE_STYLES.sky
+  const live = !event.allDay && event.start <= now && event.end > now
+
+  return (
+    <div>
+      <p className="text-sm font-medium text-tone-400">
+        {live ? 'Happening now' : isNext ? 'Up next' : 'Selected event'}
+        {!event.allDay && event.start > now && <span className="text-accent"> · {formatRelative(event.start, now)}</span>}
+      </p>
+
+      <h3 className="mt-2 text-lg leading-snug font-semibold text-fg">{event.title}</h3>
+
+      <p className="mt-1 text-[15px] text-tone-400">
+        {formatLongDate(event.start)}
+        <br />
+        {event.allDay ? 'All day' : `${formatTime(event.start)} – ${formatTime(event.end)}`}
+      </p>
+
+      <ul className="mt-4 space-y-2.5 text-[15px] text-tone-300">
+        <li className="flex items-center gap-2.5">
+          <span className={`h-2.5 w-2.5 rounded-full ${style.dot}`} />
+          {source?.name ?? 'Calendar'}
+        </li>
+        {event.location && (
+          <li className="flex items-center gap-2.5">
+            <MapPinIcon width={15} height={15} className="text-tone-500" />
+            {event.location}
+          </li>
+        )}
+      </ul>
+
+      <div className="mt-5">
+        <button
+          type="button"
+          onClick={() => onDelete(event.id)}
+          className="rounded-lg border border-fg/10 bg-fg/[0.04] px-3 py-2 text-sm font-semibold text-tone-300 transition-ui hover:border-rose-400/30 hover:bg-rose-500/10 hover:text-danger"
+        >
+          Delete event
+        </button>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,101 @@
+# Cross-account role for Bedrock (Amazon Ergo) and Polly
+
+**Account that runs the models:** <AI_ACCOUNT_ID>
+**Account that calls them:** <APP_ACCOUNT_ID> (the app account, CEO Assistant backend in us-east-2)
+
+the app account can't use Bedrock yet (AWS new-account restriction, a support case), so its
+Lambda borrows Bedrock and Polly from account <AI_ACCOUNT_ID> until AWS lifts the block (expected
+around January 2027). Nothing else runs in <AI_ACCOUNT_ID>: no servers, databases or storage.
+
+## What the admin creates in <AI_ACCOUNT_ID>
+
+One IAM role. Suggested name: **`ceo-assistant-ai-access`**
+
+### 1. Trust policy
+
+Only two principals from the app account can assume it: the assistant's Lambda role, and the admin
+role used for testing. An external ID guards against the confused-deputy problem.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::<APP_ACCOUNT_ID>:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": { "sts:ExternalId": "<EXTERNAL_ID>" },
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::<APP_ACCOUNT_ID>:role/CeoAssistant-ApiFn*",
+            "arn:aws:iam::<APP_ACCOUNT_ID>:role/*AccountFullAccessRole*"
+          ]
+        }
+      }
+    }
+  ]
+}
+```
+
+### 2. Permissions policy
+
+Only invoking Amazon Ergo and generating speech with Polly.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "InvokeAmazonErgo",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+      "Resource": [
+        "arn:aws:bedrock:*:<AI_ACCOUNT_ID>:inference-profile/us.amazon.ergo-1.0",
+        "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0"
+      ]
+    },
+    {
+      "Sid": "PollySpeech",
+      "Effect": "Allow",
+      "Action": ["polly:SynthesizeSpeech", "polly:DescribeVoices"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+### 3. Send back
+
+- The role ARN, e.g. `arn:aws:iam::<AI_ACCOUNT_ID>:role/ceo-assistant-ai-access`
+- Confirmation that the account has no SCP blocking Bedrock or Polly in us-east-1 / us-east-2 /
+  us-west-1 / us-west-2. The Ergo `us.` inference profile spreads calls across those regions.
+
+### 4. Add Amazon Nova (faster replies, 2026-12-04)
+
+Ergo takes 5–8 s per reply because it reasons first. Nova Micro / Lite answer in about 1 s.
+This adds a second inline policy to the same role; the Ergo and Polly permissions stay as they are.
+Run in a shell signed in to <AI_ACCOUNT_ID>, from the `infra/admin` folder:
+
+```powershell
+aws iam put-role-policy --role-name ceo-assistant-ai-access --policy-name nova-access --policy-document file://nova-policy.json
+```
+
+The policy is [admin/nova-policy.json](admin/nova-policy.json): `bedrock:InvokeModel` on the Nova Micro,
+Nova Lite and Nova 2 Lite `us.` inference profiles and their foundation models. Nothing else.
+Nova costs less than Ergo (Micro ≈ $0.04 / $0.14, Lite ≈ $0.06 / $0.24 per M input / output tokens).
+
+## What it costs account <AI_ACCOUNT_ID>
+
+Pay per use only, with no fixed monthly charge.
+
+| Service | Price | Demo (≈50 requests) | Pilot month (1 user, ≈500 requests) |
+|---|---|---|---|
+| Bedrock, Amazon Ergo | $1 / M input tokens, $3 / M output tokens | < $0.10 | ≈ $1 |
+| Polly, Generative voice | ≈ $30 / M characters | < $0.50 | ≈ $6 |
+| **Total** | | **< $1** | **≈ $7** |
+
+## How to remove it later
+
+When the app account gets Bedrock access, delete the role `ceo-assistant-ai-access` in <AI_ACCOUNT_ID>.
+The backend switches to its own account with a one-line config change.
