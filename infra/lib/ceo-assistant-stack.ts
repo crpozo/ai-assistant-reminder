@@ -32,10 +32,6 @@ export interface CeoAssistantStackProps extends cdk.StackProps {
    * until this account gets Bedrock access.
    */
   ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
-  /** GitHub repository (owner/name) whose main branch may publish the web app from GitHub Actions. */
-  githubRepo: string
-  /** ARN of the account's existing GitHub OIDC provider, if it has one (an account can hold only one). */
-  githubOidcProviderArn?: string
 }
 
 /** Prefix for SSM parameters holding third-party API keys (SecureString, created by hand). */
@@ -93,36 +89,6 @@ export class CeoAssistantStack extends cdk.Stack {
       stage: 'PRODUCTION',
     })
     const amplifyUrl = `https://${webBranch.branchName}.${webApp.attrDefaultDomain}`
-
-    // ---------- Continuous deploy: GitHub Actions publishes the web app on every push to main ----------
-    // Short-lived credentials through OIDC: no AWS keys are stored in GitHub.
-    const githubOidcArn =
-      props.githubOidcProviderArn ??
-      new iam.CfnOIDCProvider(this, 'GithubOidc', {
-        url: 'https://token.actions.githubusercontent.com',
-        clientIdList: ['sts.amazonaws.com'],
-      }).attrArn
-    const deployRole = new iam.Role(this, 'WebDeployRole', {
-      description: 'GitHub Actions: publish the CEO Assistant web app to Amplify',
-      assumedBy: new iam.WebIdentityPrincipal(githubOidcArn, {
-        StringEquals: {
-          'token.actions.githubusercontent.com:aud': 'sts.amazonaws.com',
-          'token.actions.githubusercontent.com:sub': `repo:${props.githubRepo}:ref:refs/heads/main`,
-        },
-      }),
-      maxSessionDuration: cdk.Duration.hours(1),
-    })
-    const branchArn = `arn:aws:amplify:${this.region}:${this.account}:apps/${webApp.attrAppId}/branches/${webBranch.branchName}`
-    deployRole.addToPolicy(
-      new iam.PolicyStatement({
-        actions: ['amplify:CreateDeployment', 'amplify:StartDeployment', 'amplify:GetJob'],
-        resources: [branchArn, `${branchArn}/*`],
-      })
-    )
-    // The workflow reads the stack outputs (API URL, Cognito IDs) to write /config.json
-    deployRole.addToPolicy(
-      new iam.PolicyStatement({ actions: ['cloudformation:DescribeStacks'], resources: [this.stackId] })
-    )
 
     // ---------- API: one Lambda behind an HTTP API with a Cognito JWT authorizer ----------
     const apiFn = new NodejsFunction(this, 'ApiFn', {
@@ -260,7 +226,6 @@ export class CeoAssistantStack extends cdk.Stack {
     new cdk.CfnOutput(this, 'UserPoolClientId', { value: webClient.userPoolClientId })
     new cdk.CfnOutput(this, 'TableName', { value: table.tableName })
     new cdk.CfnOutput(this, 'ParamPrefix', { value: PARAM_PREFIX })
-    new cdk.CfnOutput(this, 'WebDeployRoleArn', { value: deployRole.roleArn })
   }
 
   /** Private S3 bucket served through CloudFront with Origin Access Control. */

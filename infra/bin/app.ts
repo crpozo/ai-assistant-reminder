@@ -10,8 +10,6 @@ interface Config {
   alertEmail: string
   monthlyBudgetUsd: number
   ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
-  githubRepo?: string
-  githubOidcProviderArn?: string
 }
 const configFile = join(__dirname, '..', 'config.local.json')
 let config: Config
@@ -35,9 +33,6 @@ new CeoAssistantStack(app, 'CeoAssistant', {
   // Bedrock and Polly are borrowed from another account (role + external ID) until this
   // account gets Bedrock access. Nova 2 Lite answers in ~1.2 s; the Lambda falls back to Ergo.
   ai: config.ai,
-  // GitHub Actions publishes the web app from this repository's main branch.
-  githubRepo: config.githubRepo ?? 'crpozo/ai-assistant-reminder',
-  githubOidcProviderArn: config.githubOidcProviderArn,
 })
 
 cdk.Tags.of(app).add('project', 'ceo-assistant')

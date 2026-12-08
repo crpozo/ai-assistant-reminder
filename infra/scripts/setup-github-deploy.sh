@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# One-time setup: let GitHub Actions publish the web app to Amplify from this repo's main branch.
+# Creates the account's GitHub OIDC provider (if missing) and a role that can only publish the
+# Amplify branch. Safe to run again. Run it in AWS CloudShell, or locally with AWS credentials.
+# Usage: bash setup-github-deploy.sh <amplify-app-id>
+set -euo pipefail
+
+APP_ID="${1:?Usage: bash setup-github-deploy.sh <amplify-app-id>}"
+REPO="${GITHUB_REPO:-crpozo/ai-assistant-reminder}"
+REGION="us-east-2"
+BRANCH="main"
+STACK="CeoAssistant"
+ROLE="ceo-assistant-web-deploy"
+
+ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
+if ! APP_NAME="$(aws amplify get-app --app-id "$APP_ID" --region "$REGION" --query app.name --output text 2>/dev/null)"; then
+  echo "Amplify app $APP_ID is not in account $ACCOUNT ($REGION). Sign in to the account that hosts the app." >&2
+  exit 1
+fi
+echo "Found Amplify app '$APP_NAME' in account $ACCOUNT."
+
+PROVIDER="arn:aws:iam::$ACCOUNT:oidc-provider/token.actions.githubusercontent.com"
+if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVIDER" >/dev/null 2>&1; then
+  aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com \
+    --client-id-list sts.amazonaws.com >/dev/null
+  echo "Created the GitHub OIDC provider."
+fi
+
+TRUST="$(cat <<JSON
+{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"$PROVIDER"},
+"Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{
+"token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
+"token.actions.githubusercontent.com:sub":"repo:$REPO:ref:refs/heads/$BRANCH"}}}]}
+JSON
+)"
+BRANCH_ARN="arn:aws:amplify:$REGION:$ACCOUNT:apps/$APP_ID/branches/$BRANCH"
+POLICY="$(cat <<JSON
+{"Version":"2012-10-17","Statement":[
+{"Effect":"Allow","Action":["amplify:CreateDeployment","amplify:StartDeployment","amplify:GetJob"],
+"Resource":["$BRANCH_ARN","$BRANCH_ARN/*"]},
+{"Effect":"Allow","Action":"cloudformation:DescribeStacks",
+"Resource":"arn:aws:cloudformation:$REGION:$ACCOUNT:stack/$STACK/*"}]}
+JSON
+)"
+
+if aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
+  aws iam update-assume-role-policy --role-name "$ROLE" --policy-document "$TRUST"
+else
+  aws iam create-role --role-name "$ROLE" --assume-role-policy-document "$TRUST" \
+    --description "GitHub Actions: publish the CEO Assistant web app to Amplify" >/dev/null
+fi
+aws iam put-role-policy --role-name "$ROLE" --policy-name publish-web --policy-document "$POLICY"
+
+echo
+echo "Done. Save this as the GitHub repository variable AWS_DEPLOY_ROLE_ARN:"
+echo "arn:aws:iam::$ACCOUNT:role/$ROLE"

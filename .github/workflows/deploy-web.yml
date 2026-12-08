@@ -1,5 +1,5 @@
 # Publishes the web app to Amplify Hosting on every push to main.
-# One-time setup: deploy the CDK stack, then save its WebDeployRoleArn output as the
+# One-time setup: run infra/scripts/setup-github-deploy.sh, then save the role ARN it prints as the
 # repository variable AWS_DEPLOY_ROLE_ARN (Settings > Secrets and variables > Actions > Variables).
 name: Deploy web
 
