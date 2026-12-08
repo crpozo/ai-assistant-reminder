@@ -70,6 +70,10 @@ const STOP = /^[¡!]?(stop|wait|hold on|pause|ok(ay)? stop|never ?mind|shut up|q
 const FILLERS = new Set(['what', 'huh', 'ah', 'oh', 'uh', 'um', 'umm', 'hmm', 'mm', 'mhm', 'eh', 'em', 'ay', 'ha', 'the', 'a', 'and', 'i', 'y', 'e', 'o'])
 const realWords = (t) => wordsOf(t).filter((w) => !FILLERS.has(w))
 const worthAnswering = (t) => realWords(t).length > 0
+// Acknowledgements ("sí", "ok", "ajá") are how people listen, not a request to stop her
+const BACKCHANNEL = new Set(['sí', 'si', 'ok', 'okay', 'yes', 'yeah', 'yep', 'ajá', 'aja', 'aha', 'ya', 'claro', 'right', 'sure', 'bueno', 'vale', 'perfecto', 'exacto', 'no'])
+// Enough of your own words to cut her off: two different words that aren't just acknowledgements
+const interrupts = (t) => new Set(realWords(t).filter((w) => !BACKCHANNEL.has(w))).size >= 2
 // Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
 const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
 
@@ -401,7 +405,7 @@ export default function AssistantPanel({ user, active = true }) {
       const reply = speaking.current.text
       const yours = stripEcho(heard, reply)
       // Two of your own words (or "stop") are enough to cut her off
-      if (STOP.test(heard.trim()) || (!ownWords(heard, reply) && realWords(yours).length >= 2)) interrupt()
+      if (STOP.test(heard.trim()) || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
     },
     onFinal: (heard) => {
       stopMic()
@@ -412,7 +416,7 @@ export default function AssistantPanel({ user, active = true }) {
       if (wasBarge && modeRef.current === 'speaking') {
         // The recognizer timed out while she was still talking
         const yours = stripEcho(heard, reply)
-        if (heard && !ownWords(heard, reply) && (realWords(yours).length >= 2 || STOP.test(yours.trim()))) {
+        if (heard && !ownWords(heard, reply) && (interrupts(yours) || STOP.test(yours.trim()))) {
           interrupt()
           if (!STOP.test(yours.trim())) respond(yours)
           else listenRef.current()

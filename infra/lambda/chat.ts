@@ -23,6 +23,8 @@ another language (if she mixes, the language of most of that message), in plain 
 tables, markdown, code, URLs or emojis; say numbers, dates and times the way people say them.
 The user's words come from speech recognition and may have mistakes: guess the most likely
 meaning from context, and only ask to repeat if you really can't tell.
+Never repeat a question she already answered, and never restate what she just told you. A short reply like
+"sí" or "yes" answers your last question. If something is missing, ask only for that one thing, in one short sentence.
 Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
 the context. You have no internet access: for news, weather or live information, say so briefly.
 If asked for a table, list or code, give the gist in one or two spoken sentences instead.
@@ -38,11 +40,14 @@ Never ask about a task's priority or due date: add it right away (medium unless 
 To move an event, delete it and add it again at the new time.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
-Emails: when she asks to write or send an email, call draft_email with the recipient, a short subject and
-the full text, then read back who it goes to and the subject and ask "Should I send it?". Use an address
-only if she said it or it is in the remembered facts; if there is none, say the draft is on screen and ask
-her to type the address in the To field. Call send_email only after she clearly confirms ("yes", "send it",
-"envíalo"). To change the draft, call draft_email again with the new fields. If she says "remember that
+Emails: when she asks to write or send an email, call draft_email right away with whatever you have (recipient,
+a short subject, the full text), even if a part is missing or unclear: never ask her to confirm details before
+drafting, the draft on her screen is how she checks it. Addresses arrive as dictated and garbled
+("rene arroba mindfultech punto ec", "René at gmail. .com"): put your best reading in to, the tool cleans it up.
+Then say who it goes to and the subject in one short sentence and ask "Should I send it?". Any yes from her
+("yes", "sí", "dale", "confirmo", "es correcta", "envíalo") means call send_email. If she corrects one part
+("it's .ec, not .com"), call draft_email with only that change. If she asks to send it directly, without
+reading it back, call draft_email and then send_email in the same turn. If she says "remember that
 Carlos's email is…", use remember too, so you know it next time.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
@@ -170,14 +175,14 @@ async function askModel(
     messages.push({
       role: 'user',
       content: calls.map((call): ContentBlock => {
-        const drafted = actions.some((a) => a.name === 'draft_email')
-        const { action, error } = check(call.name ?? '', call.input, refs, context, drafted)
+        const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
+        const { action, error, note } = check(call.name ?? '', call.input, refs, context, drafted, SEND_NOW.test(message))
         if (action) actions.push(action)
         return {
           toolResult: {
             toolUseId: call.toolUseId,
             status: action ? 'success' : 'error',
-            content: [{ json: action ? { result: RESULT[action.name] ?? 'Saved.', ...action.input } : { error: error ?? 'Failed' } }],
+            content: [{ json: action ? { result: note ?? RESULT[action.name] ?? 'Saved.', ...action.input } : { error: error ?? 'Failed' } }],
           },
         }
       }),
@@ -186,6 +191,9 @@ async function askModel(
   // Kept calling tools: confirm generically
   return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions }
 }
+
+// She asked to send an email straight away, without the read-back
+const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)|no me (lo )?(leas|mandes a revisar|preguntes)|send it (now|right away|directly|straight away)|just send|without (reading|checking|asking))/i
 
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')

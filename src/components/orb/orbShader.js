@@ -11,8 +11,9 @@ void main() {
 `
 
 export const FRAGMENT = /* glsl */ `
-precision highp float;
+precision PRECISION float;
 varying vec2 vUv;
+uniform float uGrain;   // film grain strength (off on GPUs without high precision)
 
 uniform float uTime;     // flow phase (advances faster when active)
 uniform float uWarp;     // how strongly the liquid folds
@@ -85,7 +86,7 @@ void main() {
 
   // Film grain
   float g = hash(gl_FragCoord.xy + fract(t * 7.0) * 100.0) - 0.5;
-  col += g * 0.055;
+  col += g * uGrain;
 
   gl_FragColor = vec4(col * alpha, alpha);
 }

@@ -118,11 +118,55 @@ const text = (v: unknown, max = 140) => (typeof v === 'string' ? v.trim().slice(
 
 const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i
 
+/** Domains we already know: from addresses in the context and the app's own sender. */
+function knownDomains(context: string): string[] {
+  const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
+  const found = `${context} ${env}`.match(/[a-z0-9._%+-]+@([a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,})/gi) ?? []
+  return [...new Set(found.map((a) => a.split('@')[1].toLowerCase()))]
+}
+
+/**
+ * Turns a dictated address into a written one: "René arroba mindfultech punto ec" → rene@mindfultech.ec.
+ * Speech recognition often garbles the ending (".ec" heard as ". .s."), so a domain whose name matches
+ * one we already know is completed from it.
+ */
+export function spokenEmail(raw: string, context = ''): string {
+  let a = raw
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/\s+(arroba|at)\s+/g, '@')
+    .replace(/\s*\b(punto|dot)\b\s*/g, '.')
+    .replace(/\s*\b(guion bajo|underscore)\b\s*/g, '_')
+    .replace(/\s*\b(guion|dash|hyphen)\b\s*/g, '-')
+    .replace(/[\s,;:"'<>()]+/g, '')
+    .replace(/\.{2,}/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+  a = a.replace(/@\.+/, '@').replace(/\.+@/, '@')
+  if (EMAIL.test(a)) return a
+  // Misheard ending ("mindfultech.s", "mindfultech"): complete it from a known domain with the same name
+  const at = a.indexOf('@')
+  if (at > 0) {
+    const user = a.slice(0, at)
+    const name = a.slice(at + 1).split('.')[0]
+    const known = knownDomains(context).find((d) => d.split('.')[0] === name)
+    if (known) return `${user}@${known}`
+  }
+  return a
+}
+
 /**
  * Returns the cleaned action, or an error the model can relay to the user.
  * `drafted`: an email was drafted earlier in this same request (it must be confirmed first).
  */
-export function check(name: string, raw: unknown, refs: Set<string>, context = '', drafted = false): { action?: Action; error?: string } {
+export function check(
+  name: string,
+  raw: unknown,
+  refs: Set<string>,
+  context = '',
+  drafted?: Action,
+  direct = false
+): { action?: Action; error?: string; note?: string } {
   const i = (raw ?? {}) as Record<string, unknown>
   const title = text(i.title)
   switch (name) {
@@ -175,22 +219,33 @@ export function check(name: string, raw: unknown, refs: Set<string>, context = '
     case 'end_conversation':
       return { action: { name, input: {} } }
     case 'draft_email': {
-      const to = text(i.to, 120).replace(/\s+/g, '').replace(/\.$/, '').toLowerCase()
-      if (to && !EMAIL.test(to)) return { error: `"${to}" is not a valid email address. Ask her to type it in the To field.` }
+      const heard = text(i.to, 160)
+      const to = heard ? spokenEmail(heard, context) : ''
+      const valid = EMAIL.test(to)
       const input = {
-        to: to || undefined,
+        to: valid ? to : undefined,
         toName: text(i.to_name, 80) || undefined,
         subject: text(i.subject, 150) || undefined,
         body: text(i.body, 3000) || undefined,
       }
       if (!input.to && !input.toName && !input.subject && !input.body) return { error: 'Nothing to draft.' }
-      return { action: { name, input } }
+      // Never refuse the draft over a misheard address: it goes on screen without it
+      const note =
+        heard && !valid
+          ? `The address was not clear ("${heard}"), so the draft has no recipient yet. Ask her in one short question to spell the part after the @, or to type it in the To field.`
+          : undefined
+      return { action: { name, input }, note }
     }
     case 'send_email': {
-      if (drafted) return { error: 'Read the draft back to her (recipient and subject) and ask her to confirm before sending.' }
+      if (drafted) {
+        // Drafted in this same turn: only when she asked to send it straight away, and the address is clear
+        if (!direct) return { error: 'Read the draft back to her (recipient and subject) and ask her to confirm before sending.' }
+        if (!(drafted.input as { to?: string }).to) return { error: 'The draft has no recipient address yet. Ask her for it.' }
+        return { action: { name, input: {} } }
+      }
       if (!refs.has('d1')) return { error: 'There is no email draft on screen. Draft it first.' }
       if (/^- \[d1\] To: \(missing\)/m.test(context)) {
-        return { error: 'The draft has no recipient address. Ask her to type it in the To field on screen.' }
+        return { error: 'The draft has no recipient address. Ask her to spell it, or to type it in the To field on screen.' }
       }
       return { action: { name, input: {} } }
     }

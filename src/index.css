@@ -193,19 +193,22 @@ a,
   50%      { transform: scale(1.03); }
 }
 
-/* Shell around the WebGL orb: glow follows the live energy value (0..1) set from JS */
+/* Shell around the WebGL orb: a fixed soft shadow (painted once) */
 .orb-shell {
-  --orb-energy: 0.1;
-  box-shadow:
-    0 0 calc(30px + 90px * var(--orb-energy)) calc(-6px + 14px * var(--orb-energy)) rgba(56, 189, 248, calc(0.25 + 0.45 * var(--orb-energy))),
-    0 calc(18px + 10px * var(--orb-energy)) 50px -18px rgba(8, 20, 60, 0.45);
+  box-shadow: 0 22px 50px -18px rgba(8, 20, 60, 0.45);
   will-change: transform;
 }
 
-.orb-shell[data-palette='ember'] {
-  box-shadow:
-    0 0 calc(30px + 90px * var(--orb-energy)) calc(-6px + 14px * var(--orb-energy)) rgba(249, 115, 22, calc(0.25 + 0.45 * var(--orb-energy))),
-    0 calc(18px + 10px * var(--orb-energy)) 50px -18px rgba(80, 20, 5, 0.45);
+/* Glow behind the orb: a radial gradient whose opacity and scale follow the live energy.
+   Only opacity/transform change per frame, so phones composite it instead of repainting a huge blur. */
+.orb-glow {
+  inset: -28%;
+  background: radial-gradient(closest-side, rgba(56, 189, 248, 0.55) 55%, rgba(56, 189, 248, 0.18) 75%, rgba(56, 189, 248, 0) 100%);
+  opacity: 0.4;
+  will-change: transform, opacity;
+}
+.orb-glow[data-palette='ember'] {
+  background: radial-gradient(closest-side, rgba(249, 115, 22, 0.55) 55%, rgba(249, 115, 22, 0.18) 75%, rgba(249, 115, 22, 0) 100%);
 }
 
 /* Live status dot */

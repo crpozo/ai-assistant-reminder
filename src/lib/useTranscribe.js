@@ -15,6 +15,7 @@ const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
 const MIN_LEVEL = 0.025 // quietest sound that counts as voice (taps, clicks and room noise stay below)
 const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
+const SHORT_CONFIDENCE = 0.75 // ...and a lone short word ("sí", "ya", "no") needs to be clearer still
 
 // The language she spoke last (English or Spanish), so the next stream expects it
 const LANG_KEY = 'ceo-assistant:lang'
@@ -125,7 +126,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         let text = alt?.Transcript?.trim() ?? ''
         // A short finished phrase that Transcribe barely believes is a cough, a door, the TV…: drop it
         const words = (alt?.Items ?? []).filter((i) => i.Type === 'pronunciation' && typeof i.Confidence === 'number')
-        if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < MIN_CONFIDENCE) text = ''
+        // Lone "sí" / "ya" is what Spanish recognition tends to invent from a breath or echo: ask more of it
+        const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
+        const needed = short ? SHORT_CONFIDENCE : MIN_CONFIDENCE
+        if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < needed) text = ''
         if (r.IsPartial) t.unsettled.add(id)
         else t.unsettled.delete(id)
         if (t.segs.get(id) !== text) {

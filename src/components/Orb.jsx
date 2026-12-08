@@ -19,7 +19,9 @@ const MODES = {
   },
 }
 
-const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+const isAndroid = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+
+const hexToRgb =(hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
 
 function compile(gl, type, src) {
   const s = gl.createShader(type)
@@ -33,9 +35,12 @@ function createRenderer(canvas, palette) {
   const gl = canvas.getContext('webgl', { premultipliedAlpha: true, antialias: false, alpha: true })
   if (!gl) return null
 
+  // Many Android GPUs lack high precision in fragment shaders: fall back, and drop the grain
+  // (its hash turns into visible static at medium precision)
+  const high = gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT)?.precision > 0
   const prog = gl.createProgram()
   gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERTEX))
-  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT))
+  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT.replace('PRECISION', high ? 'highp' : 'mediump')))
   gl.linkProgram(prog)
   if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
   gl.useProgram(prog)
@@ -48,8 +53,9 @@ function createRenderer(canvas, palette) {
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
 
   const u = Object.fromEntries(
-    ['uTime', 'uWarp', 'uEnergy', 'uPx', 'uDeep', 'uMid', 'uLight', 'uGlow'].map((n) => [n, gl.getUniformLocation(prog, n)])
+    ['uTime', 'uWarp', 'uEnergy', 'uPx', 'uDeep', 'uMid', 'uLight', 'uGlow', 'uGrain'].map((n) => [n, gl.getUniformLocation(prog, n)])
   )
+  gl.uniform1f(u.uGrain, high && !isAndroid ? 0.055 : 0)
   const [deep, mid, light, glow] = PALETTES[palette].map(hexToRgb)
   gl.uniform3fv(u.uDeep, deep)
   gl.uniform3fv(u.uMid, mid)
@@ -58,9 +64,17 @@ function createRenderer(canvas, palette) {
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
+  let quality = isAndroid ? 0.75 : 1 // render scale, lowered further if frames run slow
   return {
+    get quality() {
+      return quality
+    },
+    set quality(q) {
+      quality = q
+      this.resize()
+    },
     resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2)
+      const dpr = Math.min(window.devicePixelRatio || 1, 2) * quality
       const w = Math.round(canvas.clientWidth * dpr)
       const h = Math.round(canvas.clientHeight * dpr)
       if (canvas.width !== w || canvas.height !== h) {
@@ -89,6 +103,7 @@ function createRenderer(canvas, palette) {
 export default function Orb({ mode = 'idle', size = 'lg', palette = 'ocean', levelRef }) {
   const canvasRef = useRef(null)
   const wrapRef = useRef(null)
+  const glowRef = useRef(null)
   const modeRef = useRef(mode)
   const [fallback, setFallback] = useState(false)
 
@@ -118,10 +133,22 @@ export default function Orb({ mode = 'idle', size = 'lg', palette = 'ocean', lev
     let energy = 0.12
     let last = performance.now()
     let raf
+    // Frame-time watchdog: if the phone can't keep up, render fewer pixels instead of stuttering
+    let slow = 0
+    let frames = 0
 
     const frame = (now) => {
-      const dt = Math.min((now - last) / 1000, 0.05)
+      const raw = now - last
+      const dt = Math.min(raw / 1000, 0.05)
       last = now
+      if (!document.hidden && raw < 250 && ++frames > 30) {
+        slow = raw > 24 ? slow + 1 : Math.max(0, slow - 1)
+        if (slow > 20 && renderer.quality > 0.5) {
+          renderer.quality = Math.max(0.5, renderer.quality - 0.25)
+          slow = 0
+          frames = 0
+        }
+      }
       const t = now / 1000
       const m = MODES[modeRef.current] ?? MODES.idle
       const k = 1 - Math.exp(-dt * 6) // easing factor
@@ -138,10 +165,13 @@ export default function Orb({ mode = 'idle', size = 'lg', palette = 'ocean', lev
       phase += dt * (speed + energy * 0.45) * (reduced ? 0.25 : 1)
       renderer.draw(phase, 1.3 + energy * 2, energy)
 
+      // Only transform and opacity change per frame: the GPU composites them without repainting
       const wrap = wrapRef.current
-      if (wrap) {
-        wrap.style.setProperty('--orb-energy', energy.toFixed(3))
-        wrap.style.transform = `scale(${(0.98 + energy * (reduced ? 0.02 : 0.06)).toFixed(4)})`
+      if (wrap) wrap.style.transform = `scale(${(0.98 + energy * (reduced ? 0.02 : 0.06)).toFixed(4)})`
+      const glow = glowRef.current
+      if (glow) {
+        glow.style.opacity = (0.35 + 0.65 * energy).toFixed(3)
+        glow.style.transform = `scale(${(0.9 + 0.25 * energy).toFixed(4)})`
       }
       raf = requestAnimationFrame(frame)
     }
@@ -156,6 +186,7 @@ export default function Orb({ mode = 'idle', size = 'lg', palette = 'ocean', lev
 
   return (
     <div className="relative flex items-center justify-center">
+      <div ref={glowRef} aria-hidden="true" className="orb-glow pointer-events-none absolute rounded-full" data-palette={palette} />
       <div ref={wrapRef} className={`orb-shell relative rounded-full ${SIZES[size]}`} data-palette={palette}>
         {fallback ? (
           <div role="img" aria-label={`Assistant ${mode}`} className="orb orb-idle h-full w-full rounded-full" />
