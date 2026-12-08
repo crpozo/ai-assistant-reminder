@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getListenUrl } from './api.js'
+import { getListenUrls } from './api.js'
 import { audioEvent, readMessage, workletModule } from './transcribeStream.js'
 
 // End of turn: how long a pause means "I'm done"
@@ -18,10 +18,15 @@ const STALL_MS = 1800 // no new words for this long after a pause: the turn is o
 const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
 const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
 const SHORT_CONFIDENCE = 0.75 // ...and a lone short word ("sí", "ya", "no") needs to be clearer still
+const URL_TTL_MS = 240000 // signed URLs last 5 minutes
 
-// The language she spoke last (English or Spanish), so the next stream expects it
+// She switches between Spanish and English at any moment. Language detection on a stream needs
+// several seconds and garbles short phrases, so each turn is transcribed in both languages side by
+// side and the version Transcribe is surer of wins.
+const LANGS = ['es-US', 'en-US']
+// The language she spoke last: shown first while both are still guessing
 const LANG_KEY = 'ceo-assistant:lang'
-const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'es-US' ? 'es-US' : 'en-US')
+const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'en-US' ? 'en-US' : 'es-US')
 
 const supportedHere =
   typeof window !== 'undefined' &&
@@ -46,10 +51,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const eng = useRef({
     mic: null, // { stream, ctx, node }
     opening: null,
-    ws: null,
+    socks: [], // one live stream per language: { lang, ws, open, pending }
     wsState: 'closed', // closed | connecting | open
     ring: [],
-    pending: [],
+    pending: [], // audio captured while the URLs are being fetched
     lastVoice: 0,
     voiceRun: 0,
     floor: 0.004,
@@ -57,21 +62,41 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     failures: 0,
     deaf: false, // while she speaks on phones without echo cancellation: send silence instead
     deafUntil: 0, // ...and for a moment after (room echo of her last word)
-    url: null, // presigned stream URL fetched ahead of time { url, at }
+    urls: null, // signed stream URLs fetched ahead of time { urls, at }
   })
-  const turn = useRef(null) // { segs: Map(resultId → text), timers, started }
-  const consumed = useRef(new Set()) // results already delivered (Transcribe keeps updating them)
+  // Per turn, per language: what each stream heard and how sure it was
+  // { segs: { lang: Map(resultId → text) }, score: { lang: Map(resultId → points) }, unsettled, timers }
+  const turn = useRef(null)
+  const consumed = useRef(new Set()) // `${lang}:${resultId}` already delivered (Transcribe keeps updating them)
 
-  const heardOf = (t) => [...t.segs.values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+  const textOf = (t, lang) => [...t.segs[lang].values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+  const pointsOf = (t, lang) => [...t.score[lang].values()].reduce((a, b) => a + b, 0)
+  // The language that heard her best: by confidence once phrases are final, until then her last language
+  const bestLang = (t) => {
+    const [a, b] = LANGS.map((l) => pointsOf(t, l))
+    if (a || b) return a >= b ? LANGS[0] : LANGS[1]
+    const first = lastLanguage()
+    const other = LANGS.find((l) => l !== first)
+    return textOf(t, first) || !textOf(t, other) ? first : other
+  }
+  const heardOf = (t) => textOf(t, bestLang(t))
 
+  const newTurn = () => ({
+    segs: Object.fromEntries(LANGS.map((l) => [l, new Map()])),
+    score: Object.fromEntries(LANGS.map((l) => [l, new Map()])),
+    unsettled: new Set(),
+    timers: {},
+    started: Date.now(),
+    changedAt: Date.now(),
+  })
   const clearTurn = (t) => {
     Object.values(t.timers).forEach(clearTimeout)
     t.timers = {}
   }
   const consume = (t) => {
     const c = consumed.current
-    t.segs.forEach((_, id) => c.add(id))
-    if (c.size > 500) consumed.current = new Set([...c].slice(-200))
+    for (const l of LANGS) t.segs[l].forEach((_, id) => c.add(`${l}:${id}`))
+    if (c.size > 800) consumed.current = new Set([...c].slice(-300))
   }
 
   const deliver = useCallback(() => {
@@ -81,25 +106,44 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     clearTurn(t)
     consume(t)
     setInterim('')
-    cbs.current.onFinal?.(heardOf(t))
+    const lang = bestLang(t)
+    const heard = textOf(t, lang)
+    if (heard) localStorage.setItem(LANG_KEY, lang)
+    cbs.current.onFinal?.(heard)
   }, [])
 
-  // ---------- Transcribe connection
+  // ---------- Transcribe connections (one per language)
 
   const endStream = useCallback(() => {
     const e = eng.current
-    const ws = e.ws
-    e.ws = null
+    const socks = e.socks
+    e.socks = []
     e.wsState = 'closed'
     e.pending = []
-    if (!ws) return
-    try {
-      if (ws.readyState === WebSocket.OPEN) ws.send(audioEvent(new Uint8Array(0))) // "that's all"
-    } catch {
-      // closing anyway
+    for (const s of socks) {
+      try {
+        if (s.ws.readyState === WebSocket.OPEN) s.ws.send(audioEvent(new Uint8Array(0))) // "that's all"
+      } catch {
+        // closing anyway
+      }
+      setTimeout(() => s.ws.close(), 1500) // let the last results arrive
     }
-    setTimeout(() => ws.close(), 1500) // let the last results arrive
   }, [])
+
+  // Audio to every stream (each holds it until its connection opens)
+  const sendAll = (bytes) => {
+    const e = eng.current
+    if (!e.socks.length) return void e.pending.push(bytes)
+    for (const s of e.socks) {
+      if (!s.open) s.pending.push(bytes)
+      else
+        try {
+          s.ws.send(audioEvent(bytes))
+        } catch {
+          // closing
+        }
+    }
+  }
 
   const scheduleEnd = useCallback(
     (t) => {
@@ -124,57 +168,103 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   )
 
   const onResults = useCallback(
-    (results = []) => {
+    (lang, results = []) => {
       const t = turn.current
       if (!t) return // between turns: later updates of the same phrase are picked up by the next turn
       let changed = false
+      const raw = [] // exactly what was heard, before the noise filter (a quiet "para" still counts as a stop word)
       for (const r of results) {
         const id = r.ResultId
-        if (!id || consumed.current.has(id)) continue
-        if (!r.IsPartial && (r.LanguageCode === 'es-US' || r.LanguageCode === 'en-US')) localStorage.setItem(LANG_KEY, r.LanguageCode)
+        if (!id || consumed.current.has(`${lang}:${id}`)) continue
+        const key = `${lang}:${id}`
         const alt = r.Alternatives?.[0]
         let text = alt?.Transcript?.trim() ?? ''
+        if (text) raw.push(text)
         // A short finished phrase that Transcribe barely believes is a cough, a door, the TV…: drop it
         const words = (alt?.Items ?? []).filter((i) => i.Type === 'pronunciation' && typeof i.Confidence === 'number')
         // Lone "sí" / "ya" is what Spanish recognition tends to invent from a breath or echo: ask more of it
         const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
         const needed = short ? SHORT_CONFIDENCE : MIN_CONFIDENCE
         if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < needed) text = ''
+        // How sure this language is of the phrase: sure words count much more than doubtful ones
+        if (!r.IsPartial) t.score[lang].set(id, text ? words.reduce((a, i) => a + i.Confidence ** 2, 0) : 0)
         // With stabilization on, a partial whose words are all stable won't change any more
         const stable = r.IsPartial && words.length > 0 && (alt?.Items ?? []).every((i) => i.Stable !== false)
-        if (r.IsPartial && !stable) t.unsettled.add(id)
-        else t.unsettled.delete(id)
-        if (t.segs.get(id) !== text) {
-          t.segs.set(id, text)
+        if (r.IsPartial && !stable) t.unsettled.add(key)
+        else t.unsettled.delete(key)
+        if (t.segs[lang].get(id) !== text) {
+          t.segs[lang].set(id, text)
           changed = true
         }
       }
-      if (!changed) return
+      if (!changed) {
+        if (raw.length) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
+        return
+      }
       t.changedAt = Date.now()
       const heard = heardOf(t)
       setInterim(heard)
-      cbs.current.onPartial?.(heard)
+      // While she speaks, a word heard by either language can interrupt her ("Stop", "Para")
+      const other = textOf(t, LANGS.find((l) => l !== bestLang(t)))
+      cbs.current.onPartial?.(heard || other, other, raw.join(' '))
       scheduleEnd(t)
     },
     [scheduleEnd]
   )
 
-  // Presigned URLs are valid for 5 minutes: keep one ready so connecting skips a round trip
-  const prefetchUrl = useCallback(() => {
+  // Signed URLs are valid for 5 minutes: keep a pair ready so connecting skips a round trip
+  const prefetchUrls = useCallback(() => {
     const e = eng.current
-    if (e.fetchingUrl) return
-    e.fetchingUrl = true
-    getListenUrl(lastLanguage())
-      .then(({ url }) => (e.url = { url, at: Date.now() }))
+    if (e.fetchingUrls) return
+    e.fetchingUrls = true
+    getListenUrls()
+      .then((urls) => (e.urls = { urls, at: Date.now() }))
       .catch(() => {})
-      .finally(() => (e.fetchingUrl = false))
+      .finally(() => (e.fetchingUrls = false))
   }, [])
-  const takeUrl = () => {
+  const takeUrls = () => {
     const e = eng.current
-    const u = e.url
-    e.url = null
-    return u && Date.now() - u.at < 240000 ? u.url : null
+    const u = e.urls
+    e.urls = null
+    return u && Date.now() - u.at < URL_TTL_MS ? u.urls : null
   }
+
+  const openSock = (lang, url, pending) => {
+    const e = eng.current
+    const s = { lang, ws: new WebSocket(url), open: false, pending }
+    s.ws.binaryType = 'arraybuffer'
+    s.ws.onopen = () => {
+      if (!e.socks.includes(s)) return s.ws.close()
+      s.open = true
+      e.wsState = 'open'
+      for (const chunk of s.pending) s.ws.send(audioEvent(chunk))
+      s.pending = []
+    }
+    s.ws.onmessage = ({ data }) => {
+      const m = readMessage(data)
+      if (m.type === 'event' && m.name === 'TranscriptEvent') {
+        e.failures = 0
+        onResultsRef.current(lang, m.body?.Transcript?.Results)
+      } else if (m.type === 'exception') {
+        console.warn('Transcribe', lang, m.name, m.body?.Message)
+        if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
+      }
+    }
+    s.ws.onclose = () => {
+      if (!e.socks.includes(s)) return
+      e.socks = e.socks.filter((x) => x !== s)
+      if (!e.socks.length) {
+        e.wsState = 'closed'
+        e.pending = []
+      }
+    }
+    s.ws.onerror = () => {
+      if (e.socks.includes(s) && !s.open && ++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
+    }
+    return s
+  }
+  const onResultsRef = useRef(onResults)
+  onResultsRef.current = onResults
 
   const connect = useCallback(async () => {
     const e = eng.current
@@ -182,52 +272,27 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.wsState = 'connecting'
     e.pending = e.ring
     e.ring = []
-    let url = takeUrl()
-    if (!url) {
+    let urls = takeUrls()
+    if (!urls) {
       try {
-        url = (await getListenUrl(lastLanguage())).url
+        urls = await getListenUrls()
       } catch {
-        url = null
+        urls = null
       }
     }
-    prefetchUrl() // the next connection starts without a round trip
-    if (e.wsState !== 'connecting') return // closed meanwhile
-    if (!url) {
+    prefetchUrls() // the next connection starts without a round trip
+    if (e.wsState !== 'connecting' || e.socks.length) return // closed (or connected) meanwhile
+    const langs = LANGS.filter((l) => urls?.[l])
+    if (!langs.length) {
       e.wsState = 'closed'
       e.pending = []
       if (++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
       return
     }
-    const ws = new WebSocket(url)
-    ws.binaryType = 'arraybuffer'
-    e.ws = ws
-    ws.onopen = () => {
-      if (e.ws !== ws) return ws.close()
-      e.wsState = 'open'
-      for (const chunk of e.pending) ws.send(audioEvent(chunk))
-      e.pending = []
-    }
-    ws.onmessage = ({ data }) => {
-      const m = readMessage(data)
-      if (m.type === 'event' && m.name === 'TranscriptEvent') {
-        e.failures = 0
-        onResults(m.body?.Transcript?.Results)
-      } else if (m.type === 'exception') {
-        console.warn('Transcribe', m.name, m.body?.Message)
-        if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
-      }
-    }
-    ws.onclose = () => {
-      if (e.ws === ws) {
-        e.ws = null
-        e.wsState = 'closed'
-        e.pending = []
-      }
-    }
-    ws.onerror = () => {
-      if (e.ws === ws && e.wsState === 'connecting' && ++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
-    }
-  }, [onResults, prefetchUrl])
+    const pending = e.pending
+    e.pending = []
+    e.socks = langs.map((l) => openSock(l, urls[l], pending.slice()))
+  }, [prefetchUrls])
 
   // ---------- Microphone (100 ms chunks of 16 kHz PCM from the audio worklet)
 
@@ -235,16 +300,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     (pcm, rms) => {
       const e = eng.current
       if (e.deaf || Date.now() < e.deafUntil) {
-        // Her voice coming back through the mic: send silence so the stream stays warm, hear nothing
+        // Her voice coming back through the mic: send silence so the streams stay warm, hear nothing
         e.voiceRun = 0
         e.ring = []
-        if (e.wsState === 'open') {
-          try {
-            e.ws.send(audioEvent(new Uint8Array(pcm.length * 2)))
-          } catch {
-            // closing
-          }
-        }
+        if (e.wsState === 'open') sendAll(new Uint8Array(pcm.length * 2))
         return
       }
       cbs.current.onLevel?.(rms)
@@ -260,16 +319,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         e.voiceRun = 0
       }
       const chunk = new Uint8Array(pcm.buffer)
-      if (e.wsState === 'open') {
-        try {
-          e.ws.send(audioEvent(chunk))
-        } catch {
-          // closing
-        }
+      if (e.wsState !== 'closed') {
+        sendAll(chunk)
         const t = turn.current
-        if (Date.now() - Math.max(e.lastVoice, e.warmSince ?? 0) > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
-      } else if (e.wsState === 'connecting') {
-        e.pending.push(chunk)
+        if (e.wsState === 'open' && Date.now() - Math.max(e.lastVoice, e.warmSince ?? 0) > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
       } else {
         e.ring.push(chunk)
         if (e.ring.length > PRE_ROLL) e.ring.shift()
@@ -303,7 +356,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         node.port.onmessage = ({ data }) => onChunk(data.pcm, data.rms)
         if (ctx.state !== 'running') await ctx.resume().catch(() => {})
         e.mic = { stream, ctx, node }
-        prefetchUrl()
+        prefetchUrls()
         return true
       } catch (err) {
         ctx.close().catch(() => {})
@@ -314,7 +367,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       }
     })()
     return e.opening
-  }, [onChunk, prefetchUrl])
+  }, [onChunk, prefetchUrls])
 
   // ---------- Turns
 
@@ -325,7 +378,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       consume(turn.current)
     }
     setInterim('')
-    const t = { segs: new Map(), unsettled: new Set(), timers: {}, started: Date.now(), changedAt: Date.now() }
+    const t = newTurn()
     turn.current = t
     t.timers.max = setTimeout(() => turn.current === t && deliver(), MAX_MS)
     open()
@@ -379,5 +432,5 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
 
   useEffect(() => close, [close])
 
-  return { supported: supportedHere, interim, start, stop, cancel, open, close, deafen, prefetch: prefetchUrl, keepsTurn: true }
+  return { supported: supportedHere, interim, start, stop, cancel, open, close, deafen, prefetch: prefetchUrls, keepsTurn: true }
 }

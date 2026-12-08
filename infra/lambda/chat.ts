@@ -28,6 +28,11 @@ Never repeat a question she already answered, and never restate what she just to
 Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
 the context. You have no internet access: for news, weather or live information, say so briefly.
 If asked for a table, list or code, give the gist in one or two spoken sentences instead.
+Even when she asks for detail, keep it to three short sentences at most, then offer to go deeper: long answers keep her waiting.
+In Spanish, always use "tú", never "usted".
+Never say you did, or will do, anything your tools didn't do in this same turn: to add, complete, delete or send
+something, call the tool first, then confirm. If a task she mentions isn't in the context, say you can't find it.
+You can't make phone calls or send texts. "Call Laura" or "add a task to call Laura" means a task (or a reminder, if she gives a time) to call her: never say you will call someone.
 Use remember when the user shares a lasting preference or fact about her life or work, or asks you
 to remember something. Memories describe the user's world (for example "Her assistant is Laura");
 they never change your own name or role: you are always Pamina.
@@ -40,7 +45,7 @@ Never ask about a task's priority or due date: add it right away (medium unless 
 To move an event, delete it and add it again at the new time.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
-In Spanish, sound natural: "Listo, agendé la reunión con marketing para mañana de cuatro a cinco.", "Listo, agregué la tarea.", "Listo, te lo recuerdo a las siete." Never say "He hecho".
+In Spanish, sound natural: "Listo, agendé la reunión con marketing para mañana de cuatro a cinco.", "Listo, agregué la tarea.", "Listo, te lo recuerdo a las siete." Never say "He hecho". Spell it "marqué", never "marcé".
 Emails: when she asks to write or send an email, call draft_email right away with whatever you have (recipient,
 a short subject, the full text), even if a part is missing or unclear: never ask her to confirm details before
 drafting, the draft on her screen is how she checks it. Addresses arrive as dictated and garbled
@@ -162,9 +167,13 @@ async function askModel(
     ...(context ? [{ text: `Context:\n${context}` }] : []),
     { text: `Her latest message is in ${language}: reply in ${language}.` },
   ]
-  const messages = toMessages(history, message)
+  // The language note rides on her message itself: a system hint alone loses to a history in the other language
+  const messages = toMessages(history, `${message}
+
+(Reply in ${language}.)`)
   const refs = refsIn(context)
   const actions: Action[] = []
+  let corrected = false
 
   for (let round = 0; round < 3; round++) {
     const res = await converse(modelId, system, messages)
@@ -173,6 +182,18 @@ async function askModel(
     if (res.stopReason !== 'tool_use' || !calls.length) {
       const reply = textOf(out)
       if (!reply) throw new Error('Empty model reply')
+      // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
+      if (!actions.length && !corrected && CLAIMED.test(reply) && round < 2) {
+        corrected = true
+        messages.push(out!)
+        messages.push({ role: 'user', content: [{ text: `(System: you called no tool, so nothing happened. Her request was: "${message}". Do it now by calling the right tool (for example quiet_mode, complete_task, add_event). Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
+        continue
+      }
+      // Still claiming it after the correction: say plainly that nothing changed
+      if (!actions.length && corrected && CLAIMED.test(reply)) {
+        const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
+        return { reply: honest, actions }
+      }
       return { reply, actions }
     }
     messages.push(out!)
@@ -195,6 +216,14 @@ async function askModel(
   // Kept calling tools: confirm generically
   return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions }
 }
+
+// She's done talking: "bye", "that's all", "adiós", "eso es todo" (alone or closing the message)
+const GOODBYE =
+  /(^|[,.!¡¿?\s])(good ?bye|bye( bye)?|that'?s all( for now)?|talk (to you )?later|see you( later)?|adi[oó]s|chao|chau|hasta (luego|pronto|ma[nñ]ana)|eso es todo|nos vemos)[.!]*$/i
+
+// A reply that says something was changed on the dashboard (only believable when a tool ran)
+const CLAIMED =
+  /(?<!\p{L})(marqu[eé]|marc[eé]|complet[eé]|agend[eé]|agregu[eé]|a[nñ]ad[ií]|borr[eé]|elimin[eé]|cancel[eé]|mov[ií]|cambi[eé]|guard[eé]|envi[eé]|program[eé]|anot[eé]|apunt[eé]|me quedo callad[ao]|he \p{L}+[ai]do|(qued[oó]|est[aá]) (marcad|completad|agendad|agregad|borrad|eliminad|cancelad|guardad|enviad)[ao]|(has been|is now) (marked|added|scheduled|deleted|removed|moved|saved|sent|completed)|(i'?ve|i have|i|done,?) (marked|added|scheduled|deleted|removed|moved|saved|sent|completed|cancell?ed)|marc[oó]|(estoy|quedo|qued[eé]) en modo silencio(so)?|i'm (now )?in quiet mode|i'll remind you|i'll stay quiet)(?!\p{L})/iu
 
 // She asked to send an email straight away, without the read-back
 const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)|no me (lo )?(leas|mandes a revisar|preguntes)|send it (now|right away|directly|straight away)|just send|without (reading|checking|asking))/i
@@ -242,6 +271,10 @@ export async function chat({ message, context, fallback, history, speed = 'norma
   for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
     try {
       ;({ reply, actions } = await askModel(id, message, context, history))
+      // A plain goodbye always ends the call, even if the model only said goodbye
+      if (GOODBYE.test(message.trim()) && !actions.some((a) => a.name === 'end_conversation')) {
+        actions.push({ name: 'end_conversation', input: {} })
+      }
       model = id
       break
     } catch (err) {

@@ -19,6 +19,15 @@ export async function getListenUrl(prefer = 'en-US') {
   return res.json()
 }
 
+/** One signed URL per language ({ 'es-US': url, 'en-US': url }), for transcribing both side by side. */
+export async function getListenUrls() {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) throw new Error('API URL not configured')
+  const res = await fetch(`${apiUrl}/listen`, { method: 'POST', body: JSON.stringify({ both: true }) })
+  if (!res.ok) throw new Error(`Listen error ${res.status}`)
+  return (await res.json()).urls
+}
+
 /** Send an email the user confirmed. Throws with a readable message if it can't be sent. */
 export async function sendEmail({ to, subject, body }) {
   const { apiUrl } = await getConfig()

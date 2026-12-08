@@ -316,7 +316,11 @@ export default function AssistantPanel({ user, active = true }) {
       setNotice('')
       setMode('thinking')
       // Recent turns go to the model as conversation, so "At 1 PM" answers its last question
-      const history = messagesRef.current
+      // Only this call: a finished call ("bye") would teach the model to just chat back
+      const all = messagesRef.current
+      const ended = all.findLastIndex((m) => m.role === 'note' && m.text === 'Call ended')
+      const history = all
+        .slice(ended + 1)
         .filter((m) => m.role !== 'note')
         .slice(-6)
         .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
@@ -405,13 +409,15 @@ export default function AssistantPanel({ user, active = true }) {
           : 'Allow the microphone for this site in Settings › Safari'
       )
     },
-    onPartial: (heard) => {
+    onPartial: (heard, alt = '', raw = '') => {
       if (!barge.current || modeRef.current !== 'speaking') return
       if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
       const reply = speaking.current.text
       const yours = stripEcho(heard, reply)
       // Two of your own words (or "stop") are enough to cut her off
-      if (STOP.test(heard.trim()) || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
+      // "Stop" / "Para" counts in whichever language heard it
+      const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()))
+      if (stopWord || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
     },
     onFinal: (heard) => {
       stopMic()

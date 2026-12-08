@@ -106,6 +106,11 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     try {
       const body = event.body ? parseBody(event.body, event.isBase64Encoded) : {}
       const lang = (v: unknown): Language | undefined => (v === 'es-US' || v === 'en-US' ? v : undefined)
+      // Both: one stream per language, transcribed side by side (the app keeps the surer one)
+      if (body.both === true) {
+        const [es, en] = await Promise.all([listenUrl('es-US', 'es-US'), listenUrl('en-US', 'en-US')])
+        return json(200, { urls: { 'es-US': es.url, 'en-US': en.url }, region: es.region })
+      }
       const only = lang(body.only)
       // Default: the fixed language set on the server (see listen.ts); a request may pick one
       return json(200, only ? await listenUrl(lang(body.prefer), only) : await listenUrl(lang(body.prefer)))

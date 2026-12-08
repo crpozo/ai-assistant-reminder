@@ -153,6 +153,39 @@ const PROVIDERS: [RegExp, string][] = [
   [/\b(i ?cloud|ai ?cloud|ai ?claud|icloud)\b/g, 'icloud'],
 ]
 
+/** Addresses we already know: from the context (her contacts) and the app's own sender. */
+function knownAddresses(context: string): string[] {
+  const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
+  const found = `${context} ${env}`.match(/[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/gi) ?? []
+  return [...new Set(found.map((a) => a.toLowerCase()))]
+}
+
+const editDistance = (a: string, b: string): number => {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
+  for (let j = 1; j <= b.length; j++) d[0][j] = j
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+  return d[a.length][b.length]
+}
+
+/** Names are what speech recognition gets wrong ("renee" for "rene"): one or two letters off a known
+ * address at the same domain means that address. */
+function closestKnown(address: string, context: string): string {
+  const [user, domain] = address.split('@')
+  let best = address
+  let bestD = 3
+  for (const k of knownAddresses(context)) {
+    const [ku, kd] = k.split('@')
+    if (kd !== domain) continue
+    const d = editDistance(user, ku)
+    if (d < bestD && d <= Math.max(1, Math.floor(ku.length / 3))) {
+      best = k
+      bestD = d
+    }
+  }
+  return best
+}
+
 /** Domains we already know: from addresses in the context and the app's own sender. */
 function knownDomains(context: string): string[] {
   const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
@@ -188,14 +221,14 @@ export function spokenEmail(raw: string, context = ''): string {
     .replace(/\.{2,}/g, '.')
     .replace(/^\.+|\.+$/g, '')
   a = a.replace(/@\.+/, '@').replace(/\.+@/, '@').replace(/\.(con|cum|comm|calm)$/, '.com')
-  if (EMAIL.test(a)) return a
+  if (EMAIL.test(a)) return closestKnown(a, context)
   // Misheard ending ("empresa.s", "empresa"): complete it from a known domain with the same name
   const at = a.indexOf('@')
   if (at > 0) {
     const user = a.slice(0, at)
     const name = a.slice(at + 1).split('.')[0]
     const known = knownDomains(context).find((d) => d.split('.')[0] === name)
-    if (known) return `${user}@${known}`
+    if (known) return closestKnown(`${user}@${known}`, context)
   }
   return a
 }
