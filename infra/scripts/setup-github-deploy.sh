@@ -27,11 +27,22 @@ if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVI
   echo "Created the GitHub OIDC provider."
 fi
 
+# GitHub names the repository in the token either as owner/name or, in the newer format, as
+# owner@<owner id>/name@<repo id>. Trust exactly those two subjects for the main branch.
+IDS="$(curl -fsSL "https://api.github.com/repos/$REPO" | node -e '
+let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => { const r = JSON.parse(s); console.log(r.owner.id + " " + r.id) })')" || {
+  echo "Could not read $REPO from the GitHub API (is the repository public and the name right?)." >&2
+  exit 1
+}
+read -r OWNER_ID REPO_ID <<<"$IDS"
+SUB_OLD="repo:$REPO:ref:refs/heads/$BRANCH"
+SUB_NEW="repo:${REPO%%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID:ref:refs/heads/$BRANCH"
+
 TRUST="$(cat <<JSON
 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Federated":"$PROVIDER"},
 "Action":"sts:AssumeRoleWithWebIdentity","Condition":{"StringEquals":{
 "token.actions.githubusercontent.com:aud":"sts.amazonaws.com",
-"token.actions.githubusercontent.com:sub":"repo:$REPO:ref:refs/heads/$BRANCH"}}}]}
+"token.actions.githubusercontent.com:sub":["$SUB_OLD","$SUB_NEW"]}}}]}
 JSON
 )"
 BRANCH_ARN="arn:aws:amplify:$REGION:$ACCOUNT:apps/$APP_ID/branches/$BRANCH"
