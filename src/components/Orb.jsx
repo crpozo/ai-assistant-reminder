@@ -64,7 +64,7 @@ function createRenderer(canvas, palette) {
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
 
-  let quality = isAndroid ? 0.75 : 1 // render scale, lowered further if frames run slow
+  let quality = 1 // render scale, lowered if frames run slow
   return {
     get quality() {
       return quality
