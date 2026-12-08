@@ -13,7 +13,13 @@ const UNFINISHED =
 const MAX_MS = 60000 // hard cap on one turn
 const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe bills streamed audio)
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
-const MIN_LEVEL = 0.025 // quietest sound that counts as voice (taps, clicks and room noise stay below)
+const MIN_LEVEL = 0.02 // quietest sound that counts as voice (taps, clicks and room noise stay below)
+// Words from far away (music, other tables) reach the mic much quieter than her voice close to the phone.
+// A word counts only if the mic was at least this share of her recent speaking level while it was said.
+const NEAR_SHARE = 0.3
+const MIN_WORD_LEVEL = 0.012
+// ...and a turn counts only if at least one word reached this share (a few stray far-off words never do)
+const TURN_SHARE = 0.4
 const STALL_MS = 1800 // no new words for this long after a pause: the turn is over
 const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
 const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
@@ -54,6 +60,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     socks: [], // one live stream per language: { lang, ws, open, pending }
     wsState: 'closed', // closed | connecting | open
     ring: [],
+    ringLevels: [], // loudness of each chunk in the ring
+    levels: [], // loudness of each 100 ms chunk of the current stream, in order (word times map onto it)
+    speechLevel: 0.06, // how loud her voice reaches the mic (recent peaks, slowly fading)
     pending: [], // audio captured while the URLs are being fetched
     lastVoice: 0,
     voiceRun: 0,
@@ -107,9 +116,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     consume(t)
     setInterim('')
     const lang = bestLang(t)
-    const heard = textOf(t, lang)
+    const spoke = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
+    const heard = spoke ? textOf(t, lang) : ''
     if (heard) localStorage.setItem(LANG_KEY, lang)
-    const other = textOf(t, LANGS.find((l) => l !== lang)) // the other language's reading of the same words
+    const other = spoke ? textOf(t, LANGS.find((l) => l !== lang)) : '' // the other language's reading of the same words
     cbs.current.onFinal?.(heard, other)
   }, [])
 
@@ -132,8 +142,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   }, [])
 
   // Audio to every stream (each holds it until its connection opens)
-  const sendAll = (bytes) => {
+  const sendAll = (bytes, rms = 0) => {
     const e = eng.current
+    e.levels.push(rms)
     if (!e.socks.length) return void e.pending.push(bytes)
     for (const s of e.socks) {
       if (!s.open) s.pending.push(bytes)
@@ -168,8 +179,36 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     [deliver]
   )
 
+  // Keep only the words said close to the phone: loud enough compared with her own voice
+  const nearOnly = (alt, levels) => {
+    const items = alt?.Items
+    if (!items?.length) return alt
+    const e = eng.current
+    const need = Math.max(MIN_WORD_LEVEL, e.floor * 3, e.speechLevel * NEAR_SHARE)
+    let peak = 0
+    const near = (i) => {
+      if (typeof i.StartTime !== 'number') return (peak = Infinity), true
+      const from = Math.max(0, Math.floor(i.StartTime * 10))
+      const to = Math.ceil((i.EndTime ?? i.StartTime) * 10)
+      const span = levels.slice(from, to + 1)
+      if (!span.length) return false // no record of that moment: not hers
+      const level = Math.max(...span)
+      if (level >= need) peak = Math.max(peak, level)
+      return level >= need
+    }
+    const kept = []
+    for (const i of items) {
+      if (i.Type === 'punctuation') {
+        if (kept.length && kept[kept.length - 1].Type !== 'punctuation') kept.push(i)
+      } else if (near(i)) kept.push(i)
+    }
+    if (kept.length === items.length) return { ...alt, peak }
+    const Transcript = kept.reduce((t, i) => (i.Type === 'punctuation' ? t + i.Content : t ? `${t} ${i.Content}` : i.Content), '')
+    return { ...alt, Items: kept, Transcript, peak }
+  }
+
   const onResults = useCallback(
-    (lang, results = []) => {
+    (lang, results = [], levels = eng.current.levels) => {
       const t = turn.current
       if (!t) return // between turns: later updates of the same phrase are picked up by the next turn
       let changed = false
@@ -178,8 +217,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         const id = r.ResultId
         if (!id || consumed.current.has(`${lang}:${id}`)) continue
         const key = `${lang}:${id}`
-        const alt = r.Alternatives?.[0]
+        const alt = nearOnly(r.Alternatives?.[0], levels)
         let text = alt?.Transcript?.trim() ?? ''
+        if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
         if (text) raw.push(text)
         // A short finished phrase that Transcribe barely believes is a cough, a door, the TV…: drop it
         const words = (alt?.Items ?? []).filter((i) => i.Type === 'pronunciation' && typeof i.Confidence === 'number')
@@ -198,16 +238,17 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
           changed = true
         }
       }
+      const spoke = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
       if (!changed) {
-        if (raw.length) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
+        if (raw.length && spoke) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
         return
       }
       t.changedAt = Date.now()
       const heard = heardOf(t)
-      setInterim(heard)
+      setInterim(spoke ? heard : "")
       // While she speaks, a word heard by either language can interrupt her ("Stop", "Para")
       const other = textOf(t, LANGS.find((l) => l !== bestLang(t)))
-      cbs.current.onPartial?.(heard || other, other, raw.join(' '))
+      if (spoke) cbs.current.onPartial?.(heard || other, other, raw.join(' '))
       scheduleEnd(t)
     },
     [scheduleEnd]
@@ -232,7 +273,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
 
   const openSock = (lang, url, pending) => {
     const e = eng.current
-    const s = { lang, ws: new WebSocket(url), open: false, pending }
+    // Each connection keeps its own loudness record: word times count from its first chunk
+    const s = { lang, ws: new WebSocket(url), open: false, pending, levels: e.levels }
     s.ws.binaryType = 'arraybuffer'
     s.ws.onopen = () => {
       if (!e.socks.includes(s)) return s.ws.close()
@@ -245,7 +287,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       const m = readMessage(data)
       if (m.type === 'event' && m.name === 'TranscriptEvent') {
         e.failures = 0
-        onResultsRef.current(lang, m.body?.Transcript?.Results)
+        onResultsRef.current(lang, m.body?.Transcript?.Results, s.levels)
       } else if (m.type === 'exception') {
         console.warn('Transcribe', lang, m.name, m.body?.Message)
         if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
@@ -272,7 +314,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     if (e.wsState !== 'closed') return
     e.wsState = 'connecting'
     e.pending = e.ring
+    e.levels = e.ringLevels
     e.ring = []
+    e.ringLevels = []
     let urls = takeUrls()
     if (!urls) {
       try {
@@ -304,7 +348,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         // Her voice coming back through the mic: send silence so the streams stay warm, hear nothing
         e.voiceRun = 0
         e.ring = []
-        if (e.wsState === 'open') sendAll(new Uint8Array(pcm.length * 2))
+        e.ringLevels = []
+        if (e.wsState === 'open') sendAll(new Uint8Array(pcm.length * 2), 0)
         return
       }
       cbs.current.onLevel?.(rms)
@@ -316,17 +361,23 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       if (voice) {
         e.voiceRun++
         e.lastVoice = Date.now()
+        e.speechLevel = Math.max(rms, e.speechLevel)
       } else {
         e.voiceRun = 0
       }
+      e.speechLevel = Math.max(0.05, e.speechLevel * 0.998) // fades over a minute or so
       const chunk = new Uint8Array(pcm.buffer)
       if (e.wsState !== 'closed') {
-        sendAll(chunk)
+        sendAll(chunk, rms)
         const t = turn.current
         if (e.wsState === 'open' && Date.now() - Math.max(e.lastVoice, e.warmSince ?? 0) > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
       } else {
         e.ring.push(chunk)
-        if (e.ring.length > PRE_ROLL) e.ring.shift()
+        e.ringLevels.push(rms)
+        if (e.ring.length > PRE_ROLL) {
+          e.ring.shift()
+          e.ringLevels.shift()
+        }
         // Three chunks of voice (300 ms) during a turn: start streaming, pre-roll first
         if (turn.current && e.voiceRun >= 3) connect()
       }
@@ -345,7 +396,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.opening = (async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+          // No automatic gain: it turns the room up whenever she pauses, so far-off music sounds as close as her voice
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
         })
         await ctx.audioWorklet.addModule(workletModule())
         const source = ctx.createMediaStreamSource(stream)
