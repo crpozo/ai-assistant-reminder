@@ -142,9 +142,10 @@ export default function Orb({ mode = 'idle', size = 'lg', palette = 'ocean', lev
       const dt = Math.min(raw / 1000, 0.05)
       last = now
       if (!document.hidden && raw < 250 && ++frames > 30) {
-        slow = raw > 24 ? slow + 1 : Math.max(0, slow - 1)
-        if (slow > 20 && renderer.quality > 0.5) {
-          renderer.quality = Math.max(0.5, renderer.quality - 0.25)
+        // Only a sustained slowdown counts: a busy moment (her audio decoding, a new message) is not the GPU
+        slow = raw > 30 ? slow + 1 : Math.max(0, slow - 2)
+        if (slow > 45 && renderer.quality > 0.75) {
+          renderer.quality = 0.75
           slow = 0
           frames = 0
         }

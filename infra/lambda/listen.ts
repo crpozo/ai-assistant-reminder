@@ -45,6 +45,10 @@ export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', on
       : { 'identify-multiple-languages': 'true', 'language-options': LANGUAGES, 'preferred-language': prefer }),
     'media-encoding': 'pcm',
     'sample-rate': '16000',
+    // Words are marked stable as soon as Transcribe won't change them: the turn can end without
+    // waiting for its own end-of-phrase decision (about a second later)
+    'enable-partial-results-stabilization': 'true',
+    'partial-results-stability': 'high',
   }
   const query = Object.keys(params)
     .sort()

@@ -3,7 +3,7 @@ import { getListenUrl } from './api.js'
 import { audioEvent, readMessage, workletModule } from './transcribeStream.js'
 
 // End of turn: how long a pause means "I'm done"
-const SILENCE_MS = 1100
+const SILENCE_MS = 1000
 // ...longer when the sentence is clearly unfinished ("and…", "the…", "y…", "que…")
 const SILENCE_UNFINISHED_MS = 2800
 // Transcribe runs about a second behind the audio: wait for its words to settle, up to this long
@@ -14,6 +14,8 @@ const MAX_MS = 60000 // hard cap on one turn
 const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe bills streamed audio)
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
 const MIN_LEVEL = 0.025 // quietest sound that counts as voice (taps, clicks and room noise stay below)
+const STALL_MS = 1800 // no new words for this long after a pause: the turn is over
+const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
 const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
 const SHORT_CONFIDENCE = 0.75 // ...and a lone short word ("sí", "ya", "no") needs to be clearer still
 
@@ -51,7 +53,11 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     lastVoice: 0,
     voiceRun: 0,
     floor: 0.004,
+    recent: [], // loudness of the last 3 s, to find the room's quiet level
     failures: 0,
+    deaf: false, // while she speaks on phones without echo cancellation: send silence instead
+    deafUntil: 0, // ...and for a moment after (room echo of her last word)
+    url: null, // presigned stream URL fetched ahead of time { url, at }
   })
   const turn = useRef(null) // { segs: Map(resultId → text), timers, started }
   const consumed = useRef(new Set()) // results already delivered (Transcribe keeps updating them)
@@ -100,15 +106,19 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       clearTimeout(t.timers.silence)
       const heard = heardOf(t)
       if (!heard) return
-      const wait = UNFINISHED.test(heard) ? SILENCE_UNFINISHED_MS : SILENCE_MS
+      const need = UNFINISHED.test(heard) ? SILENCE_UNFINISHED_MS : SILENCE_MS
+      // The pause is measured from when the voice actually stopped, not from when Transcribe's text
+      // arrived (it runs about a second behind): otherwise that second is waited out twice
       const check = () => {
         if (turn.current !== t) return
         const quietFor = Date.now() - eng.current.lastVoice
-        // Still hearing a voice, or Transcribe still revising the last words: wait a little longer
-        if (quietFor < 600 || (t.unsettled.size && quietFor < SETTLE_MAX_MS)) t.timers.silence = setTimeout(check, 300)
-        else deliver()
+        const settled = !t.unsettled.size || quietFor >= SETTLE_MAX_MS
+        // A noisy room keeps looking like a voice: then no new words for a while means done
+        const noisyStall = quietFor < 600 && Date.now() - t.changedAt > STALL_MS
+        if (settled && (quietFor >= need || noisyStall)) deliver()
+        else t.timers.silence = setTimeout(check, 120)
       }
-      t.timers.silence = setTimeout(check, wait)
+      t.timers.silence = setTimeout(check, 120)
     },
     [deliver]
   )
@@ -130,7 +140,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
         const needed = short ? SHORT_CONFIDENCE : MIN_CONFIDENCE
         if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < needed) text = ''
-        if (r.IsPartial) t.unsettled.add(id)
+        // With stabilization on, a partial whose words are all stable won't change any more
+        const stable = r.IsPartial && words.length > 0 && (alt?.Items ?? []).every((i) => i.Stable !== false)
+        if (r.IsPartial && !stable) t.unsettled.add(id)
         else t.unsettled.delete(id)
         if (t.segs.get(id) !== text) {
           t.segs.set(id, text)
@@ -138,6 +150,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         }
       }
       if (!changed) return
+      t.changedAt = Date.now()
       const heard = heardOf(t)
       setInterim(heard)
       cbs.current.onPartial?.(heard)
@@ -146,18 +159,38 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     [scheduleEnd]
   )
 
+  // Presigned URLs are valid for 5 minutes: keep one ready so connecting skips a round trip
+  const prefetchUrl = useCallback(() => {
+    const e = eng.current
+    if (e.fetchingUrl) return
+    e.fetchingUrl = true
+    getListenUrl(lastLanguage())
+      .then(({ url }) => (e.url = { url, at: Date.now() }))
+      .catch(() => {})
+      .finally(() => (e.fetchingUrl = false))
+  }, [])
+  const takeUrl = () => {
+    const e = eng.current
+    const u = e.url
+    e.url = null
+    return u && Date.now() - u.at < 240000 ? u.url : null
+  }
+
   const connect = useCallback(async () => {
     const e = eng.current
     if (e.wsState !== 'closed') return
     e.wsState = 'connecting'
     e.pending = e.ring
     e.ring = []
-    let url
-    try {
-      url = (await getListenUrl(lastLanguage())).url
-    } catch {
-      url = null
+    let url = takeUrl()
+    if (!url) {
+      try {
+        url = (await getListenUrl(lastLanguage())).url
+      } catch {
+        url = null
+      }
     }
+    prefetchUrl() // the next connection starts without a round trip
     if (e.wsState !== 'connecting') return // closed meanwhile
     if (!url) {
       e.wsState = 'closed'
@@ -194,21 +227,37 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     ws.onerror = () => {
       if (e.ws === ws && e.wsState === 'connecting' && ++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
     }
-  }, [onResults])
+  }, [onResults, prefetchUrl])
 
   // ---------- Microphone (100 ms chunks of 16 kHz PCM from the audio worklet)
 
   const onChunk = useCallback(
     (pcm, rms) => {
       const e = eng.current
+      if (e.deaf || Date.now() < e.deafUntil) {
+        // Her voice coming back through the mic: send silence so the stream stays warm, hear nothing
+        e.voiceRun = 0
+        e.ring = []
+        if (e.wsState === 'open') {
+          try {
+            e.ws.send(audioEvent(new Uint8Array(pcm.length * 2)))
+          } catch {
+            // closing
+          }
+        }
+        return
+      }
       cbs.current.onLevel?.(rms)
+      // The room's quiet level: the quietest moment of the last 3 seconds (speech always has gaps)
+      e.recent.push(rms)
+      if (e.recent.length > 30) e.recent.shift()
+      e.floor = Math.max(0.002, Math.min(...e.recent))
       const voice = rms > Math.max(MIN_LEVEL, e.floor * 4)
       if (voice) {
         e.voiceRun++
         e.lastVoice = Date.now()
       } else {
         e.voiceRun = 0
-        e.floor = Math.max(0.002, e.floor * 0.95 + rms * 0.05) // background noise level
       }
       const chunk = new Uint8Array(pcm.buffer)
       if (e.wsState === 'open') {
@@ -218,7 +267,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
           // closing
         }
         const t = turn.current
-        if (Date.now() - e.lastVoice > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
+        if (Date.now() - Math.max(e.lastVoice, e.warmSince ?? 0) > IDLE_CLOSE_MS && (!t || !heardOf(t))) endStream()
       } else if (e.wsState === 'connecting') {
         e.pending.push(chunk)
       } else {
@@ -254,6 +303,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         node.port.onmessage = ({ data }) => onChunk(data.pcm, data.rms)
         if (ctx.state !== 'running') await ctx.resume().catch(() => {})
         e.mic = { stream, ctx, node }
+        prefetchUrl()
         return true
       } catch (err) {
         ctx.close().catch(() => {})
@@ -264,7 +314,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       }
     })()
     return e.opening
-  }, [onChunk])
+  }, [onChunk, prefetchUrl])
 
   // ---------- Turns
 
@@ -275,15 +325,27 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       consume(turn.current)
     }
     setInterim('')
-    const t = { segs: new Map(), unsettled: new Set(), timers: {}, started: Date.now() }
+    const t = { segs: new Map(), unsettled: new Set(), timers: {}, started: Date.now(), changedAt: Date.now() }
     turn.current = t
     t.timers.max = setTimeout(() => turn.current === t && deliver(), MAX_MS)
     open()
-    // Already talking (or still streaming): pick it up now
+    // Connect now rather than at the first word, so nothing waits on the handshake
+    // (an idle stream closes itself after a few seconds)
     const e = eng.current
-    if (e.wsState === 'closed' && Date.now() - e.lastVoice < 1000) connect()
+    e.warmSince = Date.now()
+    if (e.wsState === 'closed') connect()
     return true
   }, [connect, deliver, open])
+
+  // Phones whose echo cancellation misses her voice: stop hearing while she speaks
+  const deafen = useCallback((on) => {
+    const e = eng.current
+    if (on === e.deaf) return
+    e.deaf = on
+    e.ring = []
+    e.recent = []
+    if (!on) e.deafUntil = Date.now() + DEAF_TAIL_MS
+  }, [])
 
   // Ends the turn now; onFinal follows with what was heard
   const stop = useCallback(() => deliver(), [deliver])
@@ -317,5 +379,5 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
 
   useEffect(() => close, [close])
 
-  return { supported: supportedHere, interim, start, stop, cancel, open, close, keepsTurn: true }
+  return { supported: supportedHere, interim, start, stop, cancel, open, close, deafen, prefetch: prefetchUrl, keepsTurn: true }
 }

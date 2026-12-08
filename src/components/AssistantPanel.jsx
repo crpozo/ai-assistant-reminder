@@ -45,6 +45,10 @@ function replyFor(prompt, now, { tasks, reminders, events }) {
   return meetingLine + taskLine
 }
 
+// Android's echo cancellation misses audio the page plays, so her voice would come back as yours:
+// there the mic stops hearing while she speaks (tap the orb to interrupt)
+const echoProne = typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent)
+
 const isTyping = (el) => el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
 const isIOS =
   typeof navigator !== 'undefined' &&
@@ -107,6 +111,8 @@ export default function AssistantPanel({ user, active = true }) {
   const setMode = useCallback((m) => {
     modeRef.current = m
     setModeState(m)
+    // Deaf while she speaks on echo-prone phones (set right away, before her audio starts)
+    speechRef.current?.deafen?.(echoProne && m === 'speaking')
   }, [])
   const barge = useRef(false) // listening while she speaks, so you can interrupt
   const speaking = useRef({ id: null, text: '', shown: 0 }) // the answer being spoken
@@ -474,6 +480,7 @@ export default function AssistantPanel({ user, active = true }) {
   // Listen while she speaks (no level meter: the orb is showing her voice)
   const startBarge = useCallback(() => {
     if (!micOnRef.current || !speech.supported || modeRef.current !== 'speaking') return
+    if (echoProne && speech.deafen) return // can't tell her voice from yours here
     barge.current = speech.start()
   }, [speech])
   startBargeRef.current = startBarge
@@ -614,7 +621,7 @@ export default function AssistantPanel({ user, active = true }) {
     : mode === 'thinking'
       ? 'Thinking…'
       : mode === 'speaking'
-        ? micOn
+        ? micOn && !(echoProne && engine === 'aws')
           ? 'Talk or tap the orb to interrupt'
           : 'Tap the orb to interrupt'
       : notice || (micOn ? '' : 'Tap the mic to talk')

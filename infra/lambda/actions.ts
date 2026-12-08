@@ -118,6 +118,41 @@ const text = (v: unknown, max = 140) => (typeof v === 'string' ? v.trim().slice(
 
 const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i
 
+// Letters spelled out loud, in Spanish and English ("ere e ene e", "punto e ce")
+const LETTERS: Record<string, string> = {
+  a: 'a', be: 'b', ce: 'c', de: 'd', e: 'e', efe: 'f', ge: 'g', hache: 'h', i: 'i', jota: 'j', ka: 'k', ele: 'l',
+  eme: 'm', ene: 'n', o: 'o', pe: 'p', cu: 'q', erre: 'r', ere: 'r', ese: 's', te: 't', u: 'u', uve: 'v', ve: 'v',
+  equis: 'x', ye: 'y', zeta: 'z', ceta: 'z', bee: 'b', cee: 'c', see: 'c', dee: 'd', ef: 'f', gee: 'g', aitch: 'h',
+  jay: 'j', kay: 'k', em: 'm', pee: 'p', cue: 'q', ar: 'r', tee: 't', vee: 'v', ex: 'x', zee: 'z', zed: 'z',
+}
+/** A run of two or more spelled letters becomes the letters themselves. */
+function spelled(t: string): string {
+  const tokens = t.replace(/\b(doble (ve|u)|double you)\b/g, 'w').split(/\s+/)
+  const out: string[] = []
+  for (let i = 0; i < tokens.length; ) {
+    let j = i
+    while (j < tokens.length && (LETTERS[tokens[j]] || /^[a-z]$/.test(tokens[j]))) j++
+    if (j - i >= 2) {
+      out.push(tokens.slice(i, j).map((w) => LETTERS[w] ?? w).join(''))
+      i = j
+    } else out.push(tokens[i++])
+  }
+  return out.join(' ')
+}
+
+const LEAD_IN = new Set(
+  'en el la mi su tu correo email mail e-mail direccion es seria sería is the address a para to de del its it\'s send sent envialo manda mandalo al'.split(' ')
+)
+
+// How the big providers come out of speech recognition
+const PROVIDERS: [RegExp, string][] = [
+  [/\b(g ?mail|ge ?mail|gi ?meil|yi ?meil|ji ?meil|g ?meil|gmeil|jimeil|yimeil|gemail)\b/g, 'gmail'],
+  [/\b(hot ?mail|jot ?mail|hot ?meil|jotmeil)\b/g, 'hotmail'],
+  [/\b(out ?look|aut ?luk|out ?luk|autlook)\b/g, 'outlook'],
+  [/\b(yahoo|yahu|yajoo|ya ?ju)\b/g, 'yahoo'],
+  [/\b(i ?cloud|ai ?cloud|ai ?claud|icloud)\b/g, 'icloud'],
+]
+
 /** Domains we already know: from addresses in the context and the app's own sender. */
 function knownDomains(context: string): string[] {
   const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
@@ -131,20 +166,30 @@ function knownDomains(context: string): string[] {
  * one we already know is completed from it.
  */
 export function spokenEmail(raw: string, context = ''): string {
-  let a = raw
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/\s+(arroba|at)\s+/g, '@')
+  let a = spelled(
+    raw
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .replace(/(\S)@/g, '$1 @ ')
+      .replace(/@(\S)/g, ' @ $1')
+  )
+  for (const [wrong, right] of PROVIDERS) a = a.replace(wrong, right)
+  // Words around the address ("el correo es ana arroba…", "send it to ana at…")
+  const lead = a.split(/\s+/)
+  while (lead.length > 1 && LEAD_IN.has(lead[0])) lead.shift()
+  a = lead
+    .join(' ')
+    .replace(/\s+(arroba|at|@)\s+/g, '@')
     .replace(/\s*\b(punto|dot)\b\s*/g, '.')
     .replace(/\s*\b(guion bajo|underscore)\b\s*/g, '_')
     .replace(/\s*\b(guion|dash|hyphen)\b\s*/g, '-')
     .replace(/[\s,;:"'<>()]+/g, '')
     .replace(/\.{2,}/g, '.')
     .replace(/^\.+|\.+$/g, '')
-  a = a.replace(/@\.+/, '@').replace(/\.+@/, '@')
+  a = a.replace(/@\.+/, '@').replace(/\.+@/, '@').replace(/\.(con|cum|comm|calm)$/, '.com')
   if (EMAIL.test(a)) return a
-  // Misheard ending ("mindfultech.s", "mindfultech"): complete it from a known domain with the same name
+  // Misheard ending ("empresa.s", "empresa"): complete it from a known domain with the same name
   const at = a.indexOf('@')
   if (at > 0) {
     const user = a.slice(0, at)
@@ -232,7 +277,7 @@ export function check(
       // Never refuse the draft over a misheard address: it goes on screen without it
       const note =
         heard && !valid
-          ? `The address was not clear ("${heard}"), so the draft has no recipient yet. Ask her in one short question to spell the part after the @, or to type it in the To field.`
+          ? `The address was not clear ("${heard}"), so the draft has no recipient yet. Ask her in one short question to say just the address again, slowly, or to type it in the To field.`
           : undefined
       return { action: { name, input }, note }
     }
