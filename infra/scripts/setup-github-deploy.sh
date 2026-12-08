@@ -13,8 +13,9 @@ STACK="CeoAssistant"
 ROLE="ceo-assistant-web-deploy"
 
 ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
-if ! APP_NAME="$(aws amplify get-app --app-id "$APP_ID" --region "$REGION" --query app.name --output text 2>/dev/null)"; then
-  echo "Amplify app $APP_ID is not in account $ACCOUNT ($REGION). Sign in to the account that hosts the app." >&2
+if ! APP_NAME="$(aws amplify get-app --app-id "$APP_ID" --region "$REGION" --query app.name --output text 2>&1)"; then
+  echo "$APP_NAME" >&2
+  echo "Could not read Amplify app $APP_ID in account $ACCOUNT ($REGION). If the error above is NotFound, sign in to the account that hosts the app." >&2
   exit 1
 fi
 echo "Found Amplify app '$APP_NAME' in account $ACCOUNT."
