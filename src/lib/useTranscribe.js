@@ -109,7 +109,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     const lang = bestLang(t)
     const heard = textOf(t, lang)
     if (heard) localStorage.setItem(LANG_KEY, lang)
-    cbs.current.onFinal?.(heard)
+    const other = textOf(t, LANGS.find((l) => l !== lang)) // the other language's reading of the same words
+    cbs.current.onFinal?.(heard, other)
   }, [])
 
   // ---------- Transcribe connections (one per language)

@@ -134,7 +134,7 @@ async function converse(modelId: string, system: { text: string }[], messages: M
       toolConfig: { tools: TOOLS },
       // Ergo reasons before answering (~300 tokens, ~5 s) and rejects temperature;
       // Nova answers directly in about a second
-      inferenceConfig: reasoning ? { maxTokens: 1500 } : { maxTokens: 400, temperature: 0.3 },
+      inferenceConfig: reasoning ? { maxTokens: 1500 } : { maxTokens: 1200, temperature: 0.3 },
     }),
     { abortSignal: AbortSignal.timeout(reasoning ? 15000 : 8000) }
   )
@@ -147,7 +147,7 @@ const RESULT: Record<string, string> = {
   voice_settings: 'Applied from this reply on.',
   set_timer: 'Timer started.',
   remember: 'Saved to memory.',
-  draft_email: 'The draft is on her screen. Read back the recipient and subject and ask if you should send it.',
+  draft_email: 'The draft is on her screen and NOT sent yet. Say you drafted it ("I drafted an email to…" / "Preparé un correo para…"), never that it was sent, read back the recipient and subject, and ask if you should send it.',
   send_email: 'The app is sending it now. Say it is on its way.',
   discard_email: 'Draft discarded.',
 }
@@ -174,6 +174,8 @@ async function askModel(
   const refs = refsIn(context)
   const actions: Action[] = []
   let corrected = false
+  // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
+  const asked = /\?\s*$/.test(message.trim())
 
   for (let round = 0; round < 3; round++) {
     const res = await converse(modelId, system, messages)
@@ -183,18 +185,18 @@ async function askModel(
       const reply = textOf(out)
       if (!reply) throw new Error('Empty model reply')
       // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
-      if (!actions.length && !corrected && CLAIMED.test(reply) && round < 2) {
+      if (!actions.length && !corrected && !asked && CLAIMED.test(reply) && round < 2) {
         corrected = true
         messages.push(out!)
         messages.push({ role: 'user', content: [{ text: `(System: you called no tool, so nothing happened. Her request was: "${message}". Do it now by calling the right tool (for example quiet_mode, complete_task, add_event). Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
         continue
       }
       // Still claiming it after the correction: say plainly that nothing changed
-      if (!actions.length && corrected && CLAIMED.test(reply)) {
+      if (!actions.length && corrected && !asked && CLAIMED.test(reply)) {
         const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
         return { reply: honest, actions }
       }
-      return { reply, actions }
+      return { reply: spoken(reply), actions }
     }
     messages.push(out!)
     messages.push({
@@ -202,12 +204,14 @@ async function askModel(
       content: calls.map((call): ContentBlock => {
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', call.input, refs, context, drafted, SEND_NOW.test(message))
+        if (action) fixWeekday(action, message, context)
+        if (action) fixPast(action, context)
         if (action) actions.push(action)
         return {
           toolResult: {
             toolUseId: call.toolUseId,
             status: action ? 'success' : 'error',
-            content: [{ json: action ? { result: note ?? RESULT[action.name] ?? 'Saved.', ...action.input } : { error: error ?? 'Failed' } }],
+            content: [{ json: action ? { result: note ?? RESULT[action.name] ?? 'Saved.', ...action.input, ...dayOf(action) } : { error: error ?? 'Failed' } }],
           },
         }
       }),
@@ -220,6 +224,63 @@ async function askModel(
 // She's done talking: "bye", "that's all", "adiós", "eso es todo" (alone or closing the message)
 const GOODBYE =
   /(^|[,.!¡¿?\s])(good ?bye|bye( bye)?|that'?s all( for now)?|talk (to you )?later|see you( later)?|adi[oó]s|chao|chau|hasta (luego|pronto|ma[nñ]ana)|eso es todo|nos vemos)[.!]*$/i
+
+// The reply is spoken: drop markdown the model sometimes writes anyway (bullets, bold, headings)
+export function spoken(text: string): string {
+  return text
+    .replace(/\*\*|__|`|^#+\s*/gm, '')
+    .replace(/^\s*(?:[-*•]|\d+[.)])\s+(.*?)[.;:]?\s*$/gm, '$1.') // a list item becomes a sentence
+    .replace(/:\s*\n+/g, ': ')
+    .replace(/\s*\n+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
+
+// She named a weekday but the model picked a date on another day ("every Monday" → a Tuesday):
+// move it to the next such weekday, counting today. Left alone when she also gave a day of the month.
+const WEEKDAYS: [RegExp, number][] = [
+  [/\b(sundays?|domingos?)\b/i, 0],
+  [/\b(mondays?|lunes)\b/i, 1],
+  [/\b(tuesdays?|martes)\b/i, 2],
+  [/\b(wednesdays?|mi[eé]rcoles)\b/i, 3],
+  [/\b(thursdays?|jueves)\b/i, 4],
+  [/\b(fridays?|viernes)\b/i, 5],
+  [/\b(saturdays?|s[aá]bados?)\b/i, 6],
+]
+const MONTH_DAY = /\b\d{1,2}(st|nd|rd|th)\b|\b(january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b|\bthe \d{1,2}\b|\bel \d{1,2}\b/i
+export function fixWeekday(action: Action, message: string, context?: string): void {
+  if (action.name !== 'add_event' && action.name !== 'add_reminder') return
+  const input = action.input as { date?: string }
+  const today = context?.match(/\((\d{4}-\d{2}-\d{2}) \d{2}:\d{2}\)/)?.[1]
+  if (!input.date || !today || MONTH_DAY.test(message)) return
+  const named = WEEKDAYS.filter(([re]) => re.test(message)).map(([, d]) => d)
+  if (named.length !== 1) return
+  const day = (iso: string) => new Date(`${iso}T12:00:00Z`)
+  const saidNext = /\b(next|pr[oó]ximo)\b/i.test(message)
+  if (day(input.date).getUTCDay() === named[0] && !(saidNext && input.date === today)) return
+  const d = day(today)
+  const next = saidNext && d.getUTCDay() === named[0] ? 7 : 0
+  d.setUTCDate(d.getUTCDate() + ((named[0] - d.getUTCDay() + 7) % 7) + next)
+  input.date = d.toISOString().slice(0, 10)
+}
+
+// The saved date spelled out, so the confirmation names the right day (models miscount weekdays)
+const dayOf = (action: Action): Record<string, string> => {
+  const date = (action.input as { date?: string }).date
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return {}
+  return { day:new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' }) }
+}
+
+// A reminder for a time already past today would never ring: she means the next time that hour comes (tomorrow)
+export function fixPast(action: Action, context?: string): void {
+  if (action.name !== 'add_reminder') return
+  const input = action.input as { date?: string; time?: string }
+  const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
+  if (!now || !input.date || !input.time || input.date !== now[1] || input.time > now[2]) return
+  const d = new Date(`${input.date}T12:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + 1)
+  input.date = d.toISOString().slice(0, 10)
+}
 
 // A reply that says something was changed on the dashboard (only believable when a tool ran)
 const CLAIMED =

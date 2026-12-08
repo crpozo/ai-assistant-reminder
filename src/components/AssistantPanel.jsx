@@ -331,7 +331,7 @@ export default function AssistantPanel({ user, active = true }) {
 
       try {
         const res = await askAssistant({
-          message: text,
+          message: text.slice(0, 2000),
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
@@ -358,8 +358,10 @@ export default function AssistantPanel({ user, active = true }) {
         }
       } catch (err) {
         if (controller.signal.aborted || err?.name === 'AbortError') return
-        setNotice('Offline mode')
-        speakLocally(fallback)
+        // Nothing was saved: say so plainly instead of answering something else
+        setNotice('Connection problem · nothing was changed')
+        const es = /[ñ¿¡áéíóú]|\b(que|la|el|de|una|para|mañana|hoy)\b/i.test(text)
+        speakLocally(es ? 'No pude conectarme y no se guardó nada. Por favor, dilo otra vez.' : "I couldn't connect, so nothing was saved. Please say that again.")
       }
     },
     [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally, stopSpeaking]
@@ -419,7 +421,7 @@ export default function AssistantPanel({ user, active = true }) {
       const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()))
       if (stopWord || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
     },
-    onFinal: (heard) => {
+    onFinal: (heard, other = '') => {
       stopMic()
       const wasBarge = barge.current
       barge.current = false
@@ -449,7 +451,8 @@ export default function AssistantPanel({ user, active = true }) {
         }
         return
       }
-      if (text && worthAnswering(text) && !STOP.test(text.trim())) {
+      // A stop word heard by either language is just "stop" (English hears "para" as "Bye.", which would hang up)
+      if (text && worthAnswering(text) && !STOP.test(text.trim()) && !STOP.test(other.trim())) {
         respond(text)
         return
       }

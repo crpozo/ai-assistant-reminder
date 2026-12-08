@@ -49,12 +49,25 @@ export async function sendEmail({ to, subject, body }) {
 export async function askAssistant({ message, context, fallback, history = [], speed = 'normal', speak = true, signal }) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
-  const res = await fetch(`${apiUrl}/chat`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message, context, fallback, history, speed, speak }),
-    signal,
-  })
+  const send = () =>
+    fetch(`${apiUrl}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message, context, fallback, history, speed, speak }),
+      signal,
+    })
+  // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked
+  let res
+  try {
+    res = await send()
+  } catch (err) {
+    if (signal?.aborted) throw err
+  }
+  if (!res || [429, 500, 502, 503, 504].includes(res.status)) {
+    await new Promise((r) => setTimeout(r, 700))
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    res = await send()
+  }
   if (!res.ok) throw new Error(`Assistant error ${res.status}`)
   return res.json()
 }

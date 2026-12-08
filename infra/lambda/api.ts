@@ -124,7 +124,7 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
   if (route === 'POST /chat') {
     try {
       const body = parseBody(event.body, event.isBase64Encoded)
-      const message = optionalString(body.message, 'message', 500)
+      const message = optionalString(body.message, 'message', 2000)
       if (!message) throw new BadRequest('message is required')
       return json(
         200,

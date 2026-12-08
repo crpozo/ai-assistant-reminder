@@ -3,7 +3,6 @@
 // the refs map back to real ids only for this one request.
 import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isSameDay, startOfDay, toDateInput, toTimeInput } from './date.js'
 
-const weekday = (d) => new Intl.DateTimeFormat('en-US', { weekday: 'short' }).format(d)
 
 export function buildContext(now, { tasks, reminders, events, memories = [] }) {
   const refs = {}
@@ -39,17 +38,25 @@ export function buildContext(now, { tasks, reminders, events, memories = [] }) {
   const memRefs = ref('m', mems)
   const memLines = mems.map((m, i) => `- ${memRefs[i]} ${m.fact}`)
 
+  // Day by day for the next 8 days, each with exactly what is on it, so "what do I have on Monday"
+  // is read off one line instead of worked out (models miscount weekdays)
+  const onDay = {}
+  const put = (date, line) => (onDay[date] ??= []).push(line)
+  evs.forEach((e, i) => put(toDateInput(e.start), `${evRefs[i]} ${e.allDay ? 'all day' : `${clock(e.start)}–${clock(e.end)}`} ${e.title}`))
+  rems.forEach((r, i) => put(r.date, `reminder ${remRefs[i]} ${clock(fromInputs(r.date, r.time))} ${r.title}`))
   const days = Array.from({ length: 8 }, (_, i) => {
     const d = addDays(startOfDay(now), i)
-    return `${weekday(d)} ${toDateInput(d)}${i === 0 ? ' (today)' : i === 1 ? ' (tomorrow)' : ''}`
+    const spelled = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+    const tag = i === 0 ? ' (today)' : i === 1 ? ' (tomorrow)' : ''
+    return `- ${spelled}${tag} = ${toDateInput(d)}: ${onDay[toDateInput(d)]?.join('; ') || 'nothing scheduled'}`
   })
 
   const base = [
     `Current time: ${formatLongDate(now)}, ${clock(now)} (${today} ${toTimeInput(now)}).`,
-    `Calendar for the next days: ${days.join(', ')}.`,
+    `Day by day (use these exact dates and items; never work out a weekday yourself):\n${days.join('\n')}`,
     `Things to remember about the user:\n${memLines.join('\n') || '- none'}`,
     'Only the items below exist. If a list is empty, say so plainly.',
-    `Events:\n${eventLines.join('\n') || '- none'}`,
+    `All events:\n${eventLines.join('\n') || '- none'}`,
     `Open tasks:\n${taskLines.join('\n') || '- none'}`,
     `Upcoming reminders:\n${remLines.join('\n') || '- none'}`,
   ].join('\n\n')
