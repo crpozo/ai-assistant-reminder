@@ -37,6 +37,22 @@ npm run diff          # preview changes
 The web app is live at the `AmplifyUrl` output (https://main.<AMPLIFY_APP_ID>.amplifyapp.com).
 `publish-web` also writes `/config.json` with the API URL and Cognito IDs.
 
+### Automatic publishing (GitHub Actions)
+
+Every push to `main` that touches the web app runs `.github/workflows/deploy-web.yml`, which
+builds the frontend and publishes it to Amplify (about 2 minutes). It signs in to AWS with
+short-lived credentials (OIDC role `WebDeployRole`, limited to publishing this Amplify branch);
+no AWS keys are stored in GitHub. Backend changes under `infra/` still need `npm run deploy`.
+
+One-time setup:
+
+1. `npm run deploy` (creates the role; prints the `WebDeployRoleArn` output).
+2. In GitHub: Settings > Secrets and variables > Actions > Variables, add `AWS_DEPLOY_ROLE_ARN`
+   with that ARN.
+
+If the account already has a GitHub OIDC provider, the deploy fails with "already exists":
+put its ARN in `config.local.json` as `githubOidcProviderArn` and deploy again.
+
 Web hosting (S3 + CloudFront) is off by default because the account isn't verified for
 CloudFront yet. Once AWS verifies it:
 

@@ -1,0 +1,47 @@
+# Publishes the web app to Amplify Hosting on every push to main.
+# One-time setup: deploy the CDK stack, then save its WebDeployRoleArn output as the
+# repository variable AWS_DEPLOY_ROLE_ARN (Settings > Secrets and variables > Actions > Variables).
+name: Deploy web
+
+on:
+  push:
+    branches: [main]
+    paths: # the backend (infra/) is deployed by hand with CDK
+      - '**'
+      - '!infra/**'
+      - 'infra/scripts/publish-web.sh'
+      - '!**.md'
+  workflow_dispatch:
+
+permissions:
+  id-token: write # short-lived AWS credentials through OIDC
+  contents: read
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: Read stack outputs
+        run: |
+          aws cloudformation describe-stacks --stack-name CeoAssistant --region us-east-2 \
+            --query 'Stacks[0].Outputs' --output json \
+            | jq '{CeoAssistant: (map({(.OutputKey): .OutputValue}) | add)}' > infra/cdk-outputs.json
+      - name: Build and publish
+        run: bash infra/scripts/publish-web.sh
+        env:
+          AWS_PROFILE_NAME: ''
