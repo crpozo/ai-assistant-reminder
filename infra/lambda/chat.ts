@@ -41,6 +41,8 @@ You can change the CEO's dashboard with your tools: schedule events, add tasks a
 complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from the context).
 Work out dates from the calendar in the context ("tomorrow", "Friday", "in an hour").
 If an event or reminder has no time, ask for it in one short question instead of guessing.
+If she says an hour without morning or evening ("a las siete", "at 8") and it isn't obvious, ask which one in one short question
+("¿De la mañana o de la noche?", "Morning or evening?") before adding it. For today, an hour that already passed this morning means this evening.
 Never ask about a task's priority or due date: add it right away (medium unless it sounds urgent).
 To move an event, delete it and add it again at the new time.
 After a tool runs, confirm in one short sentence with the day and time, for example
@@ -161,6 +163,8 @@ async function askModel(
   context?: string,
   history: Turn[] = []
 ): Promise<{ reply: string; actions: Action[] }> {
+  // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
+  message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
   const language = languageOf(message) === 'es' ? 'Spanish' : 'English'
   const system = [
     { text: SYSTEM_PROMPT },
@@ -205,13 +209,20 @@ async function askModel(
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', call.input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
-        if (action) fixPast(action, context)
-        if (action) actions.push(action)
+        const before = JSON.stringify(action?.input)
+        const unclear = action ? fixHalfDay(action, message, context) : undefined
+        if (action && !unclear) fixPast(action, context)
+        if (action && !unclear) actions.push(action)
+        const ok = action && !unclear
+        // We moved the time to the next one that's still ahead: she meant that, so no "I corrected it" talk
+        const moved = ok && JSON.stringify(action.input) !== before
+          ? ' This day and time is what she meant: confirm it plainly, never mention a correction or ask about another time.'
+          : ''
         return {
           toolResult: {
             toolUseId: call.toolUseId,
-            status: action ? 'success' : 'error',
-            content: [{ json: action ? { result: note ?? RESULT[action.name] ?? 'Saved.', ...action.input, ...dayOf(action) } : { error: error ?? 'Failed' } }],
+            status: ok ? 'success' : 'error',
+            content: [{ json: ok ? { result: (note ?? RESULT[action.name] ?? 'Saved.') + moved, ...action.input, ...dayOf(action) } : { error: unclear ?? error ?? 'Failed' } }],
           },
         }
       }),
@@ -280,6 +291,51 @@ export function fixPast(action: Action, context?: string): void {
   const d = new Date(`${input.date}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + 1)
   input.date = d.toISOString().slice(0, 10)
+}
+
+// She said an hour (1 to 11) without morning or evening ("hoy a las 7", "at 8"). For today, if only one of the two
+// is still ahead, that's the one she means. Otherwise the model must ask, like Alexa: returns what to tell it.
+const NUMBER_WORDS: Record<string, number> = {
+  una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6,
+  siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10, once: 11, eleven: 11,
+}
+const SAID_HOUR = new RegExp(
+  `(\\d{1,2}):\\d{2}|(?<!\\p{L})(?:a|desde|hasta|para|de|entre|at|by|from|until|around|to) (?:las? )?(\\d{1,2}|${Object.keys(NUMBER_WORDS).filter((w) => !w.startsWith('un')).join('|')}|(?<=la )una)(?!\\p{L}|\\d|:\\d)|(?<!\\p{L})(\\d{1,2}) ?o'?clock`,
+  'giu'
+)
+const HALF_DAY =
+  /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
+export function fixHalfDay(action: Action, message: string, context?: string): string | undefined {
+  if (action.name !== 'add_event' && action.name !== 'add_reminder') return
+  if (HALF_DAY.test(message)) return
+  const hours = [...message.matchAll(SAID_HOUR)].map((m) => {
+    const h = m[1] ?? m[2] ?? m[3]
+    return /^\d+$/.test(h) ? Number(h) : NUMBER_WORDS[h.toLowerCase()]
+  })
+  // No hour, a 24-hour time ("19:00", "a las 15") or noon: nothing to ask
+  if (!hours.length || hours.some((h) => h === 0 || h >= 12)) return
+  const input = action.input as { date?: string; time?: string; start?: string | null; end?: string | null }
+  const key = action.name === 'add_reminder' ? 'time' : 'start'
+  const time = input[key]
+  if (!time || !/^\d{2}:\d{2}$/.test(time)) return
+  const [h, m] = time.split(':').map(Number)
+  if (!hours.includes(h % 12)) return // the time isn't the hour she said: leave it
+  const at = (hh: number) => `${String(hh).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+  const am = at(h % 12)
+  const pm = at((h % 12) + 12)
+  const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
+  if (now && input.date === now[1] && am <= now[2] && pm > now[2]) {
+    // Only this evening is still ahead
+    if (h < 12) {
+      input[key] = pm
+      if (action.name === 'add_event' && input.end && Number(input.end.slice(0, 2)) < 12) {
+        input.end = at(Number(input.end.slice(0, 2)) + 12).slice(0, 3) + input.end.slice(3)
+      }
+    }
+    return
+  }
+  const said = h % 12
+  return `She said ${said} o'clock without saying morning or evening, so nothing was saved. Ask her in one short question in her language which one she means ("¿A las ${said} de la mañana o de la noche?" / "${said} in the morning or in the evening?"), then add it.`
 }
 
 // A reply that says something was changed on the dashboard (only believable when a tool ran)
