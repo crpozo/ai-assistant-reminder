@@ -231,7 +231,7 @@ const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
 const ES_WORDS = word(
-  'el|la|los|las|de|que|y|en|un|una|para|con|por|tu|tus|es|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio'
+  'el|la|los|las|de|que|y|en|un|una|para|con|por|tu|tus|es|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso'
 )
 const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
 export function languageOf(text: string): 'es' | 'en' {
