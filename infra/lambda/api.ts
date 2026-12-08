@@ -12,6 +12,7 @@ import {
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda'
 import { chat } from './chat'
 import { type Language, listenUrl } from './listen'
+import { MailError, sendMail } from './mail'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -87,6 +88,20 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
   }
 
   // Live speech-to-text: a 5-minute signed URL for Amazon Transcribe (public for the demo, rate-limited)
+  // Send an email the user reviewed and confirmed (public for the demo, rate-limited, SES sandbox)
+  if (route === 'POST /email') {
+    try {
+      const body = parseBody(event.body, event.isBase64Encoded)
+      const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
+      return json(200, await sendMail({ to: str(body.to), subject: str(body.subject), body: str(body.body) }))
+    } catch (err) {
+      if (err instanceof MailError) return json(err.status, { error: err.message })
+      if (err instanceof BadRequest) return json(400, { error: err.message })
+      console.error('Email failed', { err })
+      return json(500, { error: 'Internal error' })
+    }
+  }
+
   if (route === 'POST /listen') {
     try {
       const body = event.body ? parseBody(event.body, event.isBase64Encoded) : {}

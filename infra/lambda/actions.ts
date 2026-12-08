@@ -86,6 +86,25 @@ export const TOOLS: Tool[] = [
     []
   ),
   spec(
+    'draft_email',
+    'Write an email draft that appears on her screen for review. Nothing is sent until she confirms. ' +
+      'Call it again to change the draft (only the fields that change).',
+    {
+      to: {
+        type: 'string',
+        description:
+          'Recipient email address, only if she said it or it is in the remembered facts. Spoken addresses become ' +
+          'written ones: "carlos at gmail dot com" is carlos@gmail.com. Never invent one.',
+      },
+      to_name: { type: 'string', description: 'Recipient name, if known.' },
+      subject: { type: 'string', description: 'Short subject line.' },
+      body: { type: 'string', description: 'The email text, ready to send, in the language she asked for. No signature placeholders.' },
+    },
+    []
+  ),
+  spec('send_email', 'Send the email draft that is on her screen ([d1] in the context), only after she clearly confirms.', {}, []),
+  spec('discard_email', 'Throw away the email draft on her screen.', {}, []),
+  spec(
     'end_conversation',
     'Hang up when the user says goodbye or that they are done. Always say a short goodbye in the reply.',
     {},
@@ -97,8 +116,13 @@ const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.te
 const isTime = (v: unknown) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)
 const text = (v: unknown, max = 140) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
-/** Returns the cleaned action, or an error the model can relay to the user. */
-export function check(name: string, raw: unknown, refs: Set<string>): { action?: Action; error?: string } {
+const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i
+
+/**
+ * Returns the cleaned action, or an error the model can relay to the user.
+ * `drafted`: an email was drafted earlier in this same request (it must be confirmed first).
+ */
+export function check(name: string, raw: unknown, refs: Set<string>, context = '', drafted = false): { action?: Action; error?: string } {
   const i = (raw ?? {}) as Record<string, unknown>
   const title = text(i.title)
   switch (name) {
@@ -150,6 +174,28 @@ export function check(name: string, raw: unknown, refs: Set<string>): { action?:
     }
     case 'end_conversation':
       return { action: { name, input: {} } }
+    case 'draft_email': {
+      const to = text(i.to, 120).replace(/\s+/g, '').replace(/\.$/, '').toLowerCase()
+      if (to && !EMAIL.test(to)) return { error: `"${to}" is not a valid email address. Ask her to type it in the To field.` }
+      const input = {
+        to: to || undefined,
+        toName: text(i.to_name, 80) || undefined,
+        subject: text(i.subject, 150) || undefined,
+        body: text(i.body, 3000) || undefined,
+      }
+      if (!input.to && !input.toName && !input.subject && !input.body) return { error: 'Nothing to draft.' }
+      return { action: { name, input } }
+    }
+    case 'send_email': {
+      if (drafted) return { error: 'Read the draft back to her (recipient and subject) and ask her to confirm before sending.' }
+      if (!refs.has('d1')) return { error: 'There is no email draft on screen. Draft it first.' }
+      if (/^- \[d1\] To: \(missing\)/m.test(context)) {
+        return { error: 'The draft has no recipient address. Ask her to type it in the To field on screen.' }
+      }
+      return { action: { name, input: {} } }
+    }
+    case 'discard_email':
+      return refs.has('d1') ? { action: { name, input: {} } } : { error: 'There is no email draft.' }
     case 'complete_task':
     case 'delete_item': {
       const ref = text(i.ref, 10)
@@ -164,4 +210,4 @@ export function check(name: string, raw: unknown, refs: Set<string>): { action?:
 }
 
 /** Refs the app put in the context, like [t1] or [e3]. */
-export const refsIn = (context = '') => new Set([...context.matchAll(/\[([term]\d{1,3})\]/g)].map((m) => m[1]))
+export const refsIn = (context = '') => new Set([...context.matchAll(/\[([termd]\d{1,3})\]/g)].map((m) => m[1]))

@@ -8,5 +8,9 @@
     "externalId": "<EXTERNAL_ID>",
     "voiceId": "Ruth",
     "modelId": "us.amazon.nova-2-lite-v1:0"
+  },
+  "mail": {
+    "from": "Pamina <SENDER_ADDRESS_VERIFIED_IN_SES>",
+    "replyTo": ""
   }
 }

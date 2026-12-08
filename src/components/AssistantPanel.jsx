@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Orb from './Orb.jsx'
+import EmailDraft from './EmailDraft.jsx'
 import { CheckIcon, MicIcon, MicOffIcon, SpeakerIcon, SpeakerOffIcon } from './Icons.jsx'
 import { firstName, greeting } from '../lib/user.js'
 import useClock from '../lib/useClock.js'
@@ -9,7 +10,7 @@ import useVoice from '../lib/useVoice.js'
 import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
 import useUserData from '../lib/userData.js'
-import { askAssistant } from '../lib/api.js'
+import { askAssistant, sendEmail } from '../lib/api.js'
 
 const BRIEFING = 'Brief me on today'
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -82,6 +83,13 @@ const loadPrefs = () => {
   }
 }
 const ALERTED_KEY = 'ceo-assistant:alerted'
+
+// The email draft on screen, as context for the model (ref [d1])
+function draftContext(d) {
+  if (!d) return ''
+  const to = d.to ? `${d.to}${d.toName ? ` (${d.toName})` : ''}` : `(missing)${d.toName ? ` for ${d.toName}` : ''}`
+  return `Email draft on her screen, not sent yet:\n- [d1] To: ${to}\n  Subject: ${d.subject || '(none)'}\n  Body: ${(d.body || '(empty)').slice(0, 1500)}\n\n`
+}
 const mmss = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -130,6 +138,13 @@ export default function AssistantPanel({ user, active = true }) {
     setQuietUntilState(v)
   }, [])
   const hangUp = useRef(false) // she said goodbye: end the call after this answer
+  const [draft, setDraftState] = useState(null) // email on screen: { to, toName, subject, body, status, error }
+  const draftRef = useRef(null)
+  const setDraft = useCallback((next) => {
+    const value = typeof next === 'function' ? next(draftRef.current) : next
+    draftRef.current = value
+    setDraftState(value)
+  }, [])
   const [countdowns, setCountdowns] = useState([]) // timers: { id, label, endsAt }
   const [tick, setTick] = useState(() => Date.now())
   const [micOn, setMicOnState] = useState(false)
@@ -221,6 +236,25 @@ export default function AssistantPanel({ user, active = true }) {
     setMessages((m) => [...m, ...lines.map((n, i) => ({ id: `n${Date.now()}-${i}-${Math.random()}`, role: 'note', text: n }))].slice(-40))
   }, [])
 
+  // Send the draft on screen (from the Send button, or when she says "send it")
+  const sendDraft = useCallback(async () => {
+    const d = draftRef.current
+    if (!d || d.status === 'sending') return
+    if (!d.to) {
+      setDraft({ ...d, error: 'Type the address in the To field' })
+      return
+    }
+    setDraft({ ...d, status: 'sending', error: '' })
+    try {
+      await sendEmail({ to: d.to, subject: d.subject, body: d.body })
+      setDraft(null)
+      addNotes([`Email sent · ${d.to} · ${d.subject}`])
+    } catch (err) {
+      setDraft((cur) => (cur ? { ...cur, status: 'draft', error: err.message } : cur))
+      addNotes([`Email not sent · ${err.message}`])
+    }
+  }, [addNotes, setDraft])
+
   // Call-control actions (the dashboard ones are applied by applyActions)
   const applyCallActions = useCallback(
     (actions = []) => {
@@ -242,13 +276,21 @@ export default function AssistantPanel({ user, active = true }) {
         } else if (name === 'set_timer') {
           setCountdowns((c) => [...c, { id: String(Date.now() + Math.random()), label: i.label, endsAt: Date.now() + i.seconds * 1000 }])
           lines.push(`Timer · ${i.label}, ${mmss(i.seconds * 1000)}`)
+        } else if (name === 'draft_email') {
+          const fields = Object.fromEntries(Object.entries(i).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+          setDraft((cur) => ({ ...(cur ?? {}), ...fields, status: 'draft', error: '' }))
+        } else if (name === 'send_email') {
+          sendDraft()
+        } else if (name === 'discard_email') {
+          setDraft(null)
+          lines.push('Email draft discarded')
         } else if (name === 'end_conversation') {
           hangUp.current = true
         }
       }
       addNotes(lines)
     },
-    [addNotes, setQuietUntil, setSpeed, setVoiceOn]
+    [addNotes, sendDraft, setDraft, setQuietUntil, setSpeed, setVoiceOn]
   )
 
   const respond = useCallback(
@@ -276,7 +318,7 @@ export default function AssistantPanel({ user, active = true }) {
       try {
         const res = await askAssistant({
           message: text,
-          context: ctx.text,
+          context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
           speed: speedRef.current,
@@ -560,7 +602,7 @@ export default function AssistantPanel({ user, active = true }) {
 
   useEffect(() => {
     transcriptEnd.current?.scrollIntoView({ block: 'end' })
-  }, [messages.length, shownWords, speech.interim])
+  }, [messages.length, shownWords, speech.interim, Boolean(draft)])
   const statusText = quietUntil
     ? `Quiet${quietUntil !== Infinity ? ` for ${mmss(quietUntil - tick)}` : ''} · say “Pamina” to wake me`
     : listening
@@ -604,7 +646,7 @@ export default function AssistantPanel({ user, active = true }) {
       </div>
 
       {/* Live transcript: what you say and what the assistant answers */}
-      {(messages.length > 0 || (listening && speech.interim)) && (
+      {(messages.length > 0 || draft || (listening && speech.interim)) && (
         <div
           aria-live="polite"
           className="w-full max-h-[42%] shrink-0 overflow-y-auto overscroll-contain [mask-image:linear-gradient(to_bottom,transparent,black_1.25rem)]"
@@ -645,6 +687,16 @@ export default function AssistantPanel({ user, active = true }) {
                 </p>
               </li>
               )
+            )}
+            {draft && (
+              <li>
+                <EmailDraft
+                  draft={draft}
+                  onChange={(patch) => setDraft((cur) => ({ ...cur, ...patch }))}
+                  onSend={sendDraft}
+                  onDiscard={() => setDraft(null)}
+                />
+              </li>
             )}
             {listening && speech.interim && (
               <li className="flex justify-end">

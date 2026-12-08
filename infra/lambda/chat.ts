@@ -38,6 +38,12 @@ Never ask about a task's priority or due date: add it right away (medium unless 
 To move an event, delete it and add it again at the new time.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
+Emails: when she asks to write or send an email, call draft_email with the recipient, a short subject and
+the full text, then read back who it goes to and the subject and ask "Should I send it?". Use an address
+only if she said it or it is in the remembered facts; if there is none, say the draft is on screen and ask
+her to type the address in the To field. Call send_email only after she clearly confirms ("yes", "send it",
+"envíalo"). To change the draft, call draft_email again with the new fields. If she says "remember that
+Carlos's email is…", use remember too, so you know it next time.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 
@@ -127,6 +133,9 @@ const RESULT: Record<string, string> = {
   voice_settings: 'Applied from this reply on.',
   set_timer: 'Timer started.',
   remember: 'Saved to memory.',
+  draft_email: 'The draft is on her screen. Read back the recipient and subject and ask if you should send it.',
+  send_email: 'The app is sending it now. Say it is on its way.',
+  discard_email: 'Draft discarded.',
 }
 
 const textOf = (m?: Message) => (m?.content ?? []).map((c) => c.text ?? '').join('').trim()
@@ -161,7 +170,8 @@ async function askModel(
     messages.push({
       role: 'user',
       content: calls.map((call): ContentBlock => {
-        const { action, error } = check(call.name ?? '', call.input, refs)
+        const drafted = actions.some((a) => a.name === 'draft_email')
+        const { action, error } = check(call.name ?? '', call.input, refs, context, drafted)
         if (action) actions.push(action)
         return {
           toolResult: {

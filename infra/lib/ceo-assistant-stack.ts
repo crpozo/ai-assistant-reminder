@@ -32,6 +32,8 @@ export interface CeoAssistantStackProps extends cdk.StackProps {
    * until this account gets Bedrock access.
    */
   ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
+  /** Sender for emails the user confirms in the app (an SES-verified address); empty = email off */
+  mail?: { from?: string; replyTo?: string }
 }
 
 /** Prefix for SSM parameters holding third-party API keys (SecureString, created by hand). */
@@ -106,6 +108,8 @@ export class CeoAssistantStack extends cdk.Stack {
         VOICE_ID: props.ai.voiceId,
         MODEL_ID: props.ai.modelId,
         TRANSCRIBE_VIA: props.ai.transcribeVia ?? 'self',
+        MAIL_FROM: props.mail?.from ?? '',
+        MAIL_REPLY_TO: props.mail?.replyTo ?? '',
       },
       logGroup: new logs.LogGroup(this, 'ApiLogs', {
         retention: logs.RetentionDays.ONE_MONTH,
@@ -124,6 +128,13 @@ export class CeoAssistantStack extends cdk.Stack {
     // Live speech-to-text: the browser streams to Transcribe with a URL this function signs
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({ actions: ['transcribe:StartStreamTranscriptionWebSocket'], resources: ['*'] })
+    )
+    // Emails the user confirmed in the app (SES; in sandbox only verified addresses receive them)
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['ses:SendEmail'],
+        resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`, `arn:aws:ses:${this.region}:${this.account}:configuration-set/*`],
+      })
     )
     // Borrow Bedrock + Polly from the AI account
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sts:AssumeRole'], resources: [props.ai.roleArn] }))
@@ -157,6 +168,7 @@ export class CeoAssistantStack extends cdk.Stack {
     stage.routeSettings = {
       'POST /chat': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
       'POST /listen': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
+      'POST /email': { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 0.2 },
     } // raw JSON: PascalCase
 
     const authorizer = new HttpJwtAuthorizer(
@@ -170,7 +182,8 @@ export class CeoAssistantStack extends cdk.Stack {
     const chatRoutes = httpApi.addRoutes({ path: '/chat', methods: [apigw.HttpMethod.POST], integration })
     // Route settings need the route to exist first
     const listenRoutes = httpApi.addRoutes({ path: '/listen', methods: [apigw.HttpMethod.POST], integration })
-    ;[...chatRoutes, ...listenRoutes].forEach((r) => stage.node.addDependency(r))
+    const emailRoutes = httpApi.addRoutes({ path: '/email', methods: [apigw.HttpMethod.POST], integration })
+    ;[...chatRoutes, ...listenRoutes, ...emailRoutes].forEach((r) => stage.node.addDependency(r))
     httpApi.addRoutes({ path: '/tasks', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration, authorizer })
     httpApi.addRoutes({
       path: '/tasks/{id}',

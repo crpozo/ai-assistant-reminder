@@ -19,6 +19,20 @@ export async function getListenUrl(prefer = 'en-US') {
   return res.json()
 }
 
+/** Send an email the user confirmed. Throws with a readable message if it can't be sent. */
+export async function sendEmail({ to, subject, body }) {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) throw new Error('API URL not configured')
+  const res = await fetch(`${apiUrl}/email`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ to, subject, body }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(data.error || (res.status === 429 ? 'Too many emails, try again in a minute' : 'The email could not be sent'))
+  return data
+}
+
 /**
  * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
  * `fallback` is spoken if the model is unavailable.
