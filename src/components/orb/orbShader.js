@@ -24,18 +24,27 @@ uniform vec3  uMid;
 uniform vec3  uLight;
 uniform vec3  uGlow;
 
+// Film grain only (any input): multiplies by large numbers, fine at high precision
 float hash(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
   p += dot(p, p + 45.32);
   return fract(p.x * p.y);
 }
 
+// Lattice hash for the noise: whole numbers below 289 and exact arithmetic, so every GPU
+// (including ones that quietly drop precision, like recent Pixels) gets the same value for a cell.
+// Without this, neighbouring pixels disagree and the liquid breaks into sharp shards.
+float permute(float x) { return mod((x * 34.0 + 1.0) * x, 289.0); }
+float cell(vec2 i) { return permute(permute(i.x) + i.y) / 289.0; }
+
 float noise(vec2 p) {
+  p = mod(p, 289.0);             // the lattice repeats every 289 cells, so this wrap is seamless
   vec2 i = floor(p);
-  vec2 f = fract(p);
+  vec2 f = p - i;
+  vec2 j = mod(i + 1.0, 289.0);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-             mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+  return mix(mix(cell(i), cell(vec2(j.x, i.y)), u.x),
+             mix(cell(vec2(i.x, j.y)), cell(j), u.x), u.y);
 }
 
 float fbm(vec2 p) {
