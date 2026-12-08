@@ -17,7 +17,8 @@ The organization's SCP only allows full service use in us-east-2.
 ## Prerequisites
 
 Copy `config.example.json` to `config.local.json` (ignored by Git) and fill in the account IDs,
-the budget alert email and the AI role. The AWS CLI profile is `future-unicorn` by default
+the budget alert email and the AI role. On a machine without that file, `npm run recover-config` rebuilds it from the deployed stack
+(check with `npm run diff`). The AWS CLI profile is `future-unicorn` by default
 (`AWS_PROFILE_NAME` overrides it in `publish-web`).
 
 ```powershell
