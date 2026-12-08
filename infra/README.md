@@ -27,6 +27,18 @@ cd infra
 npm install
 ```
 
+## Move everything to another AWS account
+
+Signed in to the target account in AWS CloudShell (it must be the account that holds the
+`ceo-assistant-ai-access` role), from the repo root:
+
+```bash
+bash infra/scripts/migrate-account.sh <budget-alert-email>
+```
+
+It writes `config.local.json`, deploys the stack, publishes the web app and sets up automatic
+publishing. Data and users are not copied from the old account.
+
 ## Deploy / update
 
 ```powershell
