@@ -26,7 +26,7 @@ const URL_TTL_MS = 240000 // signed URLs last 5 minutes
 const LANGS = ['es-US', 'en-US']
 // The language she spoke last: shown first while both are still guessing
 const LANG_KEY = 'ceo-assistant:lang'
-const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'en-US' ? 'en-US' : 'es-US')
+const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'es-US' ? 'es-US' : 'en-US') // English is her main language
 
 const supportedHere =
   typeof window !== 'undefined' &&
@@ -74,7 +74,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // The language that heard her best: by confidence once phrases are final, until then her last language
   const bestLang = (t) => {
     const [a, b] = LANGS.map((l) => pointsOf(t, l))
-    if (a || b) return a >= b ? LANGS[0] : LANGS[1]
+    if (a || b) return a > b ? LANGS[0] : LANGS[1] // a tie goes to English, her main language
     const first = lastLanguage()
     const other = LANGS.find((l) => l !== first)
     return textOf(t, first) || !textOf(t, other) ? first : other
