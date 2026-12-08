@@ -126,7 +126,7 @@ function knownDomains(context: string): string[] {
 }
 
 /**
- * Turns a dictated address into a written one: "René arroba mindfultech punto ec" → rene@mindfultech.ec.
+ * Turns a dictated address into a written one: "Ana arroba empresa punto ec" → ana@empresa.ec.
  * Speech recognition often garbles the ending (".ec" heard as ". .s."), so a domain whose name matches
  * one we already know is completed from it.
  */
