@@ -79,14 +79,28 @@ Otras medidas:
 - Repetición local de 137 sesiones reales grabadas (los resultados de Transcribe tal cual llegaron) contra el
   código final: ninguna palabra de ella perdida respecto a lo que la app escribió en la grabación.
 
-## Casos que siguen fallando
+## Estado actual (2026-12-09): pasan 35 de 35
 
-| Caso | Qué pasa | Causa |
-|---|---|---|
-| `low_es` (voz a −20 dB) | No escribe nada | A propósito: a ese nivel la voz no se distingue de una tele lejana. A −12 dB ya funciona (antes no). |
-| `multi_es`, `multi_en` | «Llamar al contador mañana» se guarda el viernes | El servidor «corrige» el día de la semana usando el otro recordatorio del mismo mensaje. Arreglo escrito en `infra/lambda/chat.ts` (11/11 en `voice-lab/server-dates.mjs`), sin desplegar. |
-| `noise2_en` | Transcribe bien los dos turnos; el recordatorio queda a las 15:00 en vez de 17:00 | El modelo responde «5 p.m.» pero guarda 15:00 (3 de 3 veces con este texto exacto). Es del backend. Antes este caso «pasaba» contestando una sola vez, 18 s tarde. |
-| `flow_done` | «Marca ese recordatorio como completado» | La función no existe; el modelo a veces lo borra (pasa) y a veces dice que no pudo (falla). |
+Después de la tabla de arriba se arreglaron los cinco casos que fallaban. Última pasada completa con audio real
+(rama `claude/modest-curie-ej31ew`, servidor en producción): **35/35**, WER medio 1,7 %, ningún caso sin texto,
+fin de frase → pregunta al asistente 872 ms de mediana (antes 824 ms). `multi_es` y `low_es` se repitieron
+4 veces más cada uno en la misma corrida: 4/4.
+
+| Caso | Qué pasaba | Arreglo | Comprobado |
+|---|---|---|---|
+| `multi_es`, `multi_en` | «Llamar al contador mañana» se guardaba el viernes | Servidor: cada recordatorio de un mensaje conserva su día (`infra/lambda/chat.ts`, `fixWeekday`) | Laboratorio y llamadas directas |
+| `multi_es` | Transcribe se saltaba la hora: «a las cuatro de la tarde» → «a las de recoger el vestido» (frase completa 3 de 17 veces) | Servidor: `partial-results-stability` de `high` a `medium` (`infra/lambda/listen.ts`) | 15 repeticiones comparando high/medium/low; a medium, completa 10 de 10 |
+| `noise2_en` | «Make it 5 p.m.» dejaba el recordatorio a las 15:00 | Servidor: al cambiar la hora se conserva la nueva (`fixUnchanged`) | Laboratorio; 4/4 llamadas directas |
+| `flow_done` | «Marca ese recordatorio como completado» a veces no hacía nada | Servidor: `complete_task` sobre un recordatorio lo quita de la lista | Laboratorio; 6/6 llamadas directas |
+| `low_es` (voz a −20 dB) | No escribía nada: la voz era demasiado baja para contarla como cercana | App: una frase que sale de medio segundo de silencio se toma entera aunque sea muy baja, mientras no se haya oído una voz normal y la asistente no esté hablando (`src/lib/useTranscribe.js`, `faintVoice`) | Laboratorio 5/5; 70 sesiones grabadas repetidas: solo cambian las 2 de `low_es` |
+
+Límites conocidos del arreglo de voz baja (no probados con un teléfono real):
+
+- Solo se probó con silencio total alrededor. En una habitación con ruido, una voz tan baja sigue sin contarse.
+- En una habitación en silencio, una tele lejana que empiece a sonar justo tras encender el micrófono puede tomarse
+  como su voz (antes se descartaba si llegaba muy baja).
+- Tras 8 s sin voz la app deja de transmitir; para volver a hacerlo necesita 0,3 s de voz por encima del nivel de
+  siempre, así que una voz muy baja puede no despertarla.
 
 ## Recordatorios en el panel (sin voz), código final
 
