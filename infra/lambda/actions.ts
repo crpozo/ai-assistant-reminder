@@ -341,7 +341,13 @@ export function check(
         if (!(drafted.input as { to?: string }).to) return { error: 'The draft has no recipient address yet. Ask her for it.' }
         return { action: { name, input: {} } }
       }
-      if (!refs.has('d1')) return { error: 'There is no email draft on screen. Draft it first.' }
+      if (!refs.has('d1')) {
+        // "Send it now" right after an email reminder: those go out by themselves at their time
+        if (/\(by email to /.test(context)) {
+          return { error: 'There is no email draft to send. A reminder email goes out by itself at the reminder time. Tell her when it will arrive; if she wants it now, offer to move the reminder to now.' }
+        }
+        return { error: 'There is no email draft on screen. Draft it first.' }
+      }
       if (/^- \[d1\] To: \(missing\)/m.test(context)) {
         return { error: 'The draft has no recipient address. Ask her to spell it, or to type it in the To field on screen.' }
       }

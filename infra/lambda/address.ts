@@ -116,63 +116,81 @@ export function spokenAddress(address: string, spanish: boolean): string {
 }
 
 // Where a dictated address starts: "@", "arroba" (often half-heard as "roba", "aroba"), or English "at"
-// (only when a domain follows: "at 3 pm" is a time)
-const CUE = /@|\b(arroba|aroba|arova|roba)\b|\bat\b/i
+// (also heard as "add", "et"; only when a domain follows: "at 4:55" is a time, "add milk" a task)
+const CUE = /@|\b(arroba|aroba|arova|roba|at|add|ad|et)\b/gi
+const WEAK = /^(at|add|ad|et)$/i
 const NOT_USER = /^(a|al|el|la|de|del|para|to|for|is|es|que|correo|email|mail|recordatorio|reminder|un|una|me|mi|my|send|manda|mandar|roba|aroba|arroba|at|punto|dot)$/i
-const AFTER_END = /^(que|para|y|and|that|to|el|la|las|los|del|for|with|con|por|de)$/i
+const AFTER_END = /^(que|para|y|and|to|el|la|las|los|del|for|with|con|por|de|should|can|please)$/i
 const TLDS = ['ec', 'com', 'es', 'net', 'org', 'com.ec', 'io', 'co', 'us']
-const DOTTED = /\b(dot|punto)\b|\w\.\w|\w\.\s*$/i
+const DOTTED = /\b(dot|punto|that|dat)\b|[a-z]\.\s*[a-z]|[a-z]\.\s*$/i
+// What talk about an email sounds like: the address helpers only run then
+const MAIL_TALK = /\b(e-?mail|correo|mail|arroba|address|direcci[oó]n)\b|@/i
 
-/** The words around a dictated address in one message: the name before the cue and the domain words after it. */
-function segment(text: string): { user?: string; after: string; whole: string } | undefined {
-  const m = text.match(CUE)
-  if (!m || m.index === undefined) return undefined
-  const after = text
-    .slice(m.index + m[0].length)
-    .split(/\s+/)
-    .filter(Boolean)
-  const stop = after.findIndex((w, i) => i > 0 && AFTER_END.test(w.replace(/[.,]/g, '')))
-  const tail = (stop > 0 ? after.slice(0, stop) : after.slice(0, 7)).join(' ')
-  if (/^at$/i.test(m[0]) && !DOTTED.test(tail)) return undefined
-  const before = text.slice(0, m.index).trim().split(/\s+/).pop() ?? ''
-  const user = letters(before)
-  return { user: user.length >= 2 && !NOT_USER.test(user) ? user : undefined, after: tail, whole: `${before} @ ${tail}` }
+/** The words around a dictated address in one message: the name before the cue and the domain words after it.
+ * spoken: one of Pamina's own replies, whose sentences end with a full stop (the user's dots are part of the address). */
+function segment(text: string, spoken = false): { user?: string; after: string; whole: string } | undefined {
+  let best: { user?: string; after: string; whole: string } | undefined
+  for (const m of text.matchAll(CUE)) {
+    let rest = text.slice((m.index ?? 0) + m[0].length)
+    if (spoken) rest = rest.split(/[?!]|\.\s+(?=[A-ZÁÉÍÓÚ¿¡])/)[0]
+    const words = rest.split(/\s+/).filter(Boolean)
+    const stop = words.findIndex((w, i) => i > 0 && AFTER_END.test(w.replace(/[.,?!]/g, '')))
+    const tail = (stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
+    if (!/[a-z]{3}/i.test(tail) || /^\d/.test(tail)) continue
+    if (WEAK.test(m[0]) && !DOTTED.test(tail)) continue
+    const before = text.slice(0, m.index).trim().split(/\s+/).pop() ?? ''
+    const user = letters(before)
+    best = { user: user.length >= 2 && !NOT_USER.test(user) ? user : undefined, after: tail, whole: `${before} @ ${tail}` } // the last one wins
+  }
+  return best
 }
 
 /** The domain she dictated: a known one that sounds alike, or a real one (with a mail server), completing a misheard ending. */
 async function domainFrom(after: string, context: string): Promise<string | undefined> {
-  const domain = spokenEmail(`x @ ${after}`, context).split('@')[1]
+  const domain = spokenEmail(`x @ ${after.replace(/\b(that|dat)\b/gi, 'dot')}`, context).split('@')[1]
   if (!domain) return undefined
   const labels = domain.split('.').filter(Boolean)
-  const name = labels[0]
-  if (!name || name.length < 3) return undefined
+  if (!labels.length) return undefined
+  // "Mindful. Tech. EC": the dots she paused at aren't all part of the address
+  const last = labels.length > 1 ? labels[labels.length - 1] : ''
+  const names = [...new Set([labels[0], labels.length > 2 ? labels.slice(0, -1).join('') : '', last ? '' : labels.join('')])].filter((n) => n.length >= 3)
   const known = [...new Set(herAddresses(context).map((a) => a.split('@')[1]))]
-  const alike = known.filter((d) => near(letters(name), letters(d.split('.')[0])))
-  if (alike.length === 1) return alike[0]
-  if (labels.length >= 2 && EMAIL.test(`x@${labels.join('.')}`) && (await receivesMail(labels.join('.')))) return labels.join('.')
-  const said = labels.slice(1).join('.')
-  const hits = (await Promise.all(TLDS.map(async (t) => ((await receivesMail(`${name}.${t}`)) ? t : '')))).filter(Boolean)
-  if (hits.length === 1) return `${name}.${hits[0]}`
-  // Several exist: the one whose ending starts like what was heard (".e" → .ec / .es)
-  const like = hits.filter((t) => said && t[0] === said[0])
-  return like.length === 1 ? `${name}.${like[0]}` : undefined
+  for (const name of names) {
+    const alike = known.filter((d) => near(letters(name), letters(d.split('.')[0])))
+    if (alike.length === 1) return alike[0]
+  }
+  for (const full of [labels.join('.'), names[1] && last ? `${names[1]}.${last}` : '']) {
+    if (full && EMAIL.test(`x@${full}`) && (await receivesMail(full))) return full
+  }
+  for (const name of names) {
+    const hits = (await Promise.all(TLDS.map(async (t) => ((await receivesMail(`${name}.${t}`)) ? t : '')))).filter(Boolean)
+    if (hits.length === 1) return `${name}.${hits[0]}`
+    // Several exist: the one whose ending starts like what was heard (".e" → .ec / .es)
+    const like = hits.filter((t) => last && t[0] === last[0].toLowerCase())
+    if (like.length === 1) return `${name}.${like[0]}`
+  }
+  return undefined
 }
 
 /**
  * An address she is dictating, possibly over several messages ("Ana@.sc" … "no" … "at bright way.e.").
- * turns: her recent messages, oldest first, the latest last. Undefined when the latest message isn't about an address.
+ * turns: her recent messages, oldest first, the latest last. replies: Pamina's recent replies (an address she
+ * already read back counts). Undefined when the conversation isn't about an address.
  */
-export async function guessAddress(turns: string[], context = ''): Promise<Resolved | undefined> {
+export async function guessAddress(turns: string[], context = '', replies: string[] = []): Promise<Resolved | undefined> {
   const recent = turns.slice(-6) // the name can come a few messages before the domain
   const latest = recent[recent.length - 1] ?? ''
-  // The latest message dictates an address, or talks about the one dictated just before ("¿tienes clara la dirección?")
-  const about = /\b(punto|dot|direcci[oó]n|correo|e-?mail|address)\b/i.test(latest)
-  if (!segment(latest) && !(about && recent.slice(0, -1).some((t) => segment(t)))) return undefined
+  if (!MAIL_TALK.test([...recent.slice(-4), ...replies.slice(-2)].join(' '))) return undefined
+  const dictating = !!segment(latest)
+  // Only while the address is the subject: dictating it, talking about it, or saying yes to it
+  const yes = latest.split(/\s+/).length <= 10 && /(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm|confirmo|dale|set it|that'?s|es esa|esa es)/i.test(latest)
+  if (!dictating && !MAIL_TALK.test(latest) && !yes) return undefined
   const segs = recent
     .slice()
     .reverse()
-    .map(segment)
+    .map((t) => segment(t))
     .filter((s): s is NonNullable<typeof s> => !!s)
+  if (!segs.length && !replies.length) return undefined
   for (const s of segs) {
     const r = await resolveAddress(s.whole, context)
     if (r.sure) return { ...r, heard: latest }
@@ -185,7 +203,16 @@ export async function guessAddress(turns: string[], context = ''): Promise<Resol
     const there = herAddresses(context).filter((a) => a.endsWith(`@${domain}`))
     if (there.length === 1) return { address: there[0], sure: true, heard: latest }
   }
+  // Not dictating now ("yes, that's the email"): the address she already heard read back
+  if (!dictating) {
+    for (const reply of replies.slice(-3).reverse()) {
+      const s = segment(reply, true)
+      const r = s && (await resolveAddress(s.whole, context))
+      if (r?.sure) return { ...r, heard: latest }
+    }
+  }
   // Only a name ("para Carlos"): one of the addresses she saved
   const byName = await resolveAddress(recent.join(' '), context)
-  return byName.sure ? { ...byName, heard: latest } : { sure: false, heard: latest }
+  if (byName.sure) return { ...byName, heard: latest }
+  return dictating ? { sure: false, heard: latest } : undefined
 }

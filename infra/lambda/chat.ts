@@ -62,6 +62,10 @@ tool says the address wasn't clear, ask her to say just the address again, slowl
 ("it's .ec, not .com"), call draft_email with only that change. If she asks to send it directly, without
 reading it back, call draft_email and then send_email in the same turn. If she says "remember that
 Carlos's email is…", use remember too, so you know it next time.
+When she wants a reminder or email sent to herself ("email me", "mándame un correo", "a mi correo"), use her own email from the context
+(set email to it): never ask her to dictate her own address.
+A reminder email goes out by itself at the reminder's time: it can't be sent earlier, and you never say it was sent. If she asks to send it now,
+offer to move the reminder to now (delete it and add it again for the current time, confirmed).
 Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
 Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
 with email set to the address words exactly as heard (or just the person's name). It is NOT saved until she confirms: the tool tells you
@@ -177,7 +181,8 @@ async function askModel(
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
   const said = history.filter((t) => t.role === 'user').map((t) => t.text)
-  const address = await guessAddress([...said, message], context).catch(() => undefined)
+  const replies = history.filter((t) => t.role === 'assistant').map((t) => t.text)
+  const address = await guessAddress([...said, message], context, replies).catch(() => undefined)
   // Address words ("at brightway dot e c") sound English: keep the language she was speaking
   const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
   const spanishOut = language === 'Spanish'
@@ -226,7 +231,9 @@ async function askModel(
     }
     messages.push(out!)
     // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
-    const mail = await Promise.all(calls.map((call) => emailReminder(call.name ?? '', call.input, message, context, tz)))
+    const mail = await Promise.all(
+      calls.map((call) => emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut))
+    )
     messages.push({
       role: 'user',
       content: calls.map((call, n): ContentBlock => {
@@ -528,16 +535,31 @@ export async function emailReminder(
   raw: unknown,
   message: string,
   context = '',
-  tz?: string
+  tz?: string,
+  guess?: Resolved, // the address worked out from the conversation, when there is one
+  spanish = languageOf(message) === 'es'
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (name !== 'add_reminder' || typeof i.email !== 'string' || !i.email.trim()) return undefined
-  const spanish = languageOf(message) === 'es' || SPANISH.test(message)
+  // To herself: the email she signed in with (never make her dictate her own address)
+  const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
+  const toSelf = /^(me|myself|my email|mine|mi correo|m[ií]|yo|a m[ií]|her|herself|own|self)$/i.test(i.email.trim())
   let found: Resolved
   try {
-    found = await resolveAddress(i.email, context)
+    found = own && (toSelf || i.email.trim().toLowerCase() === own.toLowerCase()) ? { address: own, sure: true, heard: i.email } : await resolveAddress(i.email, context)
   } catch {
     found = { sure: false, heard: i.email }
+  }
+  // The model copied a garbled piece, but the conversation as a whole makes the address clear
+  if ((!found.sure || !found.address) && guess?.address) found = guess
+  // The day and time she will hear read back are the ones that get saved (today's hour that already passed, a weekday…)
+  if (typeof i.date === 'string' && typeof i.time === 'string') {
+    const action: Action = { name, input: { ...i } }
+    fixWeekday(action, message, context)
+    const unclear = fixHalfDay(action, message, context)
+    if (unclear) return { error: unclear }
+    fixPast(action, context)
+    Object.assign(i, { date: action.input.date, time: action.input.time })
   }
   if (!found.sure || !found.address) {
     return {
@@ -547,7 +569,7 @@ export async function emailReminder(
   const said = spokenAddress(found.address, spanish)
   if (i.confirmed !== true) {
     return {
-      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day and time, and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with the same title, date, time, email "${found.address}" and confirmed true.`,
+      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayOf({ name, input: i }).day ?? i.date}) and time (${i.time}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
