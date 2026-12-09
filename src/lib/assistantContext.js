@@ -31,7 +31,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const rems = reminders.filter((r) => fromInputs(r.date, r.time) >= now).slice(0, 20)
   const remRefs = ref('r', rems)
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${r.email ? ` (by email to ${r.email})` : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
   )
 
   const mems = memories.slice(-30)

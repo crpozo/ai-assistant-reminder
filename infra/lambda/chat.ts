@@ -8,7 +8,7 @@ import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, refsIn, TOOLS } from './actions'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress } from './address'
-import { scheduleReminderEmail, timeZone } from './scheduler'
+import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
 const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
@@ -232,7 +232,11 @@ async function askModel(
     messages.push(out!)
     // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
     const mail = await Promise.all(
-      calls.map((call) => emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut))
+      calls.map((call) =>
+        call.name === 'send_email' && !refs.has('d1')
+          ? sendReminderNow(context, tz, spanishOut)
+          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1])
+      )
     )
     messages.push({
       role: 'user',
@@ -241,7 +245,11 @@ async function askModel(
         if (held && 'error' in held) {
           return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: held.error } }] } }
         }
-        const input = held ? held.input : call.input
+        if (held && 'done' in held) {
+          actions.push(held.done)
+          return { toolResult: { toolUseId: call.toolUseId, status: 'success', content: [{ json: { result: held.note } }] } }
+        }
+        const input = held && 'input' in held ? held.input : call.input
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
@@ -441,7 +449,7 @@ export function fixUnchanged(action: Action, message: string, context: string | 
 
 // A reply that says something was changed on the dashboard (only believable when a tool ran)
 const CLAIMED =
-  /(?<!\p{L})(marqu[eé]|marc[eé]|complet[eé]|agend[eé]|agregu[eé]|a[nñ]ad[ií]|borr[eé]|elimin[eé]|cancel[eé]|mov[ií]|cambi[eé]|guard[eé]|envi[eé]|program[eé]|anot[eé]|apunt[eé]|me quedo callad[ao]|he \p{L}+[ai]do|(qued[oó]|est[aá]) (marcad|completad|agendad|agregad|borrad|eliminad|cancelad|guardad|enviad)[ao]|(has been|is now) (marked|added|scheduled|deleted|removed|moved|saved|sent|completed)|(i'?ve|i have|i|done,?) (marked|added|scheduled|deleted|removed|moved|saved|sent|completed|cancell?ed)|marc[oó]|(estoy|quedo|qued[eé]) en modo silencio(so)?|i'm (now )?in quiet mode|i'll remind you|i'll stay quiet)(?!\p{L})/iu
+  /(?<!\p{L})(marqu[eé]|marc[eé]|complet[eé]|agend[eé]|agregu[eé]|a[nñ]ad[ií]|borr[eé]|elimin[eé]|cancel[eé]|mov[ií]|cambi[eé]|guard[eé]|envi[eé]|program[eé]|anot[eé]|apunt[eé]|me quedo callad[ao]|he \p{L}+[ai]do|(qued[oó]|est[aá]) (marcad|completad|agendad|agregad|borrad|eliminad|cancelad|guardad|enviad)[ao]|(has been|is now|was) (marked|added|scheduled|deleted|removed|moved|saved|sent|emailed|completed)|(i'?ve|i have|i|done,?) (marked|added|scheduled|deleted|removed|moved|saved|sent|emailed|completed|cancell?ed)|marc[oó]|(estoy|quedo|qued[eé]) en modo silencio(so)?|i'm (now )?in quiet mode|i'll remind you|i'll stay quiet)(?!\p{L})/iu
 
 // She asked to send an email straight away, without the read-back
 const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)|no me (lo )?(leas|mandes a revisar|preguntes)|send it (now|right away|directly|straight away)|just send|without (reading|checking|asking))/i
@@ -537,7 +545,8 @@ export async function emailReminder(
   context = '',
   tz?: string,
   guess?: Resolved, // the address worked out from the conversation, when there is one
-  spanish = languageOf(message) === 'es'
+  spanish = languageOf(message) === 'es',
+  lastReply = ''
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (name !== 'add_reminder' || typeof i.email !== 'string' || !i.email.trim()) return undefined
@@ -567,7 +576,10 @@ export async function emailReminder(
     }
   }
   const said = spokenAddress(found.address, spanish)
-  if (i.confirmed !== true) {
+  // "Yes" right after she heard this address read back is the confirmation, even if the model forgot to say so
+  const yes = message.split(/\s+/).length <= 8 && /(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)/i.test(message)
+  const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
+  if (i.confirmed !== true && !(yes && readBack)) {
     return {
       error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayOf({ name, input: i }).day ?? i.date}) and time (${i.time}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
     }
@@ -588,4 +600,27 @@ export async function emailReminder(
     console.warn('Reminder email not scheduled', { name: (err as Error).name, message: (err as Error).message })
     return { error: 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }
   }
+}
+
+/**
+ * "Send it now" with no draft on screen: the email reminder she just set goes out right away (its schedule is
+ * cancelled and it comes off her list). The context lists email reminders as "(by email to x, id pamina-…)".
+ */
+export async function sendReminderNow(context = '', tz?: string, spanish = false): Promise<{ done: Action; note: string } | { error: string }> {
+  const lines = [...context.matchAll(/^- \[(r\d+)\] [^:]*?\d:\d\d(?: [AP]M)?: (.+?) \(by email to (\S+@\S+), id (pamina-[0-9a-f-]{36})\)$/gm)]
+  if (!lines.length) return { error: 'There is no email draft or email reminder to send. Ask what she wants to send.' }
+  const [, ref, title, to, id] = lines[lines.length - 1] // the one set last (they are listed by time: the latest added is usually last asked about)
+  const zone = timeZone(tz)
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+      .formatToParts(new Date())
+      .map((p) => [p.type, p.value])
+  )
+  try {
+    await sendReminderEmail({ to, title, date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}`, tz: zone, spanish })
+  } catch {
+    return { error: 'The email could not be sent right now. Tell her it failed; the reminder still goes out at its time.' }
+  }
+  await cancelReminderEmail(id).catch(() => {})
+  return { done: { name: 'delete_item', input: { ref } }, note: `Sent just now to ${to}, and that reminder is off her list. Tell her it was sent.` }
 }
