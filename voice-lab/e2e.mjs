@@ -176,6 +176,15 @@ async function runCase(c) {
   }
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('ceo-assistant:data:pamina') ?? '{}'))
   const tEnd = Date.now()
+  if (video) {
+    // For the recording: end on the dashboard, where the saved reminders are listed
+    await page.getByRole('button', { name: 'Mute microphone' }).click({ timeout: 2000 }).catch(() => {})
+    await sleep(1200)
+    await page.evaluate(() => (location.hash = '#/dashboard'))
+    await page.getByRole('heading', { name: 'Reminders' }).last().scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {})
+    await sleep(3500)
+  }
+  const tVideoEnd = Date.now()
   await context.close()
   await browser.close()
 
@@ -213,8 +222,13 @@ async function runCase(c) {
     const voiced = s.sent.filter((f) => f.rms > 0.004).length / 10
     return { lang: s.lang, openedAfterMicMs: s.opened - micOpen, firstAudioAfterMicMs: first ? first - micOpen : null, seconds: +seconds.toFixed(1), voicedSeconds: +voiced.toFixed(1) }
   })
+  // When each answer started playing (for the evidence video: reply-N.mp3 is the N-th request's voice)
+  const spoken = chats.flatMap((x, i) => {
+    const at = x.audioBytes && shownReplies.includes(x.reply) ? log.find((e) => e.type === 'screen' && e.t >= x.received && /interrupt/.test(e.status))?.t : null
+    return at ? [{ file: `reply-${i}.mp3`, t: at - micOpen }] : []
+  })
   const result = {
-    id: c.id, group: c.group, said: c.said, expect: c.expect,
+    id: c.id, group: c.group, said: c.said, expect: c.expect, spoken,
     heard, userTurns, turns: userTurns.length, requests: chats.length, requestsSent: chats.map((x) => x.message),
     cutMidSentence: c.turns > 1 ? null : answeredEarly,
     perLang, coverage,
@@ -231,7 +245,7 @@ async function runCase(c) {
     },
     pageNow, speechMs: info.speechTo * 1000 - info.speechFrom * 1000,
     timeline: log.filter((e) => e.type !== 'screen' || true).map((e) => ({ ...e, t: e.t - micOpen })),
-    timedOut: log.some((e) => e.type === 'timeout'), videoStart: t0 - micOpen, ended: tEnd - micOpen,
+    timedOut: log.some((e) => e.type === 'timeout'), videoStart: t0 - micOpen, videoEnd: tVideoEnd - micOpen, ended: tEnd - micOpen,
   }
   result.wer = wer(c.said, heard)
   Object.assign(result, evaluate(c, result))

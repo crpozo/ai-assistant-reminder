@@ -259,6 +259,13 @@ const WEEKDAYS: [RegExp, number][] = [
   [/\b(saturdays?|s[aá]bados?)\b/i, 6],
 ]
 const MONTH_DAY = /\b\d{1,2}(st|nd|rd|th)\b|\b(january|february|march|april|may|june|july|august|september|october|november|december|enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b|\bthe \d{1,2}\b|\bel \d{1,2}\b/i
+// Other days she can name in the same message ("mañana llamar al contador y el viernes recoger el vestido"):
+// days from today. "Mañana" is tomorrow unless it is the morning ("de la mañana", "esta mañana").
+const OTHER_DAYS: [RegExp, number][] = [
+  [/\b(today|tonight|hoy|esta (noche|tarde|ma[nñ]ana)|this (morning|afternoon|evening))\b/i, 0],
+  [/\btomorrow\b|(?<!\b(la|esta|pasado)\s+)\bma[nñ]ana\b/i, 1],
+  [/\bpasado\s+ma[nñ]ana\b|\bday after tomorrow\b/i, 2],
+]
 export function fixWeekday(action: Action, message: string, context?: string): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   const input = action.input as { date?: string }
@@ -267,6 +274,9 @@ export function fixWeekday(action: Action, message: string, context?: string): v
   const named = WEEKDAYS.filter(([re]) => re.test(message)).map(([, d]) => d)
   if (named.length !== 1) return
   const day = (iso: string) => new Date(`${iso}T12:00:00Z`)
+  // Several things in one message: this one is for another day she named, not for the weekday
+  const ahead = Math.round((day(input.date).getTime() - day(today).getTime()) / 86400000)
+  if (OTHER_DAYS.some(([re, n]) => n === ahead && re.test(message))) return
   const saidNext = /\b(next|pr[oó]ximo)\b/i.test(message)
   if (day(input.date).getUTCDay() === named[0] && !(saidNext && input.date === today)) return
   const d = day(today)
