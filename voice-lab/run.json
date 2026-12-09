@@ -1,23 +1,153 @@
 {
-  "note": "every case against the server deployed on 2026-12-09 15:21 UTC (weekday fix, changed reminder keeps the new time, mark a reminder as done), then videos of the cases that failed before it",
+  "note": "does a calmer partial-results stability stop Transcribe from dropping the spoken hour in multi_es? the same recording five times at each level (high is what the app uses today), then every case at medium and at low to look for regressions and slower turns",
   "before": "d966ef7",
   "runs": [
     {
+      "name": "rep-high-1",
       "build": "after",
+      "stability": "high",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-medium-1",
+      "build": "after",
+      "stability": "medium",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-low-1",
+      "build": "after",
+      "stability": "low",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-high-2",
+      "build": "after",
+      "stability": "high",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-medium-2",
+      "build": "after",
+      "stability": "medium",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-low-2",
+      "build": "after",
+      "stability": "low",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-high-3",
+      "build": "after",
+      "stability": "high",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-medium-3",
+      "build": "after",
+      "stability": "medium",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-low-3",
+      "build": "after",
+      "stability": "low",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-high-4",
+      "build": "after",
+      "stability": "high",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-medium-4",
+      "build": "after",
+      "stability": "medium",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-low-4",
+      "build": "after",
+      "stability": "low",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-high-5",
+      "build": "after",
+      "stability": "high",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-medium-5",
+      "build": "after",
+      "stability": "medium",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "rep-low-5",
+      "build": "after",
+      "stability": "low",
+      "parallel": 1,
+      "cases": [
+        "multi_es"
+      ]
+    },
+    {
+      "name": "full-medium",
+      "build": "after",
+      "stability": "medium",
       "parallel": 2
     },
     {
-      "name": "after-video",
+      "name": "full-low",
       "build": "after",
-      "video": true,
-      "parallel": 1,
-      "cases": [
-        "multi_es",
-        "multi_en",
-        "noise2_en",
-        "flow_done",
-        "low_es"
-      ]
+      "stability": "low",
+      "parallel": 2
     }
   ],
   "dump": []
