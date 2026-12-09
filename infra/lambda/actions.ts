@@ -48,8 +48,8 @@ export const TOOLS: Tool[] = [
   ),
   spec(
     'complete_task',
-    'Mark an existing task as done.',
-    { ref: { type: 'string', description: 'The task ref from the context, like t2.' } },
+    'Mark an existing task as done. Also for a reminder she says she already did or wants marked as done: it comes off her reminders.',
+    { ref: { type: 'string', description: 'The task ref from the context, like t2 (or the reminder ref, like r1).' } },
     ['ref']
   ),
   spec(
@@ -332,6 +332,10 @@ export function check(
     case 'complete_task':
     case 'delete_item': {
       const ref = text(i.ref, 10)
+      // Reminders have no "done" state: one she already took care of simply comes off the list
+      if (name === 'complete_task' && refs.has(ref) && ref.startsWith('r')) {
+        return { action: { name: 'delete_item', input: { ref } }, note: 'Marked as done: that reminder is off her list now. Confirm it as done.' }
+      }
       if (!refs.has(ref) || (name === 'complete_task' && !ref.startsWith('t'))) {
         return { error: 'That item is not in the list. Tell the user you could not find it.' }
       }

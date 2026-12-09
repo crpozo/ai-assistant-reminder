@@ -209,6 +209,10 @@ async function askModel(
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', call.input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
+        if (action) {
+          const gone = [...actions.map((x) => x.input), ...calls.filter((c) => c.name === 'delete_item' || c.name === 'complete_task').map((c) => c.input)]
+          fixUnchanged(action, message, context, gone.map((x) => String((x as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^r\d+$/.test(r)))
+        }
         const before = JSON.stringify(action?.input)
         const unclear = action ? fixHalfDay(action, message, context) : undefined
         if (action && !unclear) fixPast(action, context)
@@ -346,6 +350,57 @@ export function fixHalfDay(action: Action, message: string, context?: string): s
   }
   const said = h % 12
   return `She said ${said} o'clock without saying morning or evening, so nothing was saved. Ask her in one short question in her language which one she means ("¿A las ${said} de la mañana o de la noche?" / "${said} in the morning or in the evening?"), then add it.`
+}
+
+// "Actually, make it 5 p.m.": to change a reminder the model deletes it and adds it again, and now and then it adds
+// it at the very time it had (old 3 p.m. = 15:00, new "5 p.m." also saved as 15:00) while telling her "5 p.m.".
+// A change that changes nothing is never what she asked for: when she said one new time, that is the time.
+const CLOCK_WORDS: Record<string, number> = { ...NUMBER_WORDS, doce: 12, twelve: 12 }
+const SAID_TIME = new RegExp(
+  `(?<![\\p{L}\\d:])(\\d{1,2}|${Object.keys(CLOCK_WORDS).join('|')})(?::(\\d{2}))?(?: ?o'?clock)? ?(a\\.? ?m\\b\\.?|p\\.? ?m\\b\\.?|in the (?:morning|afternoon|evening)|at night|(?:de|por|en) la (?:ma[nñ]ana|tarde|noche|madrugada))?(?![\\p{L}\\d])`,
+  'giu'
+)
+// Minutes said in words ("y media", "half past") aren't worked out here: leave those messages alone
+const SPOKEN_MINUTES = /(?<!\p{L})(y media|y cuarto|menos|half|quarter|thirty|fifteen|forty)(?!\p{L})/iu
+/** The clock times she said in a way that leaves no doubt ("5 p.m.", "a las 5 de la tarde", "17:30"), as HH:MM. */
+export function saidTimes(message: string): string[] {
+  const times = new Set<string>()
+  for (const m of message.matchAll(SAID_TIME)) {
+    const hour = /^\d+$/.test(m[1]) ? Number(m[1]) : CLOCK_WORDS[m[1].toLowerCase()]
+    const half = m[3]?.toLowerCase().replace(/[. ]/g, '')
+    let h: number
+    if (!half) {
+      if (!m[2] || hour < 13) continue // a bare number, or "5:00" that could be morning or evening
+      h = hour
+    } else if (hour > 12) h = hour
+    else if (half === 'am') h = hour % 12
+    else if (half === 'pm') h = (hour % 12) + 12
+    else if (hour === 12) continue // "12 de la mañana", "12 de la noche": noon or midnight, not for us to pick
+    else h = /morning|ma[nñ]ana|madrugada/.test(half) ? hour : hour + 12
+    if (h > 23 || Number(m[2] ?? 0) > 59) continue
+    times.add(`${String(h).padStart(2, '0')}:${m[2] ?? '00'}`)
+  }
+  return [...times]
+}
+const sameTitle = (a: string, b: string) => {
+  const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\d]+/gu, ' ').trim()
+  return norm(a) === norm(b)
+}
+/** `deleted`: refs of the reminders this same request deletes (r1, r2…). */
+export function fixUnchanged(action: Action, message: string, context: string | undefined, deleted: string[]): void {
+  if (action.name !== 'add_reminder' || !context || SPOKEN_MINUTES.test(message)) return
+  const input = action.input as { title?: string; time?: string }
+  if (!input.title || !input.time) return
+  for (const ref of deleted) {
+    // The app lists it as "- [r1] Tomorrow 3:00 PM: call the dentist (detail)"
+    const old = context.match(new RegExp(`^- \\[${ref}\\] .*?(\\d{1,2}):(\\d{2})\\s([AP])M: (.+)$`, 'mu'))
+    if (!old) continue
+    const oldTime = `${String((Number(old[1]) % 12) + (old[3] === 'P' ? 12 : 0)).padStart(2, '0')}:${old[2]}`
+    if (oldTime !== input.time || !sameTitle(old[4].replace(/ \([^)]*\)$/, ''), input.title)) continue
+    const fresh = saidTimes(message).filter((t) => t !== oldTime)
+    if (fresh.length === 1) input.time = fresh[0]
+    return
+  }
 }
 
 // A reply that says something was changed on the dashboard (only believable when a tool ran)
