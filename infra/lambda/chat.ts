@@ -64,8 +64,8 @@ reading it back, call draft_email and then send_email in the same turn. If she s
 Carlos's email is…", use remember too, so you know it next time.
 When she wants a reminder or email sent to herself ("email me", "mándame un correo", "a mi correo"), use her own email from the context
 (set email to it): never ask her to dictate her own address.
-A reminder email goes out by itself at the reminder's time: it can't be sent earlier, and you never say it was sent. If she asks to send it now,
-offer to move the reminder to now (delete it and add it again for the current time, confirmed).
+A reminder email goes out by itself at the reminder's time: never say it was sent. If she asks to send it now ("send it now", "envíalo ya"),
+call send_email: with no draft on screen it sends her latest email reminder right away.
 Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
 Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
 with email set to the address words exactly as heard (or just the person's name). It is NOT saved until she confirms: the tool tells you
@@ -584,7 +584,7 @@ export async function emailReminder(
   const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
   if (i.confirmed !== true && !(yes && readBack)) {
     return {
-      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayOf({ name, input: i }).day ?? i.date}) and time (${i.time}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
+      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayOf({ name, input: i }).day ?? i.date}) and time (${clock12(String(i.time))}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
@@ -626,4 +626,10 @@ export async function sendReminderNow(context = '', tz?: string, spanish = false
   }
   await cancelReminderEmail(id).catch(() => {})
   return { done: { name: 'delete_item', input: { ref } }, note: `Sent just now to ${to}, and that reminder is off her list. Tell her it was sent.` }
+}
+
+/** "17:12" → "5:12 PM", the way she says it */
+const clock12 = (hhmm: string) => {
+  const [h, m] = hhmm.split(':').map(Number)
+  return Number.isNaN(h) ? hhmm : `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
 }
