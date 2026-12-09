@@ -4,7 +4,8 @@
 import { useCallback, useSyncExternalStore } from 'react'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
-const EMPTY = { tasks: [], reminders: [], events: [], memories: [] }
+// names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
+const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [] }
 const key = (email) => `ceo-assistant:data:${(email || 'guest').toLowerCase()}`
 const listeners = new Set()
 const cache = new Map() // email -> parsed data (stable reference between changes)
@@ -89,6 +90,18 @@ export default function useUserData(email) {
     [change]
   )
 
+  const addName = useCallback(
+    (name) =>
+      change((d) => {
+        const n = name.trim().replace(/\s+/g, ' ')
+        const names = d.names ?? []
+        if (!n || names.some((x) => x.toLowerCase() === n.toLowerCase())) return d
+        return { ...d, names: [...names, n].slice(-100) }
+      }),
+    [change]
+  )
+  const removeName = useCallback((name) => change((d) => ({ ...d, names: (d.names ?? []).filter((x) => x !== name) })), [change])
+
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
   return {
@@ -102,6 +115,8 @@ export default function useUserData(email) {
     removeEvent,
     addMemory,
     removeMemory,
+    addName,
+    removeName,
     clearAll,
   }
 }

@@ -1,6 +1,7 @@
 import StatCard from './StatCard.jsx'
 import TaskList from './TaskList.jsx'
 import ReminderList from './ReminderList.jsx'
+import NameList from './NameList.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useClock, { formatDate } from '../lib/useClock.js'
@@ -96,6 +97,8 @@ export default function Dashboard({ user }) {
         />
         <ReminderList reminders={reminders} onAdd={data.addReminder} onRemove={data.removeReminder} />
       </div>
+
+      <NameList names={data.names} onAdd={data.addName} onRemove={data.removeName} />
     </section>
   )
 }

@@ -4,7 +4,7 @@
 import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isSameDay, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 
-export function buildContext(now, { tasks, reminders, events, memories = [] }) {
+export function buildContext(now, { tasks, reminders, events, memories = [], names = [] }) {
   const refs = {}
   const today = toDateInput(now)
   const ref = (prefix, list) => list.map((item, i) => ((refs[`${prefix}${i + 1}`] = item.id), `[${prefix}${i + 1}]`))
@@ -55,6 +55,15 @@ export function buildContext(now, { tasks, reminders, events, memories = [] }) {
     `Current time: ${formatLongDate(now)}, ${clock(now)} (${today} ${toTimeInput(now)}).`,
     `Day by day (use these exact dates and items; never work out a weekday yourself):\n${days.join('\n')}`,
     `Things to remember about the user:\n${memLines.join('\n') || '- none'}`,
+    // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them
+    ...(names.length
+      ? [
+          `Names she uses (people, clients, companies). Speech recognition often mishears them ("Elixona" or "Exona" for "Helixona"): when a word sounds like one of these, it is that name, so understand it that way and write it exactly like this in tool fields and replies:\n${names
+            .slice(-100)
+            .map((n) => `- ${n}`)
+            .join('\n')}`,
+        ]
+      : []),
     'Only the items below exist. If a list is empty, say so plainly.',
     `All events:\n${eventLines.join('\n') || '- none'}`,
     `Open tasks:\n${taskLines.join('\n') || '- none'}`,

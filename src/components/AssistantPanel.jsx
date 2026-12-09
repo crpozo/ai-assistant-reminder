@@ -6,6 +6,7 @@ import { firstName, greeting } from '../lib/user.js'
 import useClock from '../lib/useClock.js'
 import { formatTime as clock, formatDay, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
 import { applyActions, buildContext } from '../lib/assistantContext.js'
+import { fixNames } from '../lib/names.js'
 import useVoice from '../lib/useVoice.js'
 import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
@@ -304,7 +305,9 @@ export default function AssistantPanel({ user, active = true }) {
   )
 
   const respond = useCallback(
-    async (text) => {
+    async (said) => {
+      // Her names as she writes them: speech recognition mishears names it never heard ("Elixona" → "Helixona")
+      const text = fixNames(said, dataRef.current.names)
       request.current?.abort()
       const controller = new AbortController()
       request.current = controller
