@@ -28,8 +28,10 @@ function ownCredentials(): AwsCredentialIdentity {
 export type Language = 'en-US' | 'es-US'
 // How early Transcribe commits to a word while she is still talking: 'high' settles soonest and is
 // the least accurate, 'low' the opposite. A request may pick one (the voice lab compares them).
+// At 'high' it dropped words it had already heard ("a las cuatro de la tarde" → "a las de"): the same
+// recording came out whole 3 times in 17, at 'medium' 6 in 6, with turns ending 30 ms later.
 export type Stability = 'high' | 'medium' | 'low'
-const STABILITY: Stability = 'high'
+const STABILITY: Stability = 'medium'
 
 export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', only?: Language, stability: Stability = STABILITY, region = REGION, now = new Date()): string {
   const host = `transcribestreaming.${region}.amazonaws.com:8443`
