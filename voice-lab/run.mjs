@@ -15,7 +15,7 @@ const dists = { before: join(here, '..', '..', 'before', 'dist'), after: join(he
 for (const build of cfg.builds) {
   console.log(`\n=== ${build} ===`)
   const out = join(here, 'out', 'runs', build)
-  spawnSync('node', [join(here, 'e2e.mjs'), '--dist', dists[build], '--api', api, '--out', out, '--parallel', String(cfg.parallel ?? 2), ...(cfg.video ? ['--video'] : []), ...(cfg.cases ?? [])], { stdio: 'inherit' })
+  spawnSync('node', [join(here, 'e2e.mjs'), '--dist', dists[build], '--api', api, '--out', out, '--parallel', String(cfg.parallel ?? 2), ...(cfg.video ? ['--video'] : []), ...(cfg.tz ? ['--tz', cfg.tz] : []), ...(cfg.cases ?? [])], { stdio: 'inherit' })
   if (!existsSync(join(out, 'summary.json'))) continue
   // One line the results can be read back from (gzip + base64)
   console.log(`LAB-SUMMARY ${build} ${gzipSync(readFileSync(join(out, 'summary.json'))).toString('base64')}`)

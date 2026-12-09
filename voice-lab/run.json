@@ -1,8 +1,9 @@
 {
-  "note": "before vs after, all cases (run 2)",
+  "note": "relative times across midnight (app clock in Denver, about 22:45): before vs after",
   "before": "d966ef7",
   "builds": ["before", "after"],
-  "cases": [],
+  "cases": ["rel_dos_horas", "slow_es", "low12_es"],
+  "tz": "America/Denver",
   "parallel": 2,
   "video": false,
   "dump": []

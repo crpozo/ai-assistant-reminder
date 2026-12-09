@@ -422,14 +422,15 @@ export default function AssistantPanel({ user, active = true }) {
       // Recent turns go to the model as conversation, so "At 1 PM" answers its last question
       // Only this call: a finished call ("bye") would teach the model to just chat back
       // (when she is continuing her sentence, its first half is replaced by the whole of it)
-      const all = continues ? messagesRef.current.slice(0, messagesRef.current.findLastIndex((m) => m.role === 'user')) : messagesRef.current
+      const half = continues ? messagesRef.current.findLastIndex((m) => m.role === 'user') : -1
+      const all = messagesRef.current.filter((_, i) => i !== half)
       const ended = all.findLastIndex((m) => m.role === 'note' && m.text === 'Call ended')
       const history = all
         .slice(ended + 1)
         .filter((m) => m.role !== 'note')
         .slice(-6)
         .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
-      setMessages((m) => [...(continues ? all : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
+      setMessages((m) => [...(continues ? m.filter((x) => x !== messagesRef.current[half]) : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
       const fallback = replyFor(text, t, dataRef.current)
       const ctx = buildContext(t, dataRef.current)
