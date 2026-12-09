@@ -76,6 +76,23 @@ const EN_WORDS = new Set(
   have has need call please i i'm don't can will be do not yes o'clock noon morning afternoon evening night day hour hours minutes
   week monday tuesday wednesday thursday friday saturday sunday hey hi thanks want set delete change make instead actually also next`.split(/\s+/)
 )
+// Her name is not a word Transcribe knows: "Hi Pamina" comes out as "Hypomina", "Hamina", "Thamina", "Olapamina",
+// barely believed (confidence 0.01–0.2), so it was dropped as noise. A word shaped like it is her name.
+const NAME_LIKE = /^(hi|hy|hey|hai|hola|ola|oye)?(p|f|th|t|h|b|v)?[aeiouy]m[iey]n[ae]s?$/
+const GREETING = { hi: 'Hi', hy: 'Hi', hai: 'Hi', hey: 'Hey', hola: 'Hola', ola: 'Hola', oye: 'Oye' }
+/** The phrase with her name written right, or null when it doesn't call her. */
+export function callsPamina(text) {
+  let found = false
+  const out = text.replace(/[\p{L}]+/gu, (w) => {
+    const plain = w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+    const m = plain.length >= 5 && plain.length <= 11 && plain.match(NAME_LIKE)
+    if (!m) return w
+    found = true
+    return m[1] ? `${GREETING[m[1]]} Pamina` : 'Pamina'
+  })
+  return found ? out : null
+}
+
 // > 0: reads as Spanish, < 0: as English
 const lean = (text) => (text.toLowerCase().match(/[\p{L}']+/gu) ?? []).reduce((n, w) => n + (ES_WORDS.has(w) ? 1 : EN_WORDS.has(w) ? -1 : 0), 0)
 
@@ -136,6 +153,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // The language that heard her best: by confidence once phrases are final. Until then, the language the
   // words themselves are in; failing that, the one making out more words, her last language on a tie.
   const bestLang = (t) => {
+    // Only one language heard her name ("Hi Pamina" against Spanish's "Ja, para mí no"): that one heard her
+    const named = LANGS.filter((l) => t.named?.[l] && textOf(t, l))
+    if (named.length === 1) return named[0]
     const [a, b] = LANGS.map((l) => pointsOf(t, l))
     if (a || b) return a > b ? LANGS[0] : LANGS[1] // a tie goes to English, her main language
     const reads = lean(LANGS.map((l) => textOf(t, l)).join(' '))
@@ -383,6 +403,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         if (starts.length) t.seen[lang].set(id, { at: Math.max(...starts), n: starts.length })
         const alt = nearOnly(whole, levels)
         let text = alt?.Transcript?.trim() ?? ''
+        // Her name, however it was misheard: written right, and never dropped as noise
+        const named = text ? callsPamina(text) : null
+        if (named) text = named
+        if (named && !r.IsPartial) (t.named ??= {})[lang] = true
         if (alt?.faint && text) {
           const e = eng.current
           t.faint = true
@@ -400,7 +424,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
         const needed = short ? SHORT_CONFIDENCE : MIN_CONFIDENCE
         const sure = words.length ? words.reduce((a, i) => a + i.Confidence, 0) / words.length : 0
-        if (!r.IsPartial && words.length && words.length <= 2 && sure < needed) text = ''
+        if (!r.IsPartial && !named && words.length && words.length <= 2 && sure < needed) text = ''
         if (!r.IsPartial && alt?.faint && sure < FAINT_CONFIDENCE) text = ''
         // How sure this language is of the phrase: sure words count much more than doubtful ones
         if (!r.IsPartial) t.score[lang].set(id, text ? words.reduce((a, i) => a + i.Confidence ** 2, 0) : 0)
