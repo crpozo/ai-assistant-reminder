@@ -129,6 +129,7 @@ async function runCase(c) {
     mark('chat-request', { message: body.message })
     r.response().then(async (res) => {
       chat.status = res?.status()
+      chat.dropped = !res // the app gave up on this request (she kept talking)
       const j = await res?.json().catch(() => null)
       chat.received = Date.now()
       if (j) {
@@ -182,11 +183,19 @@ async function runCase(c) {
   const micOpen = log.find((e) => e.type === 'mic-open')?.t
   const speechEnd = micOpen + info.speechTo * 1000 // when she stopped talking (the recording plays from the moment the mic opens)
   const speechStart = micOpen + info.speechFrom * 1000
-  const userTurns = chats.map((x) => x.message)
-  const heard = userTurns.join(' ')
   const lastScreen = log.findLast((e) => e.type === 'screen')
+  const firstScreen = log.find((e) => e.type === 'screen')
+  // What the app wrote down as said: her bubbles on screen at the end (a request the app replaced
+  // because she kept talking is not a turn)
+  const userTurns = lastScreen?.messages.filter((m) => m.role === 'user').map((m) => m.text) ?? []
+  const heard = userTurns.join(' ')
+  const shownReplies = lastScreen?.messages.filter((m) => m.role === 'assistant').map((m) => m.text) ?? []
+  // Answered (spoke, or wrote an answer or a note) before she had finished talking
+  const count = (e) => e.messages.filter((m) => m.role === 'assistant' || m.role === 'note').length
+  const answeredEarly = log.some((e) => e.type === 'screen' && e.t < speechEnd - 400 && (/interrupt/.test(e.status) || count(e) > count(firstScreen)))
   // The answer to what she said: the first reply that starts after she finished
-  const final = chats.find((x) => x.sent >= speechEnd - 300) ?? null
+  // (when the app asked more than once because she went on talking, the one whose answer it used)
+  const final = chats.findLast((x) => !x.dropped && x.reply && shownReplies.includes(x.reply) && x.sent >= speechEnd - 300) ?? chats.find((x) => x.sent >= speechEnd - 300) ?? null
   const spoke = final && log.find((e) => e.type === 'screen' && e.t >= final.received && /interrupt/.test(e.status))
   const perLang = Object.fromEntries(
     [...new Set(streams.map((s) => s.lang))].map((lang) => {
@@ -206,13 +215,13 @@ async function runCase(c) {
   })
   const result = {
     id: c.id, group: c.group, said: c.said, expect: c.expect,
-    heard, userTurns, turns: chats.length,
-    cutMidSentence: chats.some((x) => x.sent < speechEnd - 400),
+    heard, userTurns, turns: userTurns.length, requests: chats.length, requestsSent: chats.map((x) => x.message),
+    cutMidSentence: c.turns > 1 ? null : answeredEarly,
     perLang, coverage,
     chats: chats.map(({ context, ...x }) => ({ ...x, sentAfterSpeechEndMs: x.sent - speechEnd, tookMs: x.received ? x.received - x.sent : null })),
     reminders: saved.reminders ?? [], tasks: saved.tasks ?? [], events: saved.events ?? [],
     notes: lastScreen?.messages.filter((m) => m.role === 'note').map((m) => m.text) ?? [],
-    replies: chats.map((x) => x.reply).filter(Boolean),
+    replies: shownReplies,
     latency: {
       // from the moment she stops talking…
       turnEndMs: final ? final.sent - speechEnd : null, // …until the app decides she is done and asks the assistant

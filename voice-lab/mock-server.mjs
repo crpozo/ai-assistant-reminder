@@ -24,6 +24,7 @@ const server = createServer((req, res) => {
     const send = (o) => res.writeHead(200, { ...cors, 'content-type': 'application/json' }).end(JSON.stringify(o))
     if (req.url.startsWith('/case')) {
       current = cases.find((c) => c.id === new URL(req.url, 'http://x').searchParams.get('id')) ?? current
+      for (const k of progress.keys()) if (k.startsWith(`${current.id}:`)) progress.delete(k)
       return send({ ok: true })
     }
     if (req.url === '/listen') {
@@ -33,20 +34,26 @@ const server = createServer((req, res) => {
       const { message } = JSON.parse(body || '{}')
       const d = new Date(Date.now() + 86400000)
       const date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-      return setTimeout(() => send({ reply: `Mock: "${message}"`, source: 'model', actions: [{ name: 'add_reminder', input: { title: message.slice(0, 40), date, time: '15:00', note: '' } }], audio: replyAudio, ms: { model: 900, voice: 300 } }), 1200)
+      return setTimeout(() => send({ reply: `Mock: "${message}"`, source: 'model', actions: [{ name: 'add_reminder', input: { title: message.slice(0, 40), date, time: '15:00', note: '' } }], audio: replyAudio, ms: { model: 1500, voice: 1000 } }), Number(process.env.MOCK_CHAT_MS ?? 2700))
     }
     res.writeHead(404, cors).end()
   })
 })
 
+let connections = 0
+const progress = new Map() // case + language → words already "heard" (a later connection carries on from there)
 new WebSocketServer({ server, path: '/t' }).on('connection', (ws, req) => {
   const lang = new URL(req.url, 'http://x').searchParams.get('lang')
-  const words = current.said.replace(/\[[^\]]*\]/g, '').split(/\s+/).filter(Boolean)
+  const conn = ++connections
+  const key = `${current.id}:${lang}`
+  const all = current.said.replace(/\[[^\]]*\]/g, '').split(/\s+/).filter(Boolean)
+  const words = all.slice(progress.get(key) ?? 0)
+  const base = progress.get(key) ?? 0
   let chunks = 0, voiced = 0, quiet = 0, said = 0, seg = 0, segStart = 0, startAt = null
   const emit = (partial) => {
     const items = words.slice(segStart, said).map((w, i) => ({ Content: w.replace(/[.,?!]$/, ''), Type: 'pronunciation', StartTime: (startAt ?? 0) + i * 0.3, EndTime: (startAt ?? 0) + i * 0.3 + 0.25, Confidence: lang === 'es-US' ? 0.9 : 0.6, Stable: true }))
     if (!items.length) return
-    ws.send(transcriptEvent([{ ResultId: `${lang}-${seg}`, IsPartial: partial, StartTime: startAt, EndTime: chunks / 10, Alternatives: [{ Transcript: words.slice(segStart, said).join(' '), Items: items }] }]))
+    ws.send(transcriptEvent([{ ResultId: `${lang}-${conn}-${seg}`, IsPartial: partial, StartTime: startAt, EndTime: chunks / 10, Alternatives: [{ Transcript: words.slice(segStart, said).join(' '), Items: items }] }]))
   }
   ws.on('message', (data) => {
     const pcm = audioOf(data)
@@ -66,6 +73,7 @@ new WebSocketServer({ server, path: '/t' }).on('connection', (ws, req) => {
       emit(false)
       seg++
       segStart = said
+      progress.set(key, base + said)
     }
   })
 })

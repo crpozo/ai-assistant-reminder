@@ -1,7 +1,7 @@
 {
-  "note": "baseline: main as deployed",
+  "note": "before (main as deployed) vs after (voice fixes), all cases",
   "before": "d966ef7",
-  "builds": ["before"],
+  "builds": ["before", "after"],
   "cases": [],
   "parallel": 2,
   "video": false,

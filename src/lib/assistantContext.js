@@ -51,8 +51,17 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     return `- ${spelled}${tag} = ${toDateInput(d)}: ${onDay[toDateInput(d)]?.join('; ') || 'nothing scheduled'}`
   })
 
+  // "In two hours", "en media hora": worked out here, because models add clock times badly (worse across midnight)
+  const later = [[15, '15 minutes'], [30, '30 minutes'], [45, '45 minutes'], [60, '1 hour'], [90, '1 hour and a half'], [120, '2 hours'], [180, '3 hours'], [240, '4 hours'], [300, '5 hours'], [360, '6 hours'], [480, '8 hours'], [720, '12 hours']]
+    .map(([min, label]) => {
+      const at = new Date(now.getTime() + min * 60_000)
+      return `in ${label} = ${toDateInput(at)} ${toTimeInput(at)}`
+    })
+    .join('; ')
+
   const base = [
     `Current time: ${formatLongDate(now)}, ${clock(now)} (${today} ${toTimeInput(now)}).`,
+    `From now ("in two hours", "en media hora"): ${later}. Use these exact dates and times; for other amounts, add to the current time carefully.`,
     `Day by day (use these exact dates and items; never work out a weekday yourself):\n${days.join('\n')}`,
     `Things to remember about the user:\n${memLines.join('\n') || '- none'}`,
     // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them

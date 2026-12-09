@@ -367,6 +367,136 @@
   ]
  },
  {
+  "id": "low12_es",
+  "group": "Volumen bajo (−12 dB) · español",
+  "parts": [
+   "es_dos_horas"
+  ],
+  "gain": -12,
+  "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
+  "expect": [
+   {
+    "title": "medicina",
+    "inMinutes": 120
+   }
+  ]
+ },
+ {
+  "id": "low12_en",
+  "group": "Volumen bajo (−12 dB) · inglés",
+  "parts": [
+   "en_short"
+  ],
+  "gain": -12,
+  "said": "Remind me to call the dentist tomorrow at 3 PM.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "pause12_es",
+  "group": "Pausa corta (1,2 s) a mitad de frase · español",
+  "parts": [
+   "es_pause_a",
+   1.2,
+   "es_pause_b"
+  ],
+  "said": "Recuérdame mañana a las nueve de la mañana, [pausa 1,2 s] que tengo que pagar la tarjeta de crédito.",
+  "expect": [
+   {
+    "title": "tarjeta",
+    "day": 1,
+    "time": "09:00"
+   }
+  ]
+ },
+ {
+  "id": "turn2_es",
+  "group": "Corrección en un segundo turno · español",
+  "parts": [
+   "es_short",
+   14,
+   "es_mejor5"
+  ],
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde. [espera la respuesta] No, mejor a las cinco de la tarde.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "17:00"
+   }
+  ],
+  "turns": 2
+ },
+ {
+  "id": "turn2_en",
+  "group": "Corrección en un segundo turno · inglés",
+  "parts": [
+   "en_short",
+   14,
+   "en_make5"
+  ],
+  "said": "Remind me to call the dentist tomorrow at 3 PM. [waits for the reply] Actually, make it five PM instead.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "17:00"
+   }
+  ],
+  "turns": 2
+ },
+ {
+  "id": "turn2b_es",
+  "group": "Segundo turno que empieza con palabras de la respuesta · español",
+  "parts": [
+   "es_short",
+   14,
+   "es_tambien"
+  ],
+  "turns": 2,
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde. [espera la respuesta] Mañana a las cinco de la tarde recuérdame también pagar la luz.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "15:00"
+   },
+   {
+    "title": "luz",
+    "day": 1,
+    "time": "17:00"
+   }
+  ]
+ },
+ {
+  "id": "turn2b_en",
+  "group": "Segundo turno que empieza con palabras de la respuesta · inglés",
+  "parts": [
+   "en_short",
+   14,
+   "en_also"
+  ],
+  "turns": 2,
+  "said": "Remind me to call the dentist tomorrow at 3 PM. [waits for the reply] Tomorrow at 5 PM remind me to also pay the electricity bill.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   },
+   {
+    "title": "electric|bill",
+    "day": 1,
+    "time": "17:00"
+   }
+  ]
+ },
+ {
   "id": "flow_list",
   "group": "Flujo por voz · listar",
   "parts": [

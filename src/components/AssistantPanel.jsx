@@ -82,6 +82,41 @@ const interrupts = (t) => new Set(realWords(t).filter((w) => !BACKCHANNEL.has(w)
 // Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
 const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
 
+// Speech recognition writes "a las tres" as "a las 03:00": she said 3, not three in the morning
+const tidy = (t) => t.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
+
+// The assistant is asked as soon as she pauses, but its answer only counts if she is still quiet when it
+// arrives: at least this long after her last word…
+const COMMIT_MS = 1000
+// …or this long when a reminder is still missing its "what" or its "when" ("Recuérdame mañana a las nueve…":
+// she is thinking of the rest)
+const COMMIT_INCOMPLETE_MS = 4000
+const VOICE_HOLD_MS = 500 // a voice this recently: wait for speech recognition to say whether it was words
+const HOLD_MAX_MS = 1500 // …but not for longer than this (a noisy room never goes quiet)
+const ECHO_TAIL_MS = 1500 // her last words can still be coming out of speech recognition this long after she stops
+const CONTINUE_STALL_MS = 4500 // she seemed to go on, but no words have come for this long: the answer stands
+const REMIND =
+  /(?<!\p{L})(recu[eé]rd[ae]me|recordarme|acu[eé]rd[ae]me|av[ií]s[ae]me|remind me|set a reminder|a reminder|pon(me|le)? un recordatorio)(?!\p{L})/iu
+const HOUR_WORD = 'una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve'
+const WHEN = new RegExp(
+  `\\d{1,2}:\\d{2}|(?<!\\p{L})(\\d{1,2} ?[ap]\\.? ?m\\.?|noon|midnight|mediod[ií]a|medianoche|\\d{1,2} ?o'?clock|(a|para|at|by) (las? )?(\\d{1,2}|${HOUR_WORD})|(en|in|dentro de) (\\S+ ){0,2}(minutos?|horas?|minutes?|hours?)|tonight|esta (noche|tarde)|this (morning|afternoon|evening))(?!\\p{L})`,
+  'giu'
+)
+const NOT_THE_TASK = new Set(
+  `de del la el los las a al en por para que tengo tiene hay con mi mis tu su un una y o me te se lo le es no si
+  the an to on at in of for my your i have need that is it and or please favor hey oye hola ok okay pamina
+  mañana manana hoy pasado tomorrow today tonight next this proximo próximo proxima próxima este esta
+  lunes martes miercoles miércoles jueves viernes sabado sábado domingo
+  monday tuesday wednesday thursday friday saturday sunday
+  am pm morning afternoon evening night noche tarde madrugada dia día day semana week`.split(/\s+/)
+)
+function incomplete(text) {
+  if (!REMIND.test(text)) return false
+  if (!text.match(WHEN)) return true
+  const rest = wordsOf(text.replace(REMIND, ' ').replace(WHEN, ' ')).filter((w) => w.length > 2 && !NOT_THE_TASK.has(w) && !/^\d+$/.test(w))
+  return rest.length === 0
+}
+
 // Voice preferences survive reloads
 const PREFS_KEY = 'ceo-assistant:voice'
 const loadPrefs = () => {
@@ -119,6 +154,7 @@ export default function AssistantPanel({ user, active = true }) {
   const speaking = useRef({ id: null, text: '', shown: 0 }) // the answer being spoken
   const speechRef = useRef(null)
   const cutReply = useRef('') // answer that was just interrupted, to filter its echo
+  const cutAt = useRef(0) // ...and when it stopped
   const startBargeRef = useRef(() => {})
   const [messages, setMessages] = useState([]) // live transcript: { id, role: 'user' | 'assistant', text }
   const messagesRef = useRef(messages)
@@ -168,6 +204,10 @@ export default function AssistantPanel({ user, active = true }) {
   const [notice, setNotice] = useState('')
   const timers = useRef([])
   const request = useRef(null) // AbortController of the reply in flight
+  // The question the assistant is answering, until its answer is acted on:
+  // { text, res, err, commitAt, continuing (she kept talking), heldSince, timer }
+  const pending = useRef(null)
+  const commitRef = useRef(() => {})
   const now = useClock()
   const name = firstName(user?.email)
   const data = useUserData(user?.email)
@@ -212,6 +252,7 @@ export default function AssistantPanel({ user, active = true }) {
       // The mic is still open: whatever you're saying carries on as your next turn
       barge.current = false
       cutReply.current = reply // to filter any echo of her last words
+      cutAt.current = Date.now()
       setMode('listening')
       return
     }
@@ -304,33 +345,102 @@ export default function AssistantPanel({ user, active = true }) {
     [addNotes, sendDraft, setDraft, setQuietUntil, setSpeed, setVoiceOn]
   )
 
+  // Act on the assistant's answer: apply its changes and say it
+  const answer = useCallback(
+    async (res, controller) => {
+      const notes = applyActions(res.actions, res.refs, dataRef.current)
+      addNotes(notes)
+      applyCallActions(res.actions)
+      if (voiceRef.current && res.audio) {
+        let duration = 0
+        try {
+          setMode('speaking')
+          duration = await playAudio(res.audio, { onEnd: finish })
+        } catch {
+          if (!controller.signal.aborted) speakLocally(res.reply) // recorded voice couldn't play
+          return
+        }
+        if (!controller.signal.aborted) showCaption(res.reply, duration)
+      } else {
+        speakLocally(res.reply)
+      }
+    },
+    [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally]
+  )
+
+  // The answer is in. It only counts if she has stayed quiet: if she went on talking after a pause, what
+  // she added is on its way (onFinal sends the whole sentence again) and this answer to half of it is dropped.
+  const commit = useCallback(() => {
+    const p = pending.current
+    if (!p || (!p.res && !p.err)) return
+    clearTimeout(p.timer)
+    const again = (ms) => (p.timer = setTimeout(() => commitRef.current(), ms))
+    const sp = speechRef.current
+    if (p.continuing) {
+      // She went on talking: onFinal decides once she stops. Unless what she seemed to add came to nothing
+      if (Date.now() - p.heardAt < CONTINUE_STALL_MS) return again(300)
+      p.continuing = false
+      setMode('thinking')
+    }
+    if (micOnRef.current && sp?.keepsTurn && sp.voiceAgo) {
+      if (Date.now() < p.commitAt) return again(Math.min(150, p.commitAt - Date.now()))
+      // A voice just now, but no words yet: give speech recognition a moment to tell
+      if (sp.voiceAgo() < VOICE_HOLD_MS && Date.now() - (p.heldSince ??= Date.now()) < HOLD_MAX_MS) return again(100)
+    }
+    pending.current = null
+    sp?.cancel()
+    if (p.err) {
+      // Nothing was saved: say so plainly instead of answering something else
+      setNotice('Connection problem · nothing was changed')
+      const es = /[ñ¿¡áéíóú]|\b(que|la|el|de|una|para|mañana|hoy)\b/i.test(p.text)
+      speakLocally(es ? 'No pude conectarme y no se guardó nada. Por favor, dilo otra vez.' : "I couldn't connect, so nothing was saved. Please say that again.")
+      return
+    }
+    answer(p.res, p.controller)
+  }, [answer, setMode, speakLocally])
+  commitRef.current = commit
+
   const respond = useCallback(
-    async (said) => {
+    async (said, { quietFor = 0, continues = false } = {}) => {
       // Her names as she writes them: speech recognition mishears names it never heard ("Elixona" → "Helixona")
-      const text = fixNames(said, dataRef.current.names)
+      const text = tidy(fixNames(said, dataRef.current.names))
       request.current?.abort()
+      clearTimeout(pending.current?.timer)
       const controller = new AbortController()
       request.current = controller
       clearTimers()
       stopSpeaking()
       barge.current = false
-      speechRef.current?.cancel()
+      // Keep listening while the answer is on its way: what she adds after a pause belongs to this same sentence
+      const sp = speechRef.current
+      if (micOnRef.current && sp?.keepsTurn && sp.voiceAgo) sp.start()
+      else sp?.cancel()
       setShownWords(Infinity) // finish revealing any earlier answer
       setNotice('')
       setMode('thinking')
       // Recent turns go to the model as conversation, so "At 1 PM" answers its last question
       // Only this call: a finished call ("bye") would teach the model to just chat back
-      const all = messagesRef.current
+      // (when she is continuing her sentence, its first half is replaced by the whole of it)
+      const all = continues ? messagesRef.current.slice(0, messagesRef.current.findLastIndex((m) => m.role === 'user')) : messagesRef.current
       const ended = all.findLastIndex((m) => m.role === 'note' && m.text === 'Call ended')
       const history = all
         .slice(ended + 1)
         .filter((m) => m.role !== 'note')
         .slice(-6)
         .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
-      setMessages((m) => [...m, { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
+      setMessages((m) => [...(continues ? all : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
       const fallback = replyFor(text, t, dataRef.current)
       const ctx = buildContext(t, dataRef.current)
+      const p = {
+        text,
+        controller,
+        res: null,
+        err: null,
+        continuing: false,
+        commitAt: Date.now() - quietFor + (incomplete(text) ? COMMIT_INCOMPLETE_MS : COMMIT_MS),
+      }
+      pending.current = p
 
       try {
         const res = await askAssistant({
@@ -342,32 +452,15 @@ export default function AssistantPanel({ user, active = true }) {
           speak: voiceRef.current,
           signal: controller.signal,
         })
-        if (controller.signal.aborted) return
-        const notes = applyActions(res.actions, ctx.refs, dataRef.current)
-        addNotes(notes)
-        applyCallActions(res.actions)
-        if (voiceRef.current && res.audio) {
-          let duration = 0
-          try {
-            setMode('speaking')
-            duration = await playAudio(res.audio, { onEnd: finish })
-          } catch {
-            if (!controller.signal.aborted) speakLocally(res.reply) // recorded voice couldn't play
-            return
-          }
-          if (!controller.signal.aborted) showCaption(res.reply, duration)
-        } else {
-          speakLocally(res.reply)
-        }
+        if (controller.signal.aborted || pending.current !== p) return
+        p.res = { ...res, refs: ctx.refs }
       } catch (err) {
-        if (controller.signal.aborted || err?.name === 'AbortError') return
-        // Nothing was saved: say so plainly instead of answering something else
-        setNotice('Connection problem · nothing was changed')
-        const es = /[ñ¿¡áéíóú]|\b(que|la|el|de|una|para|mañana|hoy)\b/i.test(text)
-        speakLocally(es ? 'No pude conectarme y no se guardó nada. Por favor, dilo otra vez.' : "I couldn't connect, so nothing was saved. Please say that again.")
+        if (controller.signal.aborted || err?.name === 'AbortError' || pending.current !== p) return
+        p.err = err
       }
+      commitRef.current()
     },
-    [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally, stopSpeaking]
+    [setMode, stopSpeaking]
   )
 
   // Hands-free conversation: while the mic is on it stays open (listen → answer → listen),
@@ -377,6 +470,7 @@ export default function AssistantPanel({ user, active = true }) {
   const interrupt = useCallback(() => {
     const { id, text, shown } = speaking.current
     cutReply.current = text
+    cutAt.current = Date.now()
     clearTimers()
     stopSpeaking()
     if (id) {
@@ -415,6 +509,16 @@ export default function AssistantPanel({ user, active = true }) {
       )
     },
     onPartial: (heard, alt = '', raw = '') => {
+      // She went on talking while the answer was on its way: hold it, she isn't done
+      const p = pending.current
+      if (p && (modeRef.current === 'thinking' || modeRef.current === 'listening') && worthAnswering(heard)) {
+        p.heardAt = Date.now()
+        if (!p.continuing) {
+          p.continuing = true
+          setMode('listening')
+        }
+        return
+      }
       if (!barge.current || modeRef.current !== 'speaking') return
       if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
       const reply = speaking.current.text
@@ -424,18 +528,42 @@ export default function AssistantPanel({ user, active = true }) {
       const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()))
       if (stopWord || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
     },
-    onFinal: (heard, other = '') => {
+    onFinal: (heard, other = '', meta = {}) => {
       stopMic()
+      const p = pending.current
+      if (p) {
+        // What she said while the answer to the first part was on its way
+        const more = heard && worthAnswering(heard) ? heard.trim() : ''
+        if (STOP.test(more) || STOP.test(other.trim())) {
+          // "Stop" / "Para": forget the question
+          request.current?.abort()
+          clearTimeout(p.timer)
+          pending.current = null
+          setMode('idle')
+          if (micOnRef.current) listenRef.current()
+          return
+        }
+        if (more) return void respond(`${p.text} ${more}`, { ...meta, continues: true })
+        // Nothing after all (a noise): the answer stands
+        p.continuing = false
+        if (micOnRef.current) speechRef.current?.start()
+        setMode('thinking')
+        commitRef.current()
+        return
+      }
       const wasBarge = barge.current
       barge.current = false
-      const reply = speaking.current.text || cutReply.current
+      // Her own voice can only come back through the mic while she speaks or right after: what you start
+      // saying later is all yours, even if it begins with words she used ("Mañana a las…")
+      const echoable = !meta.heardAt || meta.heardAt < cutAt.current + ECHO_TAIL_MS
+      const reply = speaking.current.text || (echoable ? cutReply.current : '')
       cutReply.current = ''
       if (wasBarge && modeRef.current === 'speaking') {
         // The recognizer timed out while she was still talking
         const yours = stripEcho(heard, reply)
         if (heard && !ownWords(heard, reply) && (interrupts(yours) || STOP.test(yours.trim()))) {
           interrupt()
-          if (!STOP.test(yours.trim())) respond(yours)
+          if (!STOP.test(yours.trim())) respond(yours, meta)
           else listenRef.current()
         } else if (micOnRef.current) {
           setTimeout(() => startBargeRef.current(), 150)
@@ -447,7 +575,7 @@ export default function AssistantPanel({ user, active = true }) {
         if (text && WAKE.test(text)) {
           setQuietUntil(null)
           addNotes(['Quiet mode off'])
-          respond(text)
+          respond(text, meta)
         } else {
           setMode('idle')
           if (micOnRef.current) listenRef.current()
@@ -456,7 +584,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       // A stop word heard by either language is just "stop" (English hears "para" as "Bye.", which would hang up)
       if (text && worthAnswering(text) && !STOP.test(text.trim()) && !STOP.test(other.trim())) {
-        respond(text)
+        respond(text, meta)
         return
       }
       // Nothing (or just "stop") heard: stay open until the mic is muted
@@ -617,6 +745,7 @@ export default function AssistantPanel({ user, active = true }) {
     () => () => {
       micOnRef.current = false
       request.current?.abort()
+      clearTimeout(pending.current?.timer)
     },
     []
   )

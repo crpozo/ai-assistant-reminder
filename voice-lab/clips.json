@@ -1,96 +1,112 @@
 {
-  "voices": {
-    "es": "zJtOCbdQjTZt7YZtkRDP",
-    "en": "EXAVITQu4vr4xnSDxMaL"
+ "voices": {
+  "es": "zJtOCbdQjTZt7YZtkRDP",
+  "en": "EXAVITQu4vr4xnSDxMaL"
+ },
+ "clips": {
+  "es_short": {
+   "voice": "es",
+   "text": "Recuérdame llamar a mi mamá mañana a las tres de la tarde."
   },
-  "clips": {
-    "es_short": {
-      "voice": "es",
-      "text": "Recuérdame llamar a mi mamá mañana a las tres de la tarde."
-    },
-    "en_short": {
-      "voice": "en",
-      "text": "Remind me to call the dentist tomorrow at 3 PM."
-    },
-    "es_long": {
-      "voice": "es",
-      "text": "Oye Pamina, necesito que me ayudes con algo. Mañana tengo un día bastante complicado porque llegan los inversionistas de Miami y todavía no he revisado la presentación, así que por favor recuérdame mañana a las ocho y media de la mañana que tengo que revisar la presentación para los inversionistas antes de la reunión del directorio."
-    },
-    "en_long": {
-      "voice": "en",
-      "text": "Hey Pamina, I need your help with something. Tomorrow is going to be a pretty busy day because the investors are flying in from New York and I still haven't finished the quarterly report, so please remind me tomorrow at seven thirty in the morning to finish the quarterly report and send it to the finance team before the board meeting."
-    },
-    "mix_es": {
-      "voice": "es",
-      "text": "Recuérdame mañana a las diez de la mañana que tengo el board meeting con los investors."
-    },
-    "mix_en": {
-      "voice": "en",
-      "text": "Remind me tomorrow at 9 AM que tengo que mandar el reporte to the finance team."
-    },
-    "en_friday": {
-      "voice": "en",
-      "text": "Remind me next Friday at noon to send the invoice to the client."
-    },
-    "es_dos_horas": {
-      "voice": "es",
-      "text": "Recuérdame en dos horas que tengo que tomar mi medicina."
-    },
-    "es_pause_a": {
-      "voice": "es",
-      "text": "Recuérdame mañana a las nueve de la mañana,"
-    },
-    "es_pause_b": {
-      "voice": "es",
-      "text": "que tengo que pagar la tarjeta de crédito."
-    },
-    "en_pause_a": {
-      "voice": "en",
-      "text": "Remind me on Thursday at 5 PM,"
-    },
-    "en_pause_b": {
-      "voice": "en",
-      "text": "to pick up the kids from soccer practice."
-    },
-    "es_multi": {
-      "voice": "es",
-      "text": "Recuérdame llamar al contador mañana a las nueve de la mañana, y también recuérdame el viernes a las cuatro de la tarde recoger el vestido."
-    },
-    "en_multi": {
-      "voice": "en",
-      "text": "Remind me to call the accountant tomorrow at 9 AM, and also remind me on Friday at 4 PM to pick up the dry cleaning."
-    },
-    "es_corr": {
-      "voice": "es",
-      "text": "Recuérdame mañana a las cuatro de la tarde llamar a Laura. No, mejor a las cinco."
-    },
-    "en_corr": {
-      "voice": "en",
-      "text": "Remind me tomorrow at 2 PM to email the lawyer. Actually, no, make it 3 PM."
-    },
-    "es_list": {
-      "voice": "es",
-      "text": "¿Qué recordatorios tengo?"
-    },
-    "es_edit": {
-      "voice": "es",
-      "text": "Cambia el recordatorio de llamar a mi mamá para las seis de la tarde."
-    },
-    "es_delete": {
-      "voice": "es",
-      "text": "Borra el recordatorio de llamar a mi mamá."
-    },
-    "es_done": {
-      "voice": "es",
-      "text": "Ya llamé a mi mamá, marca ese recordatorio como completado."
-    },
-    "es_long_b": {
-      "voice": "es",
-      "text": "Es muy importante, no se me puede pasar."
-    },
-    "en_long_b": {
-      "voice": "en",
-      "text": "It's really important, because the whole team is counting on that report."
-    }
+  "en_short": {
+   "voice": "en",
+   "text": "Remind me to call the dentist tomorrow at 3 PM."
+  },
+  "es_long": {
+   "voice": "es",
+   "text": "Oye Pamina, necesito que me ayudes con algo. Mañana tengo un día bastante complicado porque llegan los inversionistas de Miami y todavía no he revisado la presentación, así que por favor recuérdame mañana a las ocho y media de la mañana que tengo que revisar la presentación para los inversionistas antes de la reunión del directorio."
+  },
+  "en_long": {
+   "voice": "en",
+   "text": "Hey Pamina, I need your help with something. Tomorrow is going to be a pretty busy day because the investors are flying in from New York and I still haven't finished the quarterly report, so please remind me tomorrow at seven thirty in the morning to finish the quarterly report and send it to the finance team before the board meeting."
+  },
+  "mix_es": {
+   "voice": "es",
+   "text": "Recuérdame mañana a las diez de la mañana que tengo el board meeting con los investors."
+  },
+  "mix_en": {
+   "voice": "en",
+   "text": "Remind me tomorrow at 9 AM que tengo que mandar el reporte to the finance team."
+  },
+  "en_friday": {
+   "voice": "en",
+   "text": "Remind me next Friday at noon to send the invoice to the client."
+  },
+  "es_dos_horas": {
+   "voice": "es",
+   "text": "Recuérdame en dos horas que tengo que tomar mi medicina."
+  },
+  "es_pause_a": {
+   "voice": "es",
+   "text": "Recuérdame mañana a las nueve de la mañana,"
+  },
+  "es_pause_b": {
+   "voice": "es",
+   "text": "que tengo que pagar la tarjeta de crédito."
+  },
+  "en_pause_a": {
+   "voice": "en",
+   "text": "Remind me on Thursday at 5 PM,"
+  },
+  "en_pause_b": {
+   "voice": "en",
+   "text": "to pick up the kids from soccer practice."
+  },
+  "es_multi": {
+   "voice": "es",
+   "text": "Recuérdame llamar al contador mañana a las nueve de la mañana, y también recuérdame el viernes a las cuatro de la tarde recoger el vestido."
+  },
+  "en_multi": {
+   "voice": "en",
+   "text": "Remind me to call the accountant tomorrow at 9 AM, and also remind me on Friday at 4 PM to pick up the dry cleaning."
+  },
+  "es_corr": {
+   "voice": "es",
+   "text": "Recuérdame mañana a las cuatro de la tarde llamar a Laura. No, mejor a las cinco."
+  },
+  "en_corr": {
+   "voice": "en",
+   "text": "Remind me tomorrow at 2 PM to email the lawyer. Actually, no, make it 3 PM."
+  },
+  "es_list": {
+   "voice": "es",
+   "text": "¿Qué recordatorios tengo?"
+  },
+  "es_edit": {
+   "voice": "es",
+   "text": "Cambia el recordatorio de llamar a mi mamá para las seis de la tarde."
+  },
+  "es_delete": {
+   "voice": "es",
+   "text": "Borra el recordatorio de llamar a mi mamá."
+  },
+  "es_done": {
+   "voice": "es",
+   "text": "Ya llamé a mi mamá, marca ese recordatorio como completado."
+  },
+  "es_long_b": {
+   "voice": "es",
+   "text": "Es muy importante, no se me puede pasar."
+  },
+  "en_long_b": {
+   "voice": "en",
+   "text": "It's really important, because the whole team is counting on that report."
+  },
+  "es_mejor5": {
+   "voice": "es",
+   "text": "No, mejor a las cinco de la tarde."
+  },
+  "en_make5": {
+   "voice": "en",
+   "text": "Actually, make it five PM instead."
+  },
+  "es_tambien": {
+   "voice": "es",
+   "text": "Mañana a las cinco de la tarde recuérdame también pagar la luz."
+  },
+  "en_also": {
+   "voice": "en",
+   "text": "Tomorrow at 5 PM remind me to also pay the electricity bill."
   }
+ }
 }
