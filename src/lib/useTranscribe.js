@@ -80,6 +80,9 @@ const EN_WORDS = new Set(
 // barely believed (confidence 0.01–0.2), so it was dropped as noise. A word shaped like it is her name.
 const NAME_LIKE = /^(hi|hy|hey|hai|hola|ola|oye)?(p|f|th|t|h|b|v)?[aeiouy]m[iey]n[ae]s?$/
 const GREETING = { hi: 'Hi', hy: 'Hi', hai: 'Hi', hey: 'Hey', hola: 'Hola', ola: 'Hola', oye: 'Oye' }
+// "Hola Pamina" in Spanish often loses its "Ho": "la Pamina", "o la Pamina", "A la Pamina, ¿estás ahí?". Nobody opens
+// with "a la" before her own name, so right at the start that scrap is the greeting ("llama a la doctora" is untouched).
+const HOLA_SCRAP = /^([\s¿¡]*)(?:(?:a|o|oh)[\s,]+la|h?ola|la)[\s,.]+Pamina(?!\p{L})/iu
 /** The phrase with her name written right, or null when it doesn't call her. */
 export function callsPamina(text) {
   let found = false
@@ -90,7 +93,7 @@ export function callsPamina(text) {
     found = true
     return m[1] ? `${GREETING[m[1]]} Pamina` : 'Pamina'
   })
-  return found ? out : null
+  return found ? out.replace(HOLA_SCRAP, '$1Hola Pamina') : null
 }
 
 // > 0: reads as Spanish, < 0: as English
