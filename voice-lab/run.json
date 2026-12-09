@@ -1,11 +1,7 @@
 {
-  "note": "final run: every case before vs after, then the evidence videos",
+  "note": "final run of the current build: every case, then the evidence videos (the 'before' numbers and videos are in the previous run)",
   "before": "d966ef7",
   "runs": [
-    {
-      "build": "before",
-      "parallel": 2
-    },
     {
       "build": "after",
       "parallel": 2
@@ -19,6 +15,7 @@
         "short_es",
         "short_en",
         "long_es",
+        "long_en",
         "mix_es",
         "rel_dos_horas",
         "pause_es",
@@ -34,18 +31,6 @@
         "flow_delete",
         "flow_done",
         "low_es"
-      ]
-    },
-    {
-      "name": "before-video",
-      "build": "before",
-      "video": true,
-      "parallel": 1,
-      "cases": [
-        "pause_es",
-        "low12_es",
-        "turn2b_es",
-        "noise2_es"
       ]
     }
   ],
