@@ -623,7 +623,7 @@ export default function AssistantPanel({ user, active = true }) {
   const startBarge = useCallback(() => {
     if (!micOnRef.current || !speech.supported || modeRef.current !== 'speaking') return
     if (echoProne && speech.deafen) return // can't tell her voice from yours here
-    barge.current = speech.start()
+    barge.current = speech.start({ barge: true })
   }, [speech])
   startBargeRef.current = startBarge
 

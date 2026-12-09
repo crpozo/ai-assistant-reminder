@@ -41,6 +41,13 @@ const TURN_SHARE = 0.4
 // assume this (voices some 15 dB quieter than a normal one close to the phone are taken as the room's)
 const UNKNOWN_LEVEL = 0.03
 const SPEECH_LEVEL_MIN = 0.012 // ...and once known, it is never assumed quieter than this
+// A quiet voice in a quiet room (she is across the room, or speaks softly) is quieter than that, but nothing
+// else is making a sound: a phrase counts whole when it rises out of silence. The half second before it must
+// stay under this share of its loudest moment…
+const FAINT_ROOM_SHARE = 0.35
+const FAINT_QUIET = 5 // (chunks of 100 ms)
+const FAINT_CARRY = 2 // …or it carries on within this many seconds of a phrase that did
+const FAINT_CONFIDENCE = 0.7 // and Transcribe must be fairly sure of it (a murmur next door isn't)
 const WORD_TAIL_MS = 400 // a word's last, quieter syllable can outlast the loud part of her voice by this much
 const STALL_MS = 1800 // no new words for this long after a pause: the turn is over
 const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
@@ -176,12 +183,14 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     consume(t)
     setInterim('')
     const lang = bestLang(t)
-    const spoke = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
+    const near = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
+    const spoke = near || t.faint
     const heard = spoke ? textOf(t, lang) : ''
     if (heard) {
       localStorage.setItem(LANG_KEY, lang)
       const e = eng.current
-      if (t.peak) e.herLevel = e.herLevel ? (e.herLevel + t.peak) / 2 : t.peak
+      // (a quiet voice across the room is not how loud she is close to the phone)
+      if (t.peak && near) e.herLevel = e.herLevel ? (e.herLevel + t.peak) / 2 : t.peak
     }
     const other = spoke ? textOf(t, LANGS.find((l) => l !== lang)) : '' // the other language's reading of the same words
     cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt })
@@ -277,6 +286,23 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // Keep only what was said close to the phone. A word is hers if the mic was as loud as her voice while it
   // was said, or if it is next to one that was: within her own sentence unstressed and trailing words ("me",
   // "at", the last word) are 20 dB quieter than the stressed ones. Words from the room, away from hers, go.
+  // How loud a quiet voice in a quiet room got (0: this phrase isn't one). Only while no voice of normal
+  // loudness has been heard lately, and never while the assistant speaks (her own voice, faint in the mic).
+  const faintVoice = (words, levels) => {
+    const e = eng.current
+    const t = turn.current
+    if (!t || t.barge || !words.length || e.speechLevel > UNKNOWN_LEVEL) return 0
+    const top = words.reduce((m, w) => Math.max(m, w.level), 0)
+    if (top < MIN_LEVEL || top >= UNKNOWN_LEVEL * WORD_SHARE) return 0
+    const from = Math.min(...words.map((w) => w.from))
+    if ((levels.length / 10 - from) * 1000 > Date.now() - t.started) return 0 // said before this turn began
+    const last = e.faintEnd
+    if (last?.levels === levels && from - last.at <= FAINT_CARRY) return top
+    const i = Math.floor(from * 10) - 1
+    const before = levels.slice(Math.max(0, i - FAINT_QUIET), Math.max(0, i))
+    return before.length >= FAINT_QUIET && Math.max(...before) <= top * FAINT_ROOM_SHARE ? top : 0
+  }
+
   const nearOnly = (alt, levels) => {
     const items = alt?.Items
     if (!items?.length) return alt
@@ -290,6 +316,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       at = w.to
       words.push(w)
     }
+    const faint = faintVoice(words, levels)
+    if (faint) return { ...alt, peak: faint, end: words.reduce((m, w) => Math.max(m, w.to), 0), faint: true }
     const loud = words.filter((w) => w.level >= need)
     const hers = new Set()
     for (const w of words) if (w.level >= need || loud.some((l) => Math.max(w.from - l.to, l.from - w.to) <= WORD_REACH)) hers.add(w.item)
@@ -354,6 +382,13 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         if (starts.length) t.seen[lang].set(id, { at: Math.max(...starts), n: starts.length })
         const alt = nearOnly(whole, levels)
         let text = alt?.Transcript?.trim() ?? ''
+        if (alt?.faint && text) {
+          const e = eng.current
+          t.faint = true
+          e.faintEnd = { levels, at: alt.end }
+          // The mic can't tell a voice this quiet from the room: Transcribe's word times say when she last spoke
+          e.lastNear = Math.max(e.lastNear, Date.now() - (levels.length / 10 - alt.end) * 1000)
+        }
         if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
         if (text) raw.push(text)
         if (text) t.heardAt ??= Date.now() // when her first words of this turn were made out
@@ -363,7 +398,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         // Lone "sí" / "ya" is what Spanish recognition tends to invent from a breath or echo: ask more of it
         const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
         const needed = short ? SHORT_CONFIDENCE : MIN_CONFIDENCE
-        if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < needed) text = ''
+        const sure = words.length ? words.reduce((a, i) => a + i.Confidence, 0) / words.length : 0
+        if (!r.IsPartial && words.length && words.length <= 2 && sure < needed) text = ''
+        if (!r.IsPartial && alt?.faint && sure < FAINT_CONFIDENCE) text = ''
         // How sure this language is of the phrase: sure words count much more than doubtful ones
         if (!r.IsPartial) t.score[lang].set(id, text ? words.reduce((a, i) => a + i.Confidence ** 2, 0) : 0)
         if (!r.IsPartial && text) t.closedAt = Date.now()
@@ -376,7 +413,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
           changed = true
         }
       }
-      const spoke = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
+      const spoke = t.faint || (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
       if (!changed) {
         if (raw.length && spoke) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
         return
@@ -571,7 +608,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
 
   // ---------- Turns
 
-  const start = useCallback(() => {
+  // barge: listening while the assistant speaks (to be interrupted)
+  const start = useCallback(({ barge = false } = {}) => {
     if (!supportedHere) return false
     if (turn.current) {
       clearTurn(turn.current)
@@ -579,6 +617,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     }
     setInterim('')
     const t = newTurn()
+    t.barge = barge
     turn.current = t
     t.timers.max = setTimeout(() => turn.current === t && deliver(), MAX_MS)
     open()
@@ -626,6 +665,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.voiceRun = 0
     e.herLevel = 0
     e.speechLevel = UNKNOWN_LEVEL
+    e.faintEnd = null
     const m = e.mic
     e.mic = null
     if (m) {
