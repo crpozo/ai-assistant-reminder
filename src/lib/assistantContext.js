@@ -65,7 +65,9 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     `Day by day (use these exact dates and items; never work out a weekday yourself):\n${days.join('\n')}`,
     `Things to remember about the user:\n${memLines.join('\n') || '- none'}`,
     // The address she signed in with: "email me" needs no dictation
-    ...(/@/.test(me) ? [`Her own email (for reminders or emails to herself): ${me}`] : []),
+    /@/.test(me)
+      ? `Her own email (for reminders or emails to herself): ${me}`
+      : 'Her own email: not saved yet. The first time she wants an email to herself, ask for her address once (set mine true when you use it), or she can type it under "Your email" on the Dashboard.',
     // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them
     ...(names.length
       ? [
@@ -113,6 +115,8 @@ export function applyActions(actions = [], refs = {}, data) {
         notes.push(`Task added · ${i.title}`)
       } else if (name === 'add_reminder') {
         const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : {}
+        // Her own address, said once: kept for the next "email me"
+        if (i.mine && i.email && !data.myEmail) data.setMyEmail?.(i.email)
         data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...byEmail })
         notes.push(`Reminder set · ${i.title}, ${formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? ` · email to ${i.email}` : ''}`)
       } else if (name === 'complete_task') {

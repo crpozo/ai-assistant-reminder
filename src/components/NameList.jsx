@@ -4,8 +4,14 @@ import { PlusIcon, UsersIcon, XIcon } from './Icons.jsx'
 import { inputClass, primaryBtn } from './forms.js'
 
 // People, clients and companies she mentions, spelled her way: Pamina fixes them when speech recognition mishears them
-export default function NameList({ names = [], onAdd, onRemove }) {
+export default function NameList({ names = [], onAdd, onRemove, myEmail = '', onSetMyEmail }) {
   const [name, setName] = useState('')
+  const [mine, setMine] = useState(myEmail)
+  const mineValid = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(mine.trim())
+  const saveMine = (e) => {
+    e.preventDefault()
+    if (mineValid) onSetMyEmail?.(mine)
+  }
 
   const submit = (e) => {
     e.preventDefault()
@@ -33,6 +39,29 @@ export default function NameList({ names = [], onAdd, onRemove }) {
 
   return (
     <GlassCard title="Names and emails Pamina knows" icon={<UsersIcon width={16} height={16} />} count={names.length} footer={footer}>
+      <form onSubmit={saveMine} className="pb-4">
+        <label htmlFor="my-email" className="mb-1.5 block text-sm font-medium text-fg">
+          Your email
+        </label>
+        <div className="flex gap-2">
+          <input
+            id="my-email"
+            type="email"
+            value={mine}
+            onChange={(e) => setMine(e.target.value)}
+            placeholder="you@company.com"
+            autoComplete="email"
+            maxLength={120}
+            className={inputClass}
+          />
+          <button type="submit" disabled={!mineValid || mine.trim().toLowerCase() === myEmail} className={primaryBtn}>
+            Save
+          </button>
+        </div>
+        <p className="mt-1.5 text-sm text-tone-400">
+          {myEmail ? `“Email me a reminder…” goes to ${myEmail}.` : 'Save it once and just say “email me a reminder…”.'}
+        </p>
+      </form>
       <p className="pb-3 text-sm text-tone-400">
         Clients, companies, people and email addresses you mention. When she mishears one, she uses it the way you wrote it here.
       </p>

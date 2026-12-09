@@ -6,7 +6,8 @@ import { cancelReminderEmail } from './api.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
-const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [] }
+// myEmail: her own address, for reminders by email (there is no sign-in email yet)
+const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [], myEmail: '' }
 const key = (email) => `ceo-assistant:data:${(email || 'guest').toLowerCase()}`
 const listeners = new Set()
 const cache = new Map() // email -> parsed data (stable reference between changes)
@@ -108,6 +109,8 @@ export default function useUserData(email) {
   )
   const removeName = useCallback((name) => change((d) => ({ ...d, names: (d.names ?? []).filter((x) => x !== name) })), [change])
 
+  const setMyEmail = useCallback((address) => change((d) => ({ ...d, myEmail: (address ?? '').trim().toLowerCase() })), [change])
+
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
   return {
@@ -123,6 +126,7 @@ export default function useUserData(email) {
     removeMemory,
     addName,
     removeName,
+    setMyEmail,
     clearAll,
   }
 }

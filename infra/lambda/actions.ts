@@ -55,6 +55,10 @@ export const TOOLS: Tool[] = [
           'Only when she wants the reminder by email: the address exactly as she said it (even garbled, like "ana arroba empresa punto e c"), ' +
           'or just the name of the person if she said a name ("a Carlos"). Never invent one.',
       },
+      mine: {
+        type: 'boolean',
+        description: 'true when the email is her own address (she said "my email is…", "send it to me").',
+      },
       confirmed: {
         type: 'boolean',
         description: 'true only when calling it again after she said yes to your read-back of this emailed reminder.',
@@ -291,7 +295,7 @@ export function check(
       // email: already resolved to a checked address by the caller (see address.ts)
       const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
       const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
-      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(emailId ? { email, emailId } : {}) }
+      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(emailId ? { email, emailId, ...(i.mine === true ? { mine: true } : {}) } : {}) }
       return { action: { name, input }, note: emailId ? `Saved. The email will go to ${email} at that time. Confirm it in one short sentence.` : undefined }
     }
     case 'set_timer': {

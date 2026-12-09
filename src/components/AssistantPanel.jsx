@@ -435,7 +435,7 @@ export default function AssistantPanel({ user, active = true }) {
       setMessages((m) => [...(continues ? m.filter((x) => x !== messagesRef.current[half]) : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
       const fallback = replyFor(text, t, dataRef.current)
-      const ctx = buildContext(t, { ...dataRef.current, me: userRef.current?.email })
+      const ctx = buildContext(t, { ...dataRef.current, me: dataRef.current.myEmail || userRef.current?.email })
       const p = {
         text,
         controller,
