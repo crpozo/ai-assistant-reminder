@@ -82,8 +82,9 @@ const interrupts = (t) => new Set(realWords(t).filter((w) => !BACKCHANNEL.has(w)
 // Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
 const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
 
-// Speech recognition writes "a las tres" as "a las 03:00": she said 3, not three in the morning
-const tidy = (t) => t.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
+// Speech recognition writes "a las tres" as "a las 03:00" (she said 3, not three in the morning)
+// and "Oye, Pamina" as "Oye, hepamina"
+const tidy = (t) => t.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2').replace(/(?<!\p{L})h[ea]pamina(?!\p{L})/giu, 'Pamina')
 
 // The assistant is asked as soon as she pauses, but its answer only counts if she is still quiet when it
 // arrives: at least this long after her last word…

@@ -30,6 +30,7 @@ const TURN_SHARE = 0.4
 // assume this (voices some 15 dB quieter than a normal one close to the phone are taken as the room's)
 const UNKNOWN_LEVEL = 0.03
 const SPEECH_LEVEL_MIN = 0.012 // ...and once known, it is never assumed quieter than this
+const WORD_TAIL_MS = 400 // a word's last, quieter syllable can outlast the loud part of her voice by this much
 const STALL_MS = 1800 // no new words for this long after a pause: the turn is over
 const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
 const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
@@ -43,6 +44,22 @@ const LANGS = ['es-US', 'en-US']
 // The language she spoke last: shown first while both are still guessing
 const LANG_KEY = 'ceo-assistant:lang'
 const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'es-US' ? 'es-US' : 'en-US') // English is her main language
+
+// While a phrase is still being written there is no confidence to compare, and the wrong language writes
+// plausible nonsense ("Gambia Ecoratorio" for "Cambia el recordatorio"). Everyday words give the language away.
+const ES_WORDS = new Set(
+  `el la los las un una de del que y en al por para con mi tu su lo es sí si mañana hoy tengo tiene recuérdame recordatorio
+  recordatorios cuando como qué cuál esta este pero porque también ya muy más hay voy está estoy llamar tarde noche día hora horas
+  minutos semana lunes martes miércoles jueves viernes sábado domingo oye hola gracias favor quiero necesito puedes dime pon borra
+  cambia mejor antes después`.split(/\s+/)
+)
+const EN_WORDS = new Set(
+  `the an to of and in on at for with my your it is are was that this what when remind reminder reminders tomorrow today tonight
+  have has need call please i i'm don't can will be do not yes o'clock noon morning afternoon evening night day hour hours minutes
+  week monday tuesday wednesday thursday friday saturday sunday hey hi thanks want set delete change make instead actually also next`.split(/\s+/)
+)
+// > 0: reads as Spanish, < 0: as English
+const lean = (text) => (text.toLowerCase().match(/[\p{L}']+/gu) ?? []).reduce((n, w) => n + (ES_WORDS.has(w) ? 1 : EN_WORDS.has(w) ? -1 : 0), 0)
 
 const supportedHere =
   typeof window !== 'undefined' &&
@@ -94,11 +111,14 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const textOf = (t, lang) => [...t.segs[lang].values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
   const pointsOf = (t, lang) => [...t.score[lang].values()].reduce((a, b) => a + b, 0)
   const wordsOf = (t, lang) => textOf(t, lang).split(/\s+/).filter(Boolean).length
-  // The language that heard her best: by confidence once phrases are final. Until then, the one that is
-  // making out more words (the wrong language writes a few garbled ones), her last language on a tie.
+  // The language that heard her best: by confidence once phrases are final. Until then, the language the
+  // words themselves are in; failing that, the one making out more words, her last language on a tie.
   const bestLang = (t) => {
     const [a, b] = LANGS.map((l) => pointsOf(t, l))
     if (a || b) return a > b ? LANGS[0] : LANGS[1] // a tie goes to English, her main language
+    const reads = lean(LANGS.map((l) => textOf(t, l)).join(' '))
+    const guess = reads > 0 ? 'es-US' : reads < 0 ? 'en-US' : null
+    if (guess && textOf(t, guess)) return guess
     const first = lastLanguage()
     const other = LANGS.find((l) => l !== first)
     return wordsOf(t, other) > wordsOf(t, first) + 1 || !textOf(t, first) ? (textOf(t, other) ? other : first) : first
@@ -184,7 +204,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const quietFor = (t) => {
     const sinceVoice = Date.now() - eng.current.lastNear
     const w = t?.wordEnd[bestLang(t)]
-    const sinceWord = w ? (w.levels.length / 10 - w.end) * 1000 : Infinity
+    // (in a noisy room Transcribe stretches the last word over the noise that follows: her word can't have
+    // ended long after her voice did)
+    const sinceWord = w ? Math.max((w.levels.length / 10 - w.end) * 1000, sinceVoice - WORD_TAIL_MS) : Infinity
     return Math.max(0, Math.min(sinceVoice, sinceWord))
   }
 
