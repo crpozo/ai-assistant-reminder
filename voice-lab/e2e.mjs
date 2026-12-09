@@ -39,7 +39,8 @@ const cases = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8')).filter(
 const audio = JSON.parse(readFileSync(join(here, 'out', 'audio.json'), 'utf8'))
 mkdirSync(out, { recursive: true })
 
-const web = await serve(dist, api)
+const port = Number(opt('port', 5173))
+const web = await serve(dist, api, port)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const rmsOf = (pcm) => {
@@ -140,7 +141,7 @@ async function runCase(c) {
     }).catch(() => mark('chat-failed'))
   })
 
-  await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' })
+  await page.goto(`http://localhost:${port}/`, { waitUntil: 'networkidle' })
   await page.evaluate(() => localStorage.clear())
   // Reminders she already had (days counted from today on the app's clock)
   if (c.seed) {

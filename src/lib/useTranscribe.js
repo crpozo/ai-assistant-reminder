@@ -8,7 +8,8 @@ const SILENCE_MS = 700
 // ...longer when the sentence is clearly unfinished ("and…", "the…", "y…", "que…")
 const SILENCE_UNFINISHED_MS = 2800
 // Transcribe runs a bit behind the audio: wait for its phrases to be final, up to this long
-const SETTLE_MAX_MS = 2500
+// (with voices in the background it may not close a phrase for 20 seconds)
+const SETTLE_MAX_MS = 1800
 // Once the language that heard her best is final, how long to wait for the other one
 const PEER_WAIT_MS = 500
 const UNFINISHED =
@@ -18,12 +19,22 @@ const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
 const MIN_LEVEL = 0.006 // quietest sound that counts as voice (a quiet room stays below; so do single taps, which don't last)
 // Words from far away (music, other tables) reach the mic much quieter than her voice close to the phone.
-// A phrase counts only if the mic reached this share of her recent speaking level while it was said.
-// Judged phrase by phrase, never word by word: within her own sentence, unstressed and trailing words
-// ("me", "at", the last word) are 20 dB quieter than the stressed ones, and Transcribe's word times are rough.
-const NEAR_SHARE = 0.3
+// A word counts if the mic reached this share of her recent speaking level while it was said…
+const WORD_SHARE = 0.4
 const MIN_WORD_LEVEL = 0.004
-const RUN_GAP = 0.6 // seconds without words that separate one phrase from the next
+// …or if it was said within this many seconds of one that did (see nearOnly).
+// (On 128 recorded sessions this pair keeps all 3,398 of her words; per word alone, at any share, loses some.)
+const WORD_REACH = 0.5
+// The mic is hearing a voice like hers (not the room) from this share of her level up
+const NEAR_SHARE = 0.3
+const NEW_WORD_GAP = 0.2 // a word that starts this long after the last one already used is a new word
+// Transcribe closes a phrase at the first pause. One still open long after she finished means other voices are
+// filling the pauses: there, a new stretch of words (set apart by OPEN_GAP seconds) counts only if it is about as loud as her
+const OPEN_SHARE = 0.78
+const OPEN_GAP = 1
+// ...and only if it starts after that turn was over (Transcribe also goes back and rewrites what it heard earlier);
+// its last second may hold words that had not been written yet
+const USED_BACK = 1
 // ...and a turn counts only if at least one phrase reached this share (a few stray far-off words never do)
 const TURN_SHARE = 0.4
 // Her speaking level on this phone is learned from the turns she actually says. Until the first one,
@@ -106,7 +117,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // Per turn, per language: what each stream heard and how sure it was
   // { segs: { lang: Map(resultId → text) }, score: { lang: Map(resultId → points) }, unsettled, timers }
   const turn = useRef(null)
-  const consumed = useRef(new Set()) // `${lang}:${resultId}` already delivered (Transcribe keeps updating them)
+  // Phrases already used by a turn: `${lang}:${resultId}` → up to when (seconds into the stream). With voices
+  // in the background Transcribe keeps adding to the same phrase for many seconds: what she says after that
+  // point is new, the rest was already handled.
+  const consumed = useRef(new Map())
 
   const textOf = (t, lang) => [...t.segs[lang].values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
   const pointsOf = (t, lang) => [...t.score[lang].values()].reduce((a, b) => a + b, 0)
@@ -133,7 +147,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     started: Date.now(),
     changedAt: Date.now(),
     changed: Object.fromEntries(LANGS.map((l) => [l, Date.now()])), // last new text, per language
+    closedAt: 0, // last time either language closed a phrase
     wordEnd: {}, // per language: where its last word ended in the stream, and that stream's loudness record
+    lastStart: Object.fromEntries(LANGS.map((l) => [l, new Map()])), // resultId → when its last word so far started
   })
   const clearTurn = (t) => {
     Object.values(t.timers).forEach(clearTimeout)
@@ -141,8 +157,13 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   }
   const consume = (t) => {
     const c = consumed.current
-    for (const l of LANGS) t.segs[l].forEach((_, id) => c.add(`${l}:${id}`))
-    if (c.size > 800) consumed.current = new Set([...c].slice(-300))
+    const now = eng.current.levels.length / 10 // seconds of audio sent so far
+    for (const l of LANGS)
+      t.segs[l].forEach((_, id) => {
+        const key = `${l}:${id}`
+        c.set(key, Math.max(c.get(key) ?? 0, t.lastStart[l].get(id) ?? 0, now - USED_BACK))
+      })
+    if (c.size > 800) consumed.current = new Map([...c].slice(-300))
   }
 
   const deliver = useCallback(() => {
@@ -221,12 +242,14 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         const quiet = quietFor(t)
         // Both languages must have finished their phrases, so the choice between them is fair:
         // all final, or the better one final and the other given a moment, or waited long enough
+        // (but never the instant one of them closes a phrase: the other is usually a few milliseconds behind)
         const best = bestLang(t)
         const pending = [...t.unsettled]
+        const peerHadTime = Date.now() - t.closedAt >= PEER_WAIT_MS
         const settled =
           !pending.length ||
-          (!pending.some((k) => k.startsWith(`${best}:`)) && Date.now() - t.changed[best] >= PEER_WAIT_MS) ||
-          quiet >= SETTLE_MAX_MS
+          (!pending.some((k) => k.startsWith(`${best}:`)) && Date.now() - t.changed[best] >= PEER_WAIT_MS && peerHadTime) ||
+          (quiet >= SETTLE_MAX_MS && peerHadTime)
         // A noisy room keeps looking like a voice: then no new words for a while means done
         const noisyStall = quiet < 600 && Date.now() - t.changedAt > STALL_MS
         if (settled && (quiet >= need || noisyStall)) deliver()
@@ -237,44 +260,71 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     [deliver]
   )
 
-  // Keep only what was said close to the phone: phrases loud enough compared with her own voice.
-  // A phrase (words with no long gap between them) is kept or dropped whole.
+  // When a word was said (seconds into its stream) and how loud the mic was meanwhile
+  const heardAt = (item, levels, fallback = 0) => {
+    const timed = typeof item.StartTime === 'number'
+    const from = timed ? item.StartTime : fallback
+    const to = Math.max(from, typeof item.EndTime === 'number' ? item.EndTime : from) // Transcribe sometimes ends a word before it starts
+    // A chunk either side: word times are approximate. No record of that moment: not hers
+    const span = timed ? levels.slice(Math.max(0, Math.floor(from * 10) - 1), Math.ceil(to * 10) + 2) : []
+    return { item, from, to, level: span.length ? Math.max(...span) : 0 }
+  }
+
+  const written = (items) => items.reduce((t, i) => (i.Type === 'punctuation' ? t + i.Content : t ? `${t} ${i.Content}` : i.Content), '')
+
+  // Keep only what was said close to the phone. A word is hers if the mic was as loud as her voice while it
+  // was said, or if it is next to one that was: within her own sentence unstressed and trailing words ("me",
+  // "at", the last word) are 20 dB quieter than the stressed ones. Words from the room, away from hers, go.
   const nearOnly = (alt, levels) => {
     const items = alt?.Items
     if (!items?.length) return alt
     const e = eng.current
-    const need = Math.max(MIN_WORD_LEVEL, e.floor * 3, e.speechLevel * NEAR_SHARE)
-    const runs = [] // { from, to, items, timed }
-    let run = null
-    for (const i of items) {
-      if (i.Type === 'punctuation') {
-        run?.items.push(i)
-        continue
+    const need = Math.max(MIN_WORD_LEVEL, e.floor * 3, e.speechLevel * WORD_SHARE)
+    const words = [] // { item, from, to, level }
+    let at = 0
+    for (const item of items) {
+      if (item.Type === 'punctuation') continue
+      const w = heardAt(item, levels, at)
+      at = w.to
+      words.push(w)
+    }
+    const loud = words.filter((w) => w.level >= need)
+    const hers = new Set()
+    for (const w of words) if (w.level >= need || loud.some((l) => Math.max(w.from - l.to, l.from - w.to) <= WORD_REACH)) hers.add(w.item)
+    const peak = loud.reduce((m, w) => Math.max(m, w.level), 0)
+    const end = words.reduce((m, w) => (hers.has(w.item) ? Math.max(m, w.to) : m), 0)
+    if (hers.size === words.length) return { ...alt, peak, end }
+    let keep = false
+    const kept = items.filter((i) => (i.Type === 'punctuation' ? keep : (keep = hers.has(i)))) // punctuation follows its word
+    return { ...alt, Items: kept, Transcript: written(kept), peak, end }
+  }
+
+  // What she added to a phrase after the part an earlier turn already used (null: nothing)
+  const since = (alt, cut, levels) => {
+    const items = alt?.Items ?? []
+    const from = items.findIndex((i) => i.Type !== 'punctuation' && typeof i.StartTime === 'number' && i.StartTime > cut + NEW_WORD_GAP)
+    if (from < 0) return null
+    const need = eng.current.speechLevel * OPEN_SHARE
+    const rest = []
+    let stretch = []
+    let hers = false
+    let last = -Infinity
+    const close = () => {
+      if (hers) rest.push(...stretch)
+      stretch = []
+      hers = false
+    }
+    for (const item of items.slice(from)) {
+      if (item.Type !== 'punctuation' && typeof item.StartTime === 'number') {
+        const w = heardAt(item, levels)
+        if (w.from - last > OPEN_GAP) close()
+        last = Math.max(last, w.to)
+        if (w.level >= need) hers = true
       }
-      const timed = typeof i.StartTime === 'number'
-      const start = timed ? i.StartTime : (run?.to ?? 0)
-      const end = Math.max(start, typeof i.EndTime === 'number' ? i.EndTime : start) // Transcribe sometimes ends a word before it starts
-      if (!run || start - run.to > RUN_GAP) runs.push((run = { from: start, to: end, items: [], timed }))
-      run.from = Math.min(run.from, start)
-      run.to = Math.max(run.to, end)
-      run.timed &&= timed
-      run.items.push(i)
+      stretch.push(item)
     }
-    let peak = 0
-    let end = 0
-    const kept = []
-    for (const r of runs) {
-      // A chunk either side: word times are approximate
-      const span = r.timed ? levels.slice(Math.max(0, Math.floor(r.from * 10) - 1), Math.ceil(r.to * 10) + 2) : null
-      const level = span ? (span.length ? Math.max(...span) : 0) : Infinity // no record of that moment: not hers
-      if (level < need) continue
-      peak = Math.max(peak, level)
-      end = Math.max(end, r.to)
-      kept.push(...r.items)
-    }
-    if (kept.length === items.length) return { ...alt, peak, end }
-    const Transcript = kept.reduce((t, i) => (i.Type === 'punctuation' ? t + i.Content : t ? `${t} ${i.Content}` : i.Content), '')
-    return { ...alt, Items: kept, Transcript, peak, end }
+    close()
+    return rest.length ? { ...alt, Items: rest, Transcript: written(rest) } : null
   }
 
   const onResults = useCallback(
@@ -285,9 +335,17 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       const raw = [] // exactly what was heard, before the noise filter (a quiet "para" still counts as a stop word)
       for (const r of results) {
         const id = r.ResultId
-        if (!id || consumed.current.has(`${lang}:${id}`)) continue
+        if (!id) continue
         const key = `${lang}:${id}`
-        const alt = nearOnly(r.Alternatives?.[0], levels)
+        let whole = r.Alternatives?.[0]
+        const starts = (whole?.Items ?? []).filter((i) => i.Type !== 'punctuation' && typeof i.StartTime === 'number').map((i) => i.StartTime)
+        const cut = consumed.current.get(key)
+        if (cut !== undefined) {
+          whole = since(whole, cut, levels)
+          if (!whole) continue
+        }
+        if (starts.length) t.lastStart[lang].set(id, Math.max(...starts))
+        const alt = nearOnly(whole, levels)
         let text = alt?.Transcript?.trim() ?? ''
         if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
         if (text) raw.push(text)
@@ -301,6 +359,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         if (!r.IsPartial && words.length && words.length <= 2 && words.reduce((a, i) => a + i.Confidence, 0) / words.length < needed) text = ''
         // How sure this language is of the phrase: sure words count much more than doubtful ones
         if (!r.IsPartial) t.score[lang].set(id, text ? words.reduce((a, i) => a + i.Confidence ** 2, 0) : 0)
+        if (!r.IsPartial && text) t.closedAt = Date.now()
         // A phrase still being written has no confidence yet: it can't be compared with the other language
         if (r.IsPartial && text) t.unsettled.add(key)
         else t.unsettled.delete(key)

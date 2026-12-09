@@ -1,9 +1,53 @@
 {
-  "note": "two turns with background voices throughout: before vs after",
+  "note": "final run: every case before vs after, then the evidence videos",
   "before": "d966ef7",
-  "builds": ["before", "after"],
-  "cases": ["noise2_es", "noise2_en"],
-  "parallel": 2,
-  "video": false,
+  "runs": [
+    {
+      "build": "before",
+      "parallel": 2
+    },
+    {
+      "build": "after",
+      "parallel": 2
+    },
+    {
+      "name": "after-video",
+      "build": "after",
+      "video": true,
+      "parallel": 1,
+      "cases": [
+        "short_es",
+        "short_en",
+        "long_es",
+        "mix_es",
+        "rel_dos_horas",
+        "pause_es",
+        "noise_es",
+        "low12_es",
+        "fast_en",
+        "slow_es",
+        "corr_es",
+        "multi_es",
+        "turn2b_es",
+        "noise2_en",
+        "flow_edit",
+        "flow_delete",
+        "flow_done",
+        "low_es"
+      ]
+    },
+    {
+      "name": "before-video",
+      "build": "before",
+      "video": true,
+      "parallel": 1,
+      "cases": [
+        "pause_es",
+        "low12_es",
+        "turn2b_es",
+        "noise2_es"
+      ]
+    }
+  ],
   "dump": []
 }

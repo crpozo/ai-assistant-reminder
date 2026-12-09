@@ -12,15 +12,19 @@ const cfg = JSON.parse(readFileSync(join(here, 'run.json'), 'utf8'))
 const api = process.argv[2]
 const dists = { before: join(here, '..', '..', 'before', 'dist'), after: join(here, '..', 'dist') }
 
-for (const build of cfg.builds) {
-  console.log(`\n=== ${build} ===`)
-  const out = join(here, 'out', 'runs', build)
-  spawnSync('node', [join(here, 'e2e.mjs'), '--dist', dists[build], '--api', api, '--out', out, '--parallel', String(cfg.parallel ?? 2), ...(cfg.video ? ['--video'] : []), ...(cfg.tz ? ['--tz', cfg.tz] : []), ...(cfg.cases ?? [])], { stdio: 'inherit' })
+// run.json: either "builds" + one set of options for all of them, or "runs": one entry per pass
+// ({ build, name, cases, parallel, video, tz }; results go to out/runs/<name>)
+const runs = cfg.runs ?? cfg.builds.map((build) => ({ build, cases: cfg.cases, parallel: cfg.parallel, video: cfg.video, tz: cfg.tz }))
+for (const r of runs) {
+  const name = r.name ?? r.build
+  console.log(`\n=== ${name} ===`)
+  const out = join(here, 'out', 'runs', name)
+  spawnSync('node', [join(here, 'e2e.mjs'), '--dist', dists[r.build], '--api', api, '--out', out, '--parallel', String(r.parallel ?? 2), ...(r.video ? ['--video'] : []), ...(r.tz ? ['--tz', r.tz] : []), ...(r.cases ?? [])], { stdio: 'inherit' })
   if (!existsSync(join(out, 'summary.json'))) continue
   // One line the results can be read back from (gzip + base64)
-  console.log(`LAB-SUMMARY ${build} ${gzipSync(readFileSync(join(out, 'summary.json'))).toString('base64')}`)
+  console.log(`LAB-SUMMARY ${name} ${gzipSync(readFileSync(join(out, 'summary.json'))).toString('base64')}`)
   for (const id of cfg.dump ?? []) {
     const f = join(out, `${id}.json`)
-    if (existsSync(f)) console.log(`LAB-DETAIL ${build} ${id} ${gzipSync(readFileSync(f)).toString('base64')}`)
+    if (existsSync(f)) console.log(`LAB-DETAIL ${name} ${id} ${gzipSync(readFileSync(f)).toString('base64')}`)
   }
 }
