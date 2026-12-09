@@ -178,7 +178,7 @@ async function askModel(
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
   const said = history.filter((t) => t.role === 'user').map((t) => t.text)
   const address = await guessAddress([...said, message], context).catch(() => undefined)
-  // Address words ("at mindful tech dot e c") sound English: keep the language she was speaking
+  // Address words ("at brightway dot e c") sound English: keep the language she was speaking
   const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
   const spanishOut = language === 'Spanish'
   const addressNote = !address
@@ -187,7 +187,7 @@ async function askModel(
       ? `
 (System: the email address she means is ${address.address}. Use exactly that in tool fields, and when you say it, say it like this: "${spokenAddress(address.address, spanishOut)}". Never repeat what speech recognition wrote.)`
       : `
-(System: she is dictating an email address and speech recognition garbled it. Never repeat or spell out the garbled text. Ask her in one short sentence to say it once more, slowly, with "arroba" and "punto", or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
+(System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "arroba", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, with "arroba" and "punto", or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
   const system = [
     { text: SYSTEM_PROMPT },
     ...(context ? [{ text: `Context:\n${context}` }] : []),

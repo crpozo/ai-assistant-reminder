@@ -155,7 +155,7 @@ async function domainFrom(after: string, context: string): Promise<string | unde
 }
 
 /**
- * An address she is dictating, possibly over several messages ("Carlos@.sc" … "no" … "at mindful tech.e.").
+ * An address she is dictating, possibly over several messages ("Ana@.sc" … "no" … "at bright way.e.").
  * turns: her recent messages, oldest first, the latest last. Undefined when the latest message isn't about an address.
  */
 export async function guessAddress(turns: string[], context = ''): Promise<Resolved | undefined> {

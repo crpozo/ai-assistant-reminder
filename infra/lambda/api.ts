@@ -54,10 +54,10 @@ function parseBody(raw: string | undefined, isBase64?: boolean): Record<string, 
   throw new BadRequest('Body must be a JSON object')
 }
 
-// Recent conversation for /chat: up to 8 turns of up to 600 characters each
+// Recent conversation for /chat: up to 12 turns of up to 600 characters each (an address can be dictated over several)
 function turns(value: unknown): { role: 'user' | 'assistant'; text: string }[] {
   if (value === undefined || value === null) return []
-  if (!Array.isArray(value) || value.length > 8) throw new BadRequest('history must be a list of up to 8 turns')
+  if (!Array.isArray(value) || value.length > 12) throw new BadRequest('history must be a list of up to 12 turns')
   return value.map((t) => {
     const role = (t as { role?: unknown })?.role
     const text = optionalString((t as { text?: unknown })?.text, 'history text', 600)
