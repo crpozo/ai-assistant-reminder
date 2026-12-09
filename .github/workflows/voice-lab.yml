@@ -1,0 +1,53 @@
+# End-to-end voice tests: plays the test recordings in voice-lab/ into the app as the microphone and
+# checks the transcript, the saved reminders and the response times, against the real backend
+# (Amazon Transcribe, the model and the voice). What runs is set in voice-lab/run.json.
+name: Voice lab
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['claude/**']
+    paths: ['voice-lab/run.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-lab
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tools (ffmpeg, Chromium)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg jq
+          cd voice-lab
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Test recordings
+        run: node voice-lab/build-audio.mjs
+      - name: Build the app, before and after the fixes
+        run: |
+          git worktree add ../before "$(jq -r .before voice-lab/run.json)"
+          (cd ../before && npm ci && npm run build)
+          npm ci && npm run build
+      - name: Run the voice tests
+        run: |
+          API="$(curl -fsS https://heyreminders.com/config.json | jq -r .apiUrl)"
+          node voice-lab/run.mjs "$API"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: voice-lab
+          path: voice-lab/out/runs
+          retention-days: 14
