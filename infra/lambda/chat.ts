@@ -530,7 +530,7 @@ export async function chat({ message, context, fallback, history, tz, speed = 'n
   return { reply, source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
 }
 
-const SPANISH = /(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)/i
+const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)\b/i
 
 /**
  * A reminder she wants by email. The address must be clear and read back to her first: until she confirms,
@@ -577,7 +577,10 @@ export async function emailReminder(
   }
   const said = spokenAddress(found.address, spanish)
   // "Yes" right after she heard this address read back is the confirmation, even if the model forgot to say so
-  const yes = message.split(/\s+/).length <= 8 && /(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)/i.test(message)
+  const yes =
+    message.split(/\s+/).length <= 8 &&
+    /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message) &&
+    !/(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
   const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
   if (i.confirmed !== true && !(yes && readBack)) {
     return {

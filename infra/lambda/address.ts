@@ -183,7 +183,7 @@ export async function guessAddress(turns: string[], context = '', replies: strin
   if (!MAIL_TALK.test([...recent.slice(-4), ...replies.slice(-2)].join(' '))) return undefined
   const dictating = !!segment(latest)
   // Only while the address is the subject: dictating it, talking about it, or saying yes to it
-  const yes = latest.split(/\s+/).length <= 10 && /(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm|confirmo|dale|set it|that'?s|es esa|esa es)/i.test(latest)
+  const yes = latest.split(/\s+/).length <= 10 && /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm|confirmo|dale|set it|that'?s|es esa|esa es)(?!\p{L})/iu.test(latest)
   if (!dictating && !MAIL_TALK.test(latest) && !yes) return undefined
   const segs = recent
     .slice()
