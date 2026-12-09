@@ -47,6 +47,8 @@ If she says an hour without morning or evening ("a las siete", "at 8") and it is
 ("¿De la mañana o de la noche?", "Morning or evening?") before adding it. For today, an hour that already passed this morning means this evening.
 Never ask about a task's priority or due date: add it right away (medium unless it sounds urgent).
 To move an event, delete it and add it again at the new time.
+To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
+[r1] ref and add_reminder with the new day and time in the same turn: never just say the new time.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
 In Spanish, sound natural: "Listo, agendé la reunión con marketing para mañana de cuatro a cinco.", "Listo, agregué la tarea.", "Listo, te lo recuerdo a las siete." Never say "He hecho". Spell it "marqué", never "marcé".
@@ -205,6 +207,7 @@ async function askModel(
   const refs = refsIn(context)
   const actions: Action[] = []
   let corrected = false
+  let tried = false // a tool was called (even one that was refused: an address to confirm, a time to ask about)
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
   const asked = /\?\s*$/.test(message.trim())
 
@@ -216,20 +219,22 @@ async function askModel(
       const reply = textOf(out)
       if (!reply) throw new Error('Empty model reply')
       // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
-      if (!actions.length && !corrected && !asked && CLAIMED.test(reply) && round < 2) {
+      const promised = !tried && !/\?\s*$/.test(reply.trim()) && PROMISED.test(reply)
+      if (!actions.length && !corrected && !asked && (CLAIMED.test(reply) || promised) && round < 2) {
         corrected = true
         messages.push(out!)
-        messages.push({ role: 'user', content: [{ text: `(System: you called no tool, so nothing happened. Her request was: "${message}". Do it now by calling the right tool (for example quiet_mode, complete_task, add_event). Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
+        messages.push({ role: 'user', content: [{ text: `(System: you called no tool, so nothing happened. Her request was: "${message}". Do it now by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
         continue
       }
       // Still claiming it after the correction: say plainly that nothing changed
-      if (!actions.length && corrected && !asked && CLAIMED.test(reply)) {
+      if (!actions.length && corrected && !asked && (CLAIMED.test(reply) || promised)) {
         const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
         return { reply: honest, actions }
       }
       return { reply: spoken(reply), actions }
     }
     messages.push(out!)
+    tried = true
     // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
     const mail = await Promise.all(
       calls.map((call) =>
@@ -260,7 +265,15 @@ async function askModel(
         const before = JSON.stringify(action?.input)
         const unclear = action ? fixHalfDay(action, message, context) : undefined
         if (action && !unclear) fixPast(action, context)
-        if (action && !unclear) actions.push(action)
+        if (action && !unclear) {
+          // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
+          const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
+            .filter((x) => x.name === 'delete_item' || x.name === 'complete_task')
+            .map((x) => String((x.input as { ref?: unknown } | undefined)?.ref ?? ''))
+          const old = replaced(action, message, context, gone)
+          if (old) actions.push({ name: 'delete_item', input: { ref: old } })
+          actions.push(action)
+        }
         const ok = action && !unclear
         // We moved the time to the next one that's still ahead: she meant that, so no "I corrected it" talk
         const moved = ok && JSON.stringify(action.input) !== before
@@ -450,6 +463,31 @@ export function fixUnchanged(action: Action, message: string, context: string | 
 // A reply that says something was changed on the dashboard (only believable when a tool ran)
 const CLAIMED =
   /(?<!\p{L})(marqu[eé]|marc[eé]|complet[eé]|agend[eé]|agregu[eé]|a[nñ]ad[ií]|borr[eé]|elimin[eé]|cancel[eé]|mov[ií]|cambi[eé]|guard[eé]|envi[eé]|program[eé]|anot[eé]|apunt[eé]|me quedo callad[ao]|he \p{L}+[ai]do|(qued[oó]|est[aá]) (marcad|completad|agendad|agregad|borrad|eliminad|cancelad|guardad|enviad)[ao]|(has been|is now|was) (marked|added|scheduled|deleted|removed|moved|saved|sent|emailed|completed)|(i'?ve|i have|i|done,?) (marked|added|scheduled|deleted|removed|moved|saved|sent|emailed|completed|cancell?ed)|marc[oó]|(estoy|quedo|qued[eé]) en modo silencio(so)?|i'm (now )?in quiet mode|i'll remind you|i'll stay quiet)(?!\p{L})/iu
+
+// A reply that promises a reminder ("te recuerdo llamar a tu mamá a las cinco") when no tool was even tried
+const PROMISED =
+  /(?<!\p{L})(te (lo |la |los |las )?(recuerdo|recordar[eé]|aviso|avisar[eé])|(recordatorio|aviso)\P{L}+(\p{L}+\P{L}+){0,8}?(est[aá]|qued[oó]|queda) (ajustad|cambiad|actualizad|programad|movid|list|puest|configurad)[ao]|i('ll| will) remind you|reminder\P{L}+(\p{L}+\P{L}+){0,8}?(is|has been|was) (now )?(set|updated|changed|rescheduled|moved))(?!\p{L})/iu
+
+// She is changing something she already asked for, not adding another one
+const CHANGING = /(?<!\p{L})(mejor|c[aá]mbi[ae]\p{L}*|mu[eé]v[ae]\p{L}*|p[aá]s[ae]l[oa]|en (vez|lugar)|instead|actually|make it|change|move|rather|reschedul\p{L}*|reprogram\p{L}*)(?!\p{L})/iu
+const ANOTHER = /(?<!\p{L})(tambi[eé]n|adem[aá]s|otr[oa]|also|another|too|as well)(?!\p{L})/iu
+
+/**
+ * The reminder a new one replaces: she is correcting the time ("no, mejor a las cinco") and the model added
+ * the same reminder again at the new time without deleting the old one. Returns that one's ref (r1…).
+ */
+export function replaced(action: Action, message: string, context: string | undefined, deleted: string[]): string | undefined {
+  if (action.name !== 'add_reminder' || !context || !CHANGING.test(message) || ANOTHER.test(message)) return undefined
+  const input = action.input as { title?: string; date?: string; time?: string }
+  if (!input.title || !input.time) return undefined
+  const same: string[] = []
+  for (const line of context.matchAll(/^- \[(r\d+)\] .*?(\d{1,2}):(\d{2})\s([AP])M: (.+)$/gmu)) {
+    const time = `${String((Number(line[2]) % 12) + (line[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${line[3]}`
+    if (sameTitle(line[5].replace(/ \([^)]*\)$/, ''), input.title)) same.push(deleted.includes(line[1]) || time === input.time ? '' : line[1])
+  }
+  // Only when it is clear which one: a single reminder with that title, still there, at another time
+  return same.length === 1 && same[0] ? same[0] : undefined
+}
 
 // She asked to send an email straight away, without the read-back
 const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)|no me (lo )?(leas|mandes a revisar|preguntes)|send it (now|right away|directly|straight away)|just send|without (reading|checking|asking))/i

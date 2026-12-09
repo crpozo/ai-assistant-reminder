@@ -4,9 +4,9 @@
 import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 const src = readFileSync(process.argv[2] ?? new URL('../infra/lambda/chat.ts', import.meta.url), 'utf8')
-const part = src.slice(src.indexOf('const WEEKDAYS'), src.indexOf('// A reply that says something was changed'))
-const js = stripTypeScriptTypes(part.replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes }'
-const { fixWeekday, fixUnchanged, saidTimes } = new Function(js)()
+const part = src.slice(src.indexOf('const WEEKDAYS'), src.indexOf('// She asked to send an email straight away'))
+const js = stripTypeScriptTypes(part.replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED }'
+const { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED } = new Function(js)()
 const ctx = 'Current time: Wednesday (2026-12-09 10:00)'
 const run = (message, date, name = 'add_reminder') => { const a = { name, input: { date } }; fixWeekday(a, message, ctx); return a.input.date }
 const cases = [
@@ -82,4 +82,40 @@ const done = [
   ['r9', undefined],
 ]
 for (const [ref, want] of done) { const got = check('complete_task', { ref }, refs).action?.name; if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'complete_task', ref, '→', got, `(esperado ${want})`) }
+
+// A reminder added again at a new time without deleting the old one: which one it replaces
+const kept = 'Upcoming reminders:\n- [r1] Tomorrow 3:00 PM: llamar a mi mamá\n- [r2] Friday, Dec 11 8:00 AM: Tomar mi medicina\n- [r3] Friday, Dec 11 9:00 AM: Pagar la luz\n- [r4] Saturday, Dec 12 9:00 AM: pagar la luz'
+const swaps = [
+  // [message, title, new time, refs deleted in the same request, expected ref to delete]
+  ['No, mejor a las 5:00 de la tarde.', 'llamar a mi mamá', '17:00', [], 'r1'],
+  ['No, mejor a las 5:00 de la tarde.', 'Llamar a mi mamá.', '17:00', [], 'r1'],
+  ['actually make it 5 p.m. instead.', 'llamar a mi mamá', '17:00', [], 'r1'],
+  ['cámbialo para las 5', 'llamar a mi mamá', '17:00', [], 'r1'],
+  ['No, mejor a las 5:00 de la tarde.', 'llamar a mi mamá', '17:00', ['r1'], undefined], // already deleted by the model
+  ['No, mejor a las 5:00 de la tarde.', 'llamar a mi mamá', '15:00', [], undefined], // same time: nothing to replace
+  ['Recuérdame también llamar a mi mamá a las 5', 'llamar a mi mamá', '17:00', [], undefined], // another one
+  ['Recuérdame llamar a mi mamá a las 5 de la tarde', 'llamar a mi mamá', '17:00', [], undefined], // not a correction
+  ['mejor a las 10', 'pagar la luz', '10:00', [], undefined], // two with that title: not clear which
+  ['mejor a las 5', 'llamar al dentista', '17:00', [], undefined], // no such reminder
+  ['Mañana a las 5:00 de la tarde. Recuérdame también pagar el agua.', 'pagar el agua', '17:00', [], undefined],
+]
+for (const [m, title, time, deleted, want] of swaps) { const got = replaced({ name: 'add_reminder', input: { title, date: '2026-12-10', time } }, m, kept, deleted); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'replaced', '→', got, `(esperado ${want})`, '|', m, '|', title, time) }
+console.log(replaced({ name: 'add_event', input: { title: 'llamar a mi mamá', time: '17:00' } }, 'mejor a las 5', kept, []) === undefined ? 'ok  ' : (bad++, 'FAIL'), 'replaced: only reminders')
+
+// A reply that promises a reminder: caught when no tool was called
+const said = [
+  ['Entendido, te recuerdo llamar a tu mamá mañana, jueves 10 de diciembre, a las cinco de la tarde.', true],
+  ['Perfecto, te recuerdo dos cosas mañana a las 5:00 de la tarde: llamar a tu mamá y pagar la luz.', true],
+  ['Listo, te lo recuerdo a las siete.', true],
+  ['Claro, te avisaré mañana a las ocho.', true],
+  ['Listo, el recordatorio para llamar a tu mamá está ajustado para mañana a las 5:00 de la tarde.', true],
+  ["Sure, I'll remind you tomorrow at five.", true],
+  ['Done, your reminder to call the dentist is now set for tomorrow at 5 p.m.', true],
+  ['Tienes dos recordatorios mañana: tomar tu medicina a las ocho y llamar a tu mamá a las tres.', false],
+  ['¿De la mañana o de la noche?', false],
+  ['No encuentro ese recordatorio en tu lista.', false],
+  ['You have two reminders tomorrow: your medicine at eight and calling your mom at three.', false],
+  ['Recuerdo que tu asistente es Laura.', false],
+]
+for (const [reply, want] of said) { const got = PROMISED.test(reply) || CLAIMED.test(reply); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'promete/afirma →', got, '|', reply) }
 process.exit(bad ? 1 : 0)
