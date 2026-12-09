@@ -1,0 +1,70 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  CEO Assistant: lets GitHub Actions (main branch of crpozo/ai-assistant-reminder) publish the web
+  app to Amplify in this account. Same result as scripts/setup-github-deploy.sh, for accounts where
+  only the console is at hand. Create it in the account that hosts the live site, region us-east-2.
+
+Parameters:
+  GitHubProvider:
+    Type: String
+    Default: create
+    AllowedValues: [create, exists]
+    Description: >-
+      Leave "create". Choose "exists" only if the stack fails because the provider
+      token.actions.githubusercontent.com is already in this account.
+  AmplifyAppId:
+    Type: String
+    Default: '*'
+    AllowedPattern: '^(\*|[a-z0-9]+)$'
+    Description: Amplify app the role may publish to. Leave * for whichever app this account has.
+
+Conditions:
+  CreateProvider: !Equals [!Ref GitHubProvider, create]
+
+Resources:
+  GitHubOidc:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: 'GitHub Actions: publish the CEO Assistant web app to Amplify'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If
+                - CreateProvider
+                - !Ref GitHubOidc
+                - !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                # GitHub names the repository by owner/name or, in the newer format, with their IDs
+                token.actions.githubusercontent.com:sub:
+                  - repo:crpozo/ai-assistant-reminder:ref:refs/heads/main
+                  - repo:crpozo@28877839/ai-assistant-reminder@1485921585:ref:refs/heads/main
+      Policies:
+        - PolicyName: publish-web
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [amplify:CreateDeployment, amplify:StartDeployment, amplify:GetJob]
+                Resource:
+                  - !Sub arn:aws:amplify:us-east-2:${AWS::AccountId}:apps/${AmplifyAppId}/branches/main
+                  - !Sub arn:aws:amplify:us-east-2:${AWS::AccountId}:apps/${AmplifyAppId}/branches/main/*
+              - Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub arn:aws:cloudformation:us-east-2:${AWS::AccountId}:stack/CeoAssistant/*
+
+Outputs:
+  RoleArn:
+    Description: Save this as the GitHub repository variable AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt DeployRole.Arn

@@ -77,12 +77,15 @@ if ! aws transcribe get-vocabulary --region "$REGION" --vocabulary-name "$VOCABU
 fi
 
 # 5. Web app, then let GitHub Actions publish it from now on
-bash "$INFRA_DIR/scripts/publish-web.sh"
+# (SITE_URL empty: this account's app isn't behind the live domain yet)
+SITE_URL="" bash "$INFRA_DIR/scripts/publish-web.sh"
 out() { node -p "require(process.argv[1]).CeoAssistant.$1" "$OUTPUTS"; }
 bash "$INFRA_DIR/scripts/setup-github-deploy.sh" "$(out AmplifyAppId)"
 
 echo
 echo "== Done =="
 echo "Web app:   $(out AmplifyUrl)"
-echo "Next: save the role ARN above as the GitHub variable AWS_DEPLOY_ROLE_ARN, then invite each user:"
+echo "This is a second copy of the app until the move is finished: point the domain here (Amplify > Custom"
+echo "domains, and \"domains\" in config.local.json + cdk deploy), then delete the old account's stack."
+echo "Only then save the role ARN above as the GitHub variable AWS_DEPLOY_ROLE_ARN, and invite each user:"
 echo "aws cognito-idp admin-create-user --region $REGION --user-pool-id $(out UserPoolId) --username <email> --user-attributes Name=email,Value=<email> Name=email_verified,Value=true"

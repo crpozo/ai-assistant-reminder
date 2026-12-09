@@ -3,6 +3,10 @@
 Everything runs in AWS account **<APP_ACCOUNT_ID>**, region **us-east-2 (Ohio)**.
 The organization's SCP only allows full service use in us-east-2.
 
+There is **one live app: https://heyreminders.com**. `publish-web` (by hand or from GitHub Actions)
+publishes only from the AWS account behind that address, and reports success only once the site
+serves the new build. `SITE_URL=""` skips both checks, for an account that has no domain yet.
+
 | Piece | Service |
 |---|---|
 | Web app | AWS Amplify Hosting (S3 + CloudFront later, once the account is verified) |
@@ -17,8 +21,8 @@ The organization's SCP only allows full service use in us-east-2.
 ## Prerequisites
 
 Copy `config.example.json` to `config.local.json` (ignored by Git) and fill in the account IDs,
-the budget alert email and the AI role. On a machine without that file, `npm run recover-config` rebuilds it from the deployed stack
-(check with `npm run diff`). The AWS CLI profile is `future-unicorn` by default
+the budget alert email and the AI role. On a machine without that file, `npm run recover-config` rebuilds it from the deployed stack,
+custom domains and mail sender included (check with `npm run diff` before any deploy: it must show no change to the API's allowed origins). The AWS CLI profile is `future-unicorn` by default
 (`AWS_PROFILE_NAME` overrides it in `publish-web`).
 
 ```powershell
@@ -36,8 +40,14 @@ Signed in to the target account in AWS CloudShell (it must be the account that h
 bash infra/scripts/migrate-account.sh <budget-alert-email>
 ```
 
-It writes `config.local.json`, deploys the stack, publishes the web app and sets up automatic
-publishing. Data and users are not copied from the old account.
+It writes `config.local.json`, deploys the stack, publishes the web app and creates the role for
+automatic publishing. Data and users are not copied from the old account.
+
+That leaves a **second copy** of the app at its own `amplifyapp.com` address; people keep using the
+old one until the domain moves. Finish the move (the domain in Amplify > Custom domains, `domains`
+in the new `config.local.json` + `npm run deploy`, the users, then the GitHub variable
+`AWS_DEPLOY_ROLE_ARN`) and delete the old account's `CeoAssistant` stack, or delete the new one.
+Don't keep both.
 
 ## Deploy / update
 
@@ -56,13 +66,17 @@ Every push to `main` that touches the web app runs `.github/workflows/deploy-web
 builds the frontend and publishes it to Amplify (about 2 minutes). It signs in to AWS with
 short-lived credentials (OIDC role `ceo-assistant-web-deploy`, limited to publishing this Amplify
 branch); no AWS keys are stored in GitHub. Backend changes under `infra/` still need `npm run deploy`.
+The run fails, publishing nothing, if the role belongs to an account other than the one behind
+https://heyreminders.com.
 
-One-time setup:
+One-time setup, in the account that hosts the live site:
 
 1. In AWS CloudShell (or locally with AWS credentials), run
    `bash scripts/setup-github-deploy.sh <AmplifyAppId>`. It creates the role and prints its ARN.
-2. In GitHub: Settings > Secrets and variables > Actions > Variables, add `AWS_DEPLOY_ROLE_ARN`
-   with that ARN.
+   Without a command line: CloudFormation console (us-east-2) > Create stack > upload
+   `github-deploy-role.yml`, and copy `RoleArn` from the stack's Outputs.
+2. In GitHub: Settings > Secrets and variables > Actions > Variables, set `AWS_DEPLOY_ROLE_ARN`
+   to that ARN.
 
 Web hosting (S3 + CloudFront) is off by default because the account isn't verified for
 CloudFront yet. Once AWS verifies it:

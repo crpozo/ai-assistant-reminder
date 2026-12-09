@@ -1,6 +1,9 @@
-# Publishes the web app to Amplify Hosting on every push to main.
-# One-time setup: run infra/scripts/setup-github-deploy.sh, then save the role ARN it prints as the
-# repository variable AWS_DEPLOY_ROLE_ARN (Settings > Secrets and variables > Actions > Variables).
+# Publishes the web app to Amplify Hosting on every push to main. It fails, publishing nothing,
+# if the AWS role belongs to an account other than the one behind https://heyreminders.com, and
+# passes only once that site serves the new build.
+# One-time setup, in the account that hosts the site: run infra/scripts/setup-github-deploy.sh (or
+# create a stack from infra/github-deploy-role.yml), then save the role ARN as the repository
+# variable AWS_DEPLOY_ROLE_ARN (Settings > Secrets and variables > Actions > Variables).
 name: Deploy web
 
 on:
