@@ -138,6 +138,21 @@ export class CeoAssistantStack extends cdk.Stack {
         resources: [`arn:aws:ses:${this.region}:${this.account}:identity/*`, `arn:aws:ses:${this.region}:${this.account}:configuration-set/*`],
       })
     )
+    // Reminders by email: a one-time schedule per reminder calls this function at the reminder's time
+    const schedulerRole = new iam.Role(this, 'ReminderSchedulerRole', {
+      assumedBy: new iam.ServicePrincipal('scheduler.amazonaws.com', {
+        conditions: { StringEquals: { 'aws:SourceAccount': this.account } },
+      }),
+    })
+    schedulerRole.addToPolicy(new iam.PolicyStatement({ actions: ['lambda:InvokeFunction'], resources: [apiFn.functionArn] }))
+    apiFn.addEnvironment('SCHEDULER_ROLE_ARN', schedulerRole.roleArn)
+    apiFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        actions: ['scheduler:CreateSchedule', 'scheduler:DeleteSchedule'],
+        resources: [`arn:aws:scheduler:${this.region}:${this.account}:schedule/default/pamina-*`],
+      })
+    )
+    apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['iam:PassRole'], resources: [schedulerRole.roleArn] }))
     // Borrow Bedrock + Polly from the AI account
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sts:AssumeRole'], resources: [props.ai.roleArn] }))
     apiFn.addToRolePolicy(
@@ -176,6 +191,7 @@ export class CeoAssistantStack extends cdk.Stack {
       'POST /chat': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
       'POST /listen': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
       'POST /email': { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 0.2 },
+      'DELETE /reminder-email/{id}': { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 0.5 },
     } // raw JSON: PascalCase
 
     const authorizer = new HttpJwtAuthorizer(
@@ -190,7 +206,8 @@ export class CeoAssistantStack extends cdk.Stack {
     // Route settings need the route to exist first
     const listenRoutes = httpApi.addRoutes({ path: '/listen', methods: [apigw.HttpMethod.POST], integration })
     const emailRoutes = httpApi.addRoutes({ path: '/email', methods: [apigw.HttpMethod.POST], integration })
-    ;[...chatRoutes, ...listenRoutes, ...emailRoutes].forEach((r) => stage.node.addDependency(r))
+    const cancelRoutes = httpApi.addRoutes({ path: '/reminder-email/{id}', methods: [apigw.HttpMethod.DELETE], integration })
+    ;[...chatRoutes, ...listenRoutes, ...emailRoutes, ...cancelRoutes].forEach((r) => stage.node.addDependency(r))
     httpApi.addRoutes({ path: '/tasks', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration, authorizer })
     httpApi.addRoutes({
       path: '/tasks/{id}',

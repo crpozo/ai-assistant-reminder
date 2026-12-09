@@ -7,6 +7,8 @@ import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/cli
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, refsIn, TOOLS } from './actions'
+import { type Resolved, resolveAddress, spokenAddress } from './address'
+import { scheduleReminderEmail, timeZone } from './scheduler'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
 const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
@@ -60,6 +62,11 @@ tool says the address wasn't clear, ask her to say just the address again, slowl
 ("it's .ec, not .com"), call draft_email with only that change. If she asks to send it directly, without
 reading it back, call draft_email and then send_email in the same turn. If she says "remember that
 Carlos's email is…", use remember too, so you know it next time.
+Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
+with email set to the address words exactly as heard (or just the person's name). It is NOT saved until she confirms: the tool tells you
+the address it understood; read back the reminder, the day and time, and the address as dictated, and ask "¿Lo confirmo?" / "Should I set it?".
+When she says yes, call add_reminder again with the same fields and confirmed true. If the tool says the address wasn't clear, ask her to say
+just the address again, slowly, letter by letter if needed.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 
@@ -100,6 +107,7 @@ export interface ChatInput {
   context?: string
   fallback?: string
   history?: Turn[] // recent conversation, oldest first
+  tz?: string // her time zone (IANA), for reminders sent by email
 }
 
 // Bedrock wants turns that start with the user and alternate: merge and trim to fit
@@ -161,7 +169,8 @@ async function askModel(
   modelId: string,
   message: string,
   context?: string,
-  history: Turn[] = []
+  history: Turn[] = [],
+  tz?: string
 ): Promise<{ reply: string; actions: Action[] }> {
   // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
@@ -203,11 +212,18 @@ async function askModel(
       return { reply: spoken(reply), actions }
     }
     messages.push(out!)
+    // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
+    const mail = await Promise.all(calls.map((call) => emailReminder(call.name ?? '', call.input, message, context, tz)))
     messages.push({
       role: 'user',
-      content: calls.map((call): ContentBlock => {
+      content: calls.map((call, n): ContentBlock => {
+        const held = mail[n]
+        if (held && 'error' in held) {
+          return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: held.error } }] } }
+        }
+        const input = held ? held.input : call.input
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
-        const { action, error, note } = check(call.name ?? '', call.input, refs, context, drafted, SEND_NOW.test(message))
+        const { action, error, note } = check(call.name ?? '', input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
         if (action) {
           const gone = [...actions.map((x) => x.input), ...calls.filter((c) => c.name === 'delete_item' || c.name === 'complete_task').map((c) => c.input)]
@@ -442,7 +458,7 @@ async function speak(text: string, speed: Speed = 'normal', voice: VoiceId = VOI
   return Buffer.from(bytes).toString('base64')
 }
 
-export async function chat({ message, context, fallback, history, speed = 'normal', speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
+export async function chat({ message, context, fallback, history, tz, speed = 'normal', speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
   const t0 = Date.now()
   let reply: string
   let source: ChatOutput['source'] = 'model'
@@ -452,7 +468,7 @@ export async function chat({ message, context, fallback, history, speed = 'norma
   reply = ''
   for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
     try {
-      ;({ reply, actions } = await askModel(id, message, context, history))
+      ;({ reply, actions } = await askModel(id, message, context, history, tz))
       // A plain goodbye always ends the call, even if the model only said goodbye
       if (GOODBYE.test(message.trim()) && !actions.some((a) => a.name === 'end_conversation')) {
         actions.push({ name: 'end_conversation', input: {} })
@@ -484,4 +500,57 @@ export async function chat({ message, context, fallback, history, speed = 'norma
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
   }
   return { reply, source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+}
+
+const SPANISH = /(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)/i
+
+/**
+ * A reminder she wants by email. The address must be clear and read back to her first: until she confirms,
+ * nothing is saved and the model is told what to read back. Once confirmed, the email is scheduled for the
+ * reminder's time and the reminder keeps the schedule's id (deleting it cancels the email).
+ * Returns undefined for any other call.
+ */
+export async function emailReminder(
+  name: string,
+  raw: unknown,
+  message: string,
+  context = '',
+  tz?: string
+): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
+  const i = { ...((raw ?? {}) as Record<string, unknown>) }
+  if (name !== 'add_reminder' || typeof i.email !== 'string' || !i.email.trim()) return undefined
+  const spanish = languageOf(message) === 'es' || SPANISH.test(message)
+  let found: Resolved
+  try {
+    found = await resolveAddress(i.email, context)
+  } catch {
+    found = { sure: false, heard: i.email }
+  }
+  if (!found.sure || !found.address) {
+    return {
+      error: `Not saved: the email address was not clear (heard "${found.heard}"). Ask her in one short question to say just the address again, slowly (spelling the name if it is unusual).`,
+    }
+  }
+  const said = spokenAddress(found.address, spanish)
+  if (i.confirmed !== true) {
+    return {
+      error: `Not saved yet: she must confirm first. Read back in one or two short sentences what you will email, the day and time, and the address said like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with the same title, date, time, email "${found.address}" and confirmed true.`,
+    }
+  }
+  if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
+  try {
+    const emailId = await scheduleReminderEmail({
+      to: found.address,
+      title: i.title.trim().slice(0, 140),
+      note: typeof i.note === 'string' ? i.note.trim().slice(0, 200) : undefined,
+      date: i.date,
+      time: i.time,
+      tz: timeZone(tz),
+      spanish,
+    })
+    return { input: { ...i, email: found.address, emailId } }
+  } catch (err) {
+    console.warn('Reminder email not scheduled', { name: (err as Error).name, message: (err as Error).message })
+    return { error: 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }
+  }
 }

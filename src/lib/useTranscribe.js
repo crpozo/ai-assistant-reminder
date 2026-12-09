@@ -120,6 +120,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     deaf: false, // while she speaks on phones without echo cancellation: send silence instead
     deafUntil: 0, // ...and for a moment after (room echo of her last word)
     urls: null, // signed stream URLs fetched ahead of time { urls, at }
+    fetchingUrls: null, // the request for them, while it is on its way
   })
   // Per turn, per language: what each stream heard and how sure it was
   // { segs: { lang: Map(resultId → text) }, score: { lang: Map(resultId → points) }, unsettled, timers }
@@ -430,14 +431,19 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   )
 
   // Signed URLs are valid for 5 minutes: keep a pair ready so connecting skips a round trip
+  // (about a second on a phone, more when the server has been idle). One request at a time:
+  // a connection that starts while one is on its way waits for it instead of asking again.
   const prefetchUrls = useCallback(() => {
     const e = eng.current
-    if (e.fetchingUrls) return
-    e.fetchingUrls = true
-    getListenUrls()
-      .then((urls) => (e.urls = { urls, at: Date.now() }))
+    if (e.fetchingUrls) return e.fetchingUrls
+    if (e.urls && Date.now() - e.urls.at < URL_TTL_MS - 60000) return Promise.resolve()
+    e.fetchingUrls = getListenUrls()
+      .then((urls) => {
+        e.urls = { urls, at: Date.now() }
+      })
       .catch(() => {})
-      .finally(() => (e.fetchingUrls = false))
+      .finally(() => (e.fetchingUrls = null))
+    return e.fetchingUrls
   }, [])
   const takeUrls = () => {
     const e = eng.current
@@ -445,6 +451,19 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.urls = null
     return u && Date.now() - u.at < URL_TTL_MS ? u.urls : null
   }
+
+  // Ready before the first tap, and kept fresh while the app is on screen
+  useEffect(() => {
+    if (!supportedHere) return
+    const refresh = () => document.visibilityState === 'visible' && prefetchUrls()
+    refresh()
+    const timer = setInterval(refresh, 60000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [prefetchUrls])
 
   const openSock = (lang, url, pending) => {
     const e = eng.current
@@ -493,6 +512,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.ring = []
     e.ringLevels = []
     let urls = takeUrls()
+    if (!urls && e.fetchingUrls) {
+      await e.fetchingUrls // already on its way (the app just opened, or the mic just turned on)
+      urls = takeUrls()
+    }
     if (!urls) {
       try {
         urls = await getListenUrls()

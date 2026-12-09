@@ -42,6 +42,21 @@ export async function sendEmail({ to, subject, body }) {
   return data
 }
 
+const timeZone = () => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone
+  } catch {
+    return undefined
+  }
+}
+
+/** Cancel the email of a reminder she deleted. */
+export async function cancelReminderEmail(id) {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) return
+  await fetch(`${apiUrl}/reminder-email/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
 /**
  * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
  * `fallback` is spoken if the model is unavailable.
@@ -53,7 +68,7 @@ export async function askAssistant({ message, context, fallback, history = [], s
     fetch(`${apiUrl}/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message, context, fallback, history, speed, speak }),
+      body: JSON.stringify({ message, context, fallback, history, speed, speak, tz: timeZone() }),
       signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked

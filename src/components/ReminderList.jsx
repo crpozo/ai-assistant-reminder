@@ -91,6 +91,7 @@ export default function ReminderList({ reminders, onAdd, onRemove }) {
                 <div className="min-w-0 flex-1">
                   <p className={`line-clamp-2 text-[15px] font-semibold ${past ? 'text-tone-400' : 'text-fg'}`}>{r.title}</p>
                   {r.detail && <p className="mt-0.5 text-sm text-tone-400">{r.detail}</p>}
+                  {r.email && <p className="mt-0.5 text-sm text-tone-400">Email to {r.email}</p>}
                 </div>
                 <button type="button" onClick={() => onRemove(r.id)} aria-label={`Delete ${r.title}`} className={deleteBtn}>
                   <XIcon width={15} height={15} />

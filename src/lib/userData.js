@@ -2,6 +2,7 @@
 // Saved in this browser only, one copy per email, until the real login (Cognito)
 // moves it to the backend.
 import { useCallback, useSyncExternalStore } from 'react'
+import { cancelReminderEmail } from './api.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -71,8 +72,13 @@ export default function useUserData(email) {
     [change]
   )
   const removeReminder = useCallback(
-    (id) => change((d) => ({ ...d, reminders: d.reminders.filter((r) => r.id !== id) })),
-    [change]
+    (id) => {
+      // One that was going to be emailed: the email is cancelled too
+      const emailId = read(email).reminders.find((r) => r.id === id)?.emailId
+      if (emailId) cancelReminderEmail(emailId).catch(() => {})
+      change((d) => ({ ...d, reminders: d.reminders.filter((r) => r.id !== id) }))
+    },
+    [change, email]
   )
 
   const addEvent = useCallback(

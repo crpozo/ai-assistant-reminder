@@ -13,6 +13,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { chat } from './chat'
 import { type Language, type Stability, listenUrl } from './listen'
 import { MailError, sendMail } from './mail'
+import { cancelReminderEmail, type EmailReminder, REMINDER_SOURCE, sendReminderEmail } from './scheduler'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -81,7 +82,25 @@ function priority(value: unknown, fallback?: Priority): Priority | undefined {
 const toTask = ({ pk: _pk, sk: _sk, ...task }: Record<string, unknown>) => task as unknown as Task
 
 export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): Promise<APIGatewayProxyResultV2> => {
+  // A reminder's time has come: EventBridge Scheduler calls this function directly (not through the API)
+  const scheduled = event as unknown as { source?: string; reminder?: EmailReminder }
+  if (scheduled.source === REMINDER_SOURCE && scheduled.reminder) {
+    await sendReminderEmail(scheduled.reminder) // throws on failure, so the scheduler retries
+    return json(200, { sent: true })
+  }
+
   const route = event.routeKey
+
+  // She deleted a reminder that was going to be emailed: cancel the email (the id is unguessable)
+  if (route === 'DELETE /reminder-email/{id}') {
+    try {
+      await cancelReminderEmail(event.pathParameters?.id ?? '')
+      return json(204)
+    } catch (err) {
+      console.warn('Cancel reminder email failed', { name: (err as Error).name })
+      return json(400, { error: 'Could not cancel' })
+    }
+  }
 
   if (route === 'GET /health') {
     return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString() })
@@ -136,6 +155,7 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           context: optionalString(body.context, 'context', 8000),
           fallback: optionalString(body.fallback, 'fallback', 600),
           history: turns(body.history),
+          tz: optionalString(body.tz, 'tz', 64),
           speed: ['slower', 'normal', 'faster'].includes(body.speed as string) ? (body.speed as 'slower' | 'normal' | 'faster') : 'normal',
           speak: body.speak !== false,
         })

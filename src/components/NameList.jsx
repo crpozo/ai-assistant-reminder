@@ -19,7 +19,7 @@ export default function NameList({ names = [], onAdd, onRemove }) {
       <input
         value={name}
         onChange={(e) => setName(e.target.value)}
-        placeholder="Add a name, e.g. Helixona"
+        placeholder="A name or email, e.g. Helixona"
         aria-label="Name"
         maxLength={60}
         className={inputClass}
@@ -32,9 +32,9 @@ export default function NameList({ names = [], onAdd, onRemove }) {
   )
 
   return (
-    <GlassCard title="Names Pamina knows" icon={<UsersIcon width={16} height={16} />} count={names.length} footer={footer}>
+    <GlassCard title="Names and emails Pamina knows" icon={<UsersIcon width={16} height={16} />} count={names.length} footer={footer}>
       <p className="pb-3 text-sm text-tone-400">
-        Clients, companies and people you mention. When she mishears one, she writes it the way you spell it here.
+        Clients, companies, people and email addresses you mention. When she mishears one, she uses it the way you wrote it here.
       </p>
       {names.length === 0 ? (
         <p className="py-4 text-center text-[15px] text-tone-500">No names yet.</p>

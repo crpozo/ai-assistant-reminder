@@ -404,7 +404,7 @@ export default function AssistantPanel({ user, active = true }) {
   const respond = useCallback(
     async (said, { quietFor = 0, continues = false } = {}) => {
       // Her names as she writes them: speech recognition mishears names it never heard ("Elixona" → "Helixona")
-      const text = tidy(fixNames(said, dataRef.current.names))
+      const text = tidy(fixNames(said, (dataRef.current.names ?? []).filter((n) => !n.includes('@'))))
       request.current?.abort()
       clearTimeout(pending.current?.timer)
       const controller = new AbortController()
@@ -887,7 +887,7 @@ export default function AssistantPanel({ user, active = true }) {
       )}
 
       {/* Status */}
-      <p className="flex h-7 shrink-0 items-center justify-center text-sm text-tone-400">
+      <p className="flex h-8 shrink-0 items-center justify-center text-base font-medium text-tone-500">
         {statusText && (
           <span className="flex items-center gap-2">
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${mode === 'idle' ? 'bg-tone-500' : 'status-dot bg-cyan-400'}`} />

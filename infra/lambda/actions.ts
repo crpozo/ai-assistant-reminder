@@ -42,8 +42,24 @@ export const TOOLS: Tool[] = [
   ),
   spec(
     'add_reminder',
-    'Remind the user of something at a given day and time.',
-    { title: { type: 'string' }, date: DATE, time: TIME, note: { type: 'string' } },
+    'Remind the user of something at a given day and time. When she wants it by email ("por correo", "send me an email"), ' +
+      'also give email: the reminder is then emailed at that time, after she confirms the address.',
+    {
+      title: { type: 'string' },
+      date: DATE,
+      time: TIME,
+      note: { type: 'string' },
+      email: {
+        type: 'string',
+        description:
+          'Only when she wants the reminder by email: the address exactly as she said it (even garbled, like "ana arroba empresa punto e c"), ' +
+          'or just the name of the person if she said a name ("a Carlos"). Never invent one.',
+      },
+      confirmed: {
+        type: 'boolean',
+        description: 'true only when calling it again after she said yes to your read-back of this emailed reminder.',
+      },
+    },
     ['title', 'date', 'time']
   ),
   spec(
@@ -116,7 +132,7 @@ const isDate = (v: unknown) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.te
 const isTime = (v: unknown) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)
 const text = (v: unknown, max = 140) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 
-const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i
+export const EMAIL = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[a-z]{2,}$/i
 
 // Letters spelled out loud, in Spanish and English ("ere e ene e", "punto e ce")
 const LETTERS: Record<string, string> = {
@@ -154,13 +170,13 @@ const PROVIDERS: [RegExp, string][] = [
 ]
 
 /** Addresses we already know: from the context (her contacts) and the app's own sender. */
-function knownAddresses(context: string): string[] {
+export function knownAddresses(context: string): string[] {
   const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
   const found = `${context} ${env}`.match(/[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/gi) ?? []
   return [...new Set(found.map((a) => a.toLowerCase()))]
 }
 
-const editDistance = (a: string, b: string): number => {
+export const editDistance = (a: string, b: string): number => {
   const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
   for (let j = 1; j <= b.length; j++) d[0][j] = j
   for (let i = 1; i <= a.length; i++)
@@ -272,7 +288,11 @@ export function check(
     }
     case 'add_reminder': {
       if (!title || !isDate(i.date) || !isTime(i.time)) return { error: 'Ask the user what day and time to remind them.' }
-      return { action: { name, input: { title, date: i.date, time: i.time, note: text(i.note, 200) } } }
+      // email: already resolved to a checked address by the caller (see address.ts)
+      const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
+      const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
+      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(emailId ? { email, emailId } : {}) }
+      return { action: { name, input }, note: emailId ? `Saved. The email will go to ${email} at that time. Confirm it in one short sentence.` : undefined }
     }
     case 'set_timer': {
       const secs = Math.round((Number(i.minutes) || 0) * 60 + (Number(i.seconds) || 0))

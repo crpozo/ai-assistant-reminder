@@ -31,7 +31,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const rems = reminders.filter((r) => fromInputs(r.date, r.time) >= now).slice(0, 20)
   const remRefs = ref('r', rems)
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${r.email ? ` (by email to ${r.email})` : ''}`
   )
 
   const mems = memories.slice(-30)
@@ -67,7 +67,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them
     ...(names.length
       ? [
-          `Names she uses (people, clients, companies). Speech recognition often mishears them ("Elixona" or "Exona" for "Helixona"): when a word sounds like one of these, it is that name, so understand it that way and write it exactly like this in tool fields and replies:\n${names
+          `Names and emails she uses (people, clients, companies). Speech recognition often mishears them ("Elixona" or "Exona" for "Helixona"): when a word sounds like one of these, it is that name, so understand it that way and write it exactly like this in tool fields and replies:\n${names
             .slice(-100)
             .map((n) => `- ${n}`)
             .join('\n')}`,
@@ -110,8 +110,9 @@ export function applyActions(actions = [], refs = {}, data) {
         data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
         notes.push(`Task added · ${i.title}`)
       } else if (name === 'add_reminder') {
-        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '' })
-        notes.push(`Reminder set · ${i.title}, ${formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}`)
+        const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : {}
+        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...byEmail })
+        notes.push(`Reminder set · ${i.title}, ${formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? ` · email to ${i.email}` : ''}`)
       } else if (name === 'complete_task') {
         const id = refs[i.ref]
         const task = data.tasks.find((t) => t.id === id)
