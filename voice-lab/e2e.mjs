@@ -97,7 +97,7 @@ async function runCase(c) {
         const role = li.className.includes('justify-center') ? 'note' : li.className.includes('justify-end') ? (p.className.includes('border-dashed') ? 'interim' : 'user') : 'assistant'
         return [{ role, text: text(p) }]
       })
-      const status = text(document.querySelector('section > p.h-7') ?? document.createElement('p'))
+      const status = text(document.querySelector('section > p.h-7, section > p.h-8') ?? document.createElement('p'))
       const snap = JSON.stringify({ status, messages })
       if (snap !== last) (last = snap), window.__lab({ type: 'screen', status, messages })
     }, 100)

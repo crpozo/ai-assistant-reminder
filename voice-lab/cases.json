@@ -690,5 +690,26 @@
     "time": "08:00"
    }
   ]
+ },
+ {
+  "id": "email_es",
+  "group": "Recordatorio por correo, dirección dictada · español",
+  "parts": [
+   "es_email"
+  ],
+  "said": "Hola Pamina, necesito que crees un recordatorio para carlos arroba mindfultech punto ec para hoy a las seis y dieciocho.",
+  "expect": [],
+  "expectReply": "mindfultech"
+ },
+ {
+  "id": "email_fast_es",
+  "group": "Recordatorio por correo, dirección dictada, habla rápida (×1,2) · español",
+  "parts": [
+   "es_email"
+  ],
+  "tempo": 1.2,
+  "said": "Hola Pamina, necesito que crees un recordatorio para carlos arroba mindfultech punto ec para hoy a las seis y dieciocho.",
+  "expect": [],
+  "expectReply": "mindfultech"
  }
 ]

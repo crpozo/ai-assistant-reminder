@@ -1,12 +1,38 @@
 {
-  "note": "every case with the quiet-voice fix (branch build) against the server at stability medium, then videos of the two cases that failed before, and the Spanish two-reminder recording three more times",
+  "note": "every case on main after the email-reminder changes, plus a dictated email address (the phrase that failed live), three times and on video",
   "before": "d966ef7",
   "runs": [
-    { "build": "after", "parallel": 2 },
-    { "name": "after-video", "build": "after", "video": true, "parallel": 1, "cases": ["low_es", "multi_es"] },
-    { "name": "rep-1", "build": "after", "parallel": 1, "cases": ["multi_es", "low_es"] },
-    { "name": "rep-2", "build": "after", "parallel": 1, "cases": ["multi_es", "low_es"] },
-    { "name": "rep-3", "build": "after", "parallel": 1, "cases": ["multi_es", "low_es"] }
+    {
+      "build": "after",
+      "parallel": 2
+    },
+    {
+      "name": "email-video",
+      "build": "after",
+      "video": true,
+      "parallel": 1,
+      "cases": [
+        "email_es"
+      ]
+    },
+    {
+      "name": "email-2",
+      "build": "after",
+      "parallel": 1,
+      "cases": [
+        "email_es",
+        "email_fast_es"
+      ]
+    },
+    {
+      "name": "email-3",
+      "build": "after",
+      "parallel": 1,
+      "cases": [
+        "email_es",
+        "email_fast_es"
+      ]
+    }
   ],
   "dump": []
 }

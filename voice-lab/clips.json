@@ -107,6 +107,10 @@
   "en_also": {
    "voice": "en",
    "text": "Tomorrow at 5 PM remind me to also pay the electricity bill."
+  },
+  "es_email": {
+   "voice": "es",
+   "text": "Hola Pamina, necesito que crees un recordatorio para carlos arroba mindfultech punto e ce, para hoy a las seis y dieciocho."
   }
  }
 }
