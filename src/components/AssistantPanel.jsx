@@ -214,6 +214,8 @@ export default function AssistantPanel({ user, active = true }) {
   const data = useUserData(user?.email)
   const dataRef = useRef(data)
   dataRef.current = data
+  const userRef = useRef(user)
+  userRef.current = user
   const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio } = useVoice()
 
   const clearTimers = () => {
@@ -433,7 +435,7 @@ export default function AssistantPanel({ user, active = true }) {
       setMessages((m) => [...(continues ? m.filter((x) => x !== messagesRef.current[half]) : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
       const fallback = replyFor(text, t, dataRef.current)
-      const ctx = buildContext(t, dataRef.current)
+      const ctx = buildContext(t, { ...dataRef.current, me: userRef.current?.email })
       const p = {
         text,
         controller,

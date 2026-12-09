@@ -151,7 +151,7 @@ async function domainFrom(after: string, context: string): Promise<string | unde
   if (!domain) return undefined
   const labels = domain.split('.').filter(Boolean)
   if (!labels.length) return undefined
-  // "Mindful. Tech. EC": the dots she paused at aren't all part of the address
+  // "Bright. Way. EC": the dots she paused at aren't all part of the address
   const last = labels.length > 1 ? labels[labels.length - 1] : ''
   const names = [...new Set([labels[0], labels.length > 2 ? labels.slice(0, -1).join('') : '', last ? '' : labels.join('')])].filter((n) => n.length >= 3)
   const known = [...new Set(herAddresses(context).map((a) => a.split('@')[1]))]
