@@ -236,7 +236,7 @@ async function askModel(
       calls.map((call) =>
         call.name === 'send_email' && !refs.has('d1')
           ? sendReminderNow(context, tz, spanishOut)
-          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '))
+          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )
     messages.push({
@@ -552,7 +552,8 @@ export async function emailReminder(
   guess?: Resolved, // the address worked out from the conversation, when there is one
   spanish = languageOf(message) === 'es',
   lastReply = '',
-  recent = message // her last few messages
+  recent = message, // her last few messages
+  asked = lastReply // Pamina's last few replies
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (name !== 'add_reminder') return undefined
@@ -577,7 +578,7 @@ export async function emailReminder(
     return { error: 'Not saved yet: she wants it emailed to herself and her own email is not saved. Ask her once for her email address (it will be kept for next time). Do not ask anything else.' }
   }
   // Her own address: the one saved, or the one she gave when asked for hers (kept for next time)
-  if (found.address && (found.address === own || (!own && toSelf && /(tu correo|tu direcci[oó]n|your email|your address)/i.test(lastReply)))) i.mine = true
+  if (found.address && (found.address === own || (!own && toSelf && /(tu correo|tu direcci[oó]n|your email|your address)/i.test(asked)))) i.mine = true
   else delete i.mine
   // The day and time she will hear read back are the ones that get saved (today's hour that already passed, a weekday…)
   if (typeof i.date === 'string' && typeof i.time === 'string') {
@@ -602,7 +603,7 @@ export async function emailReminder(
   const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
   if (i.confirmed !== true && !(yes && readBack)) {
     return {
-      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayOf({ name, input: i }).day ?? i.date}) and time (${clock12(String(i.time))}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
+      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
@@ -646,8 +647,23 @@ export async function sendReminderNow(context = '', tz?: string, spanish = false
   return { done: { name: 'delete_item', input: { ref } }, note: `Sent just now to ${to}, and that reminder is off her list. Tell her it was sent.` }
 }
 
-/** "17:12" → "5:12 PM", the way she says it */
-const clock12 = (hhmm: string) => {
+
+/** "today" / "tomorrow" (in her language) when it is one of those, so the read-back never calls today "mañana" */
+function dayWord(date: string, context: string, spanish: boolean): string | undefined {
+  const today = context.match(/\((\d{4}-\d{2}-\d{2}) \d{2}:\d{2}\)/)?.[1]
+  if (!today) return undefined
+  const next = new Date(`${today}T12:00:00Z`)
+  next.setUTCDate(next.getUTCDate() + 1)
+  if (date === today) return spanish ? 'hoy' : 'today'
+  if (date === next.toISOString().slice(0, 10)) return spanish ? 'mañana' : 'tomorrow'
+  return undefined
+}
+
+/** "17:34" said the way she says it: "5:34 de la tarde" / "5:34 PM" */
+function spokenClock(hhmm: string, spanish: boolean): string {
   const [h, m] = hhmm.split(':').map(Number)
-  return Number.isNaN(h) ? hhmm : `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`
+  if (Number.isNaN(h)) return hhmm
+  const t = `${((h + 11) % 12) + 1}:${String(m).padStart(2, '0')}`
+  if (!spanish) return `${t} ${h < 12 ? 'AM' : 'PM'}`
+  return `${t} de la ${h < 12 ? 'mañana' : h < 19 ? 'tarde' : 'noche'}`
 }
