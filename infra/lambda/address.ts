@@ -30,10 +30,14 @@ const near = (a: string, b: string) => {
   return Math.max(a.length, b.length) <= 5 ? d <= 1 : d / Math.max(a.length, b.length) <= 0.36
 }
 
+// The app's own sender and reply-to are not hers: "Hola Pamina" must never pick Pamina's address
+const OWN = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`.toLowerCase()
+const herAddresses = (context: string) => knownAddresses(context).filter((a) => !OWN.includes(a))
+
 /** Each known address with the names written next to it in the context ("- Carlos Pozo <carlos@x.com>"). */
 function aliases(context: string): { address: string; names: string[] }[] {
   const out = new Map<string, Set<string>>()
-  for (const address of knownAddresses(context)) out.set(address, new Set([letters(address.split('@')[0])]))
+  for (const address of herAddresses(context)) out.set(address, new Set([letters(address.split('@')[0])]))
   for (const line of context.split('\n')) {
     const found = line.match(/[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/i)
     if (!found) continue
@@ -142,7 +146,7 @@ async function domainFrom(after: string, context: string): Promise<string | unde
   const labels = domain.split('.').filter(Boolean)
   const name = labels[0]
   if (!name || name.length < 3) return undefined
-  const known = [...new Set(knownAddresses(context).map((a) => a.split('@')[1]))]
+  const known = [...new Set(herAddresses(context).map((a) => a.split('@')[1]))]
   const alike = known.filter((d) => near(letters(name), letters(d.split('.')[0])))
   if (alike.length === 1) return alike[0]
   if (labels.length >= 2 && EMAIL.test(`x@${labels.join('.')}`) && (await receivesMail(labels.join('.')))) return labels.join('.')
@@ -178,7 +182,7 @@ export async function guessAddress(turns: string[], context = ''): Promise<Resol
   for (const s of segs) if ((domain = await domainFrom(s.after, context))) break
   if (user && domain) return { address: `${user}@${domain}`, sure: true, heard: latest }
   if (domain) {
-    const there = knownAddresses(context).filter((a) => a.endsWith(`@${domain}`))
+    const there = herAddresses(context).filter((a) => a.endsWith(`@${domain}`))
     if (there.length === 1) return { address: there[0], sure: true, heard: latest }
   }
   // Only a name ("para Carlos"): one of the addresses she saved
