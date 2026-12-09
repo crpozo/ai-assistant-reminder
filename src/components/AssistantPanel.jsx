@@ -428,7 +428,7 @@ export default function AssistantPanel({ user, active = true }) {
       const history = all
         .slice(ended + 1)
         .filter((m) => m.role !== 'note')
-        .slice(-6)
+        .slice(-12) // an email address can be dictated over several messages
         .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
       setMessages((m) => [...(continues ? m.filter((x) => x !== messagesRef.current[half]) : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
