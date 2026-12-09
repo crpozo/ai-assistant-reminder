@@ -236,7 +236,7 @@ async function askModel(
       calls.map((call) =>
         call.name === 'send_email' && !refs.has('d1')
           ? sendReminderNow(context, tz, spanishOut)
-          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1])
+          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '))
       )
     )
     messages.push({
@@ -539,6 +539,10 @@ const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|q
  * reminder's time and the reminder keeps the schedule's id (deleting it cancels the email).
  * Returns undefined for any other call.
  */
+// She wants it sent to herself, by email
+const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[eé]rdame|a m[ií] correo|mi correo|email me|e-?mail it to me|send me|send it to me|to me|my email|my inbox)(?!\p{L})/iu
+const BY_MAIL = /(?<!\p{L})(correo|e-?mail|mail|inbox)(?!\p{L})/iu
+
 export async function emailReminder(
   name: string,
   raw: unknown,
@@ -547,21 +551,34 @@ export async function emailReminder(
   tz?: string,
   guess?: Resolved, // the address worked out from the conversation, when there is one
   spanish = languageOf(message) === 'es',
-  lastReply = ''
+  lastReply = '',
+  recent = message // her last few messages
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
-  if (name !== 'add_reminder' || typeof i.email !== 'string' || !i.email.trim()) return undefined
-  // To herself: the email she signed in with (never make her dictate her own address)
+  if (name !== 'add_reminder') return undefined
+  // Her own address, saved once (there is no sign-in email)
   const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
-  const toSelf = /^(me|myself|my email|mine|mi correo|m[ií]|yo|a m[ií]|her|herself|own|self)$/i.test(i.email.trim())
-  let found: Resolved
+  // "Mándame un recordatorio por correo", "email me…": to herself, whatever the model wrote in email
+  const toSelf =
+    TO_SELF.test(recent) || (typeof i.email === 'string' && /^(me|myself|my email|mine|mi correo|m[ií]|yo|a m[ií]|her|herself|own|self)$/i.test(i.email.trim()))
+  const named = typeof i.email === 'string' && i.email.trim() ? i.email.trim() : ''
+  if (!named && !(toSelf && BY_MAIL.test(recent))) return undefined // a reminder in the app only
+  // Someone she named or dictated comes first ("recuérdame por correo para Carlos"); otherwise her own address
+  let found: Resolved = { sure: false, heard: named }
   try {
-    found = own && (toSelf || i.email.trim().toLowerCase() === own.toLowerCase()) ? { address: own, sure: true, heard: i.email } : await resolveAddress(i.email, context)
+    if (named) found = await resolveAddress(named, context)
   } catch {
-    found = { sure: false, heard: i.email }
+    // stays unclear
   }
-  // The model copied a garbled piece, but the conversation as a whole makes the address clear
-  if ((!found.sure || !found.address) && guess?.address) found = guess
+  if ((!found.sure || !found.address) && guess?.address) found = guess // the conversation as a whole makes it clear
+  if ((!found.sure || !found.address) && toSelf && own) found = { address: own, sure: true, heard: named }
+  // To herself, her address not saved yet, and she hasn't said it: ask for it once (never "the address of Helixona")
+  if ((!found.sure || !found.address) && toSelf && !own) {
+    return { error: 'Not saved yet: she wants it emailed to herself and her own email is not saved. Ask her once for her email address (it will be kept for next time). Do not ask anything else.' }
+  }
+  // Her own address: the one saved, or the one she gave when asked for hers (kept for next time)
+  if (found.address && (found.address === own || (!own && toSelf && /(tu correo|tu direcci[oó]n|your email|your address)/i.test(lastReply)))) i.mine = true
+  else delete i.mine
   // The day and time she will hear read back are the ones that get saved (today's hour that already passed, a weekday…)
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }
