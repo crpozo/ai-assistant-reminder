@@ -1,5 +1,5 @@
 {
-  "note": "every case on main after the email-reminder changes, plus a dictated email address (the phrase that failed live), three times and on video",
+  "note": "every case on main after the server fix for changing a reminder's time in Spanish, and the three cases that had regressed three more times",
   "before": "d966ef7",
   "runs": [
     {
@@ -7,30 +7,36 @@
       "parallel": 2
     },
     {
-      "name": "email-video",
+      "name": "change-2",
       "build": "after",
-      "video": true,
       "parallel": 1,
       "cases": [
-        "email_es"
+        "turn2_es",
+        "turn2b_es",
+        "noise2_es",
+        "turn2_en"
       ]
     },
     {
-      "name": "email-2",
+      "name": "change-3",
       "build": "after",
       "parallel": 1,
       "cases": [
-        "email_es",
-        "email_fast_es"
+        "turn2_es",
+        "turn2b_es",
+        "noise2_es",
+        "turn2_en"
       ]
     },
     {
-      "name": "email-3",
+      "name": "change-4",
       "build": "after",
       "parallel": 1,
       "cases": [
-        "email_es",
-        "email_fast_es"
+        "turn2_es",
+        "turn2b_es",
+        "noise2_es",
+        "turn2_en"
       ]
     }
   ],
