@@ -1,8 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   CEO Assistant: lets GitHub Actions (main branch of crpozo/ai-assistant-reminder) publish the web
-  app to Amplify in this account. Same result as scripts/setup-github-deploy.sh, for accounts where
-  only the console is at hand. Create it in the account that hosts the live site, region us-east-2.
+  app to Amplify in this account and, with ServerDeploys, deploy the server with CDK. For accounts
+  where only the console is at hand. Create it in the account that hosts the live site, us-east-2.
 
 Parameters:
   GitHubProvider:
@@ -18,8 +18,17 @@ Parameters:
     AllowedPattern: '^(\*|[a-z0-9]+)$'
     Description: Amplify app the role may publish to. Leave * for whichever app this account has.
 
+  ServerDeploys:
+    Type: String
+    Default: 'yes'
+    AllowedValues: ['yes', 'no']
+    Description: >-
+      "yes" also lets GitHub deploy the server (API, functions, login, data) with CDK, which means
+      it can change this account's infrastructure. "no" limits it to publishing the web app.
+
 Conditions:
   CreateProvider: !Equals [!Ref GitHubProvider, create]
+  DeployServer: !Equals [!Ref ServerDeploys, 'yes']
 
 Resources:
   GitHubOidc:
@@ -63,6 +72,21 @@ Resources:
               - Effect: Allow
                 Action: cloudformation:DescribeStacks
                 Resource: !Sub arn:aws:cloudformation:us-east-2:${AWS::AccountId}:stack/CeoAssistant/*
+        - !If
+          - DeployServer
+          - PolicyName: deploy-server
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                # The server's settings are read from its deployed template
+                - Effect: Allow
+                  Action: cloudformation:GetTemplate
+                  Resource: !Sub arn:aws:cloudformation:us-east-2:${AWS::AccountId}:stack/CeoAssistant/*
+                # CDK deploys through the roles that `cdk bootstrap` created in this account
+                - Effect: Allow
+                  Action: [sts:AssumeRole, sts:TagSession]
+                  Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/cdk-hnb659fds-*-role-${AWS::AccountId}-us-east-2
+          - !Ref AWS::NoValue
 
 Outputs:
   RoleArn:

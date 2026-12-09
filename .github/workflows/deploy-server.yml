@@ -1,0 +1,98 @@
+# Deploys the server (infra/: API, functions, login, data) with CDK on every push to main that
+# touches it. There is no config.local.json here: the settings are read from the server that is
+# deployed (infra/scripts/deployed.mjs), so custom domains, AI role, mail sender and budget stay
+# as they are.
+# Only changes to the functions' code go out on their own. Anything else (new resources, settings,
+# permissions) stops the run, deploying nothing, unless the commit message says [deploy-infra].
+# [dry-run] in the commit message shows what would change and deploys nothing.
+# Needs the role of infra/github-deploy-role.yml (ServerDeploys: yes) in AWS_DEPLOY_ROLE_ARN.
+name: Deploy server
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/lambda/**'
+      - 'infra/lib/**'
+      - 'infra/bin/**'
+      - 'infra/cdk.json'
+      - 'infra/package.json'
+      - 'infra/package-lock.json'
+      - 'infra/scripts/deployed.mjs'
+      - '.github/workflows/deploy-server.yml'
+  workflow_dispatch:
+    inputs:
+      infra:
+        description: Also apply changes beyond the functions' code
+        type: boolean
+        default: false
+      dry_run:
+        description: Only show what would change
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write # short-lived AWS credentials through OIDC
+  contents: read
+
+concurrency:
+  group: deploy-server
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: infra
+    env:
+      INFRA: ${{ inputs.infra || contains(github.event.head_commit.message, '[deploy-infra]') }}
+      DRY_RUN: ${{ inputs.dry_run || contains(github.event.head_commit.message, '[dry-run]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: infra/package-lock.json
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN || vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+          mask-aws-account-id: true
+      - name: Read the settings of the deployed server
+        id: settings
+        run: |
+          aws cloudformation get-template --stack-name CeoAssistant --query TemplateBody --output json > "$RUNNER_TEMP/deployed.json"
+          node scripts/deployed.mjs config "$RUNNER_TEMP/deployed.json" "$(aws sts get-caller-identity --query Account --output text)"
+      - name: Build
+        run: npx cdk synth --quiet ${{ steps.settings.outputs.cdk_args }}
+      - name: What a deploy would change
+        id: changes
+        run: node scripts/deployed.mjs changes "$RUNNER_TEMP/deployed.json" cdk.out/CeoAssistant.template.json
+      - name: Stop when more than the code changes
+        if: steps.changes.outputs.verdict == 'infra' && env.INFRA != 'true' && env.DRY_RUN != 'true'
+        run: |
+          echo "::error::This push changes more than the functions' code (see the list in the step above). Nothing was deployed. If the changes are intended, push a commit whose message contains [deploy-infra]."
+          exit 1
+      - name: Deploy
+        id: deploy
+        if: env.DRY_RUN != 'true' && (steps.changes.outputs.verdict == 'code' || (steps.changes.outputs.verdict == 'infra' && env.INFRA == 'true'))
+        # exactly what was built and checked above
+        run: npx cdk deploy --app cdk.out --require-approval never
+      - name: Check that the live server answers
+        if: steps.deploy.outcome == 'success'
+        run: |
+          API="$(aws cloudformation describe-stacks --stack-name CeoAssistant --query "Stacks[0].Outputs[?OutputKey=='ApiUrl'].OutputValue | [0]" --output text)"
+          for _ in 1 2 3; do
+            CODE="$(curl -sS -o "$RUNNER_TEMP/reply.json" -w '%{http_code}' --max-time 40 -X POST -H 'content-type: application/json' \
+              -d '{"message":"Hello","context":"Current time: Monday, January 5, 10:00 AM (2026-01-05 10:00).","fallback":"Hello.","history":[],"speak":false}' "$API/chat" || true)"
+            if [ "$CODE" = 200 ] && node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); if (typeof d.reply !== "string" || !d.reply) process.exit(1); console.log("The server answers (" + d.source + ")")' "$RUNNER_TEMP/reply.json"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Deployed, but the server does not answer /chat (HTTP $CODE). Fix it or deploy the previous commit again."
+          exit 1

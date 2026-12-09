@@ -21,8 +21,8 @@ serves the new build. `SITE_URL=""` skips both checks, for an account that has n
 ## Prerequisites
 
 Copy `config.example.json` to `config.local.json` (ignored by Git) and fill in the account IDs,
-the budget alert email and the AI role. On a machine without that file, `npm run recover-config` rebuilds it from the deployed stack,
-custom domains and mail sender included (check with `npm run diff` before any deploy: it must show no change to the API's allowed origins). The AWS CLI profile is `future-unicorn` by default
+the budget alert email and the AI role. On a machine without that file, `npm run recover-config` rebuilds it from the template of the
+deployed stack, custom domains and mail sender included (check with `npm run diff` before any deploy). The AWS CLI profile is `future-unicorn` by default
 (`AWS_PROFILE_NAME` overrides it in `publish-web`).
 
 ```powershell
@@ -65,18 +65,28 @@ The web app is live at the `AmplifyUrl` output (https://main.<AMPLIFY_APP_ID>.am
 Every push to `main` that touches the web app runs `.github/workflows/deploy-web.yml`, which
 builds the frontend and publishes it to Amplify (about 2 minutes). It signs in to AWS with
 short-lived credentials (OIDC role `ceo-assistant-web-deploy`, limited to publishing this Amplify
-branch); no AWS keys are stored in GitHub. Backend changes under `infra/` still need `npm run deploy`.
+branch); no AWS keys are stored in GitHub.
 The run fails, publishing nothing, if the role belongs to an account other than the one behind
 https://heyreminders.com.
+
+Every push to `main` that touches the server (`infra/lambda`, `infra/lib`, `infra/bin`) runs
+`.github/workflows/deploy-server.yml`, which deploys it with CDK and then checks that the live
+API answers. It needs no `config.local.json`: it reads the settings from the template of the
+deployed stack (`scripts/deployed.mjs`), so they stay as they are; changing a setting (a domain,
+the model, the mail sender) is still a manual `npm run deploy`. Only changes to the functions'
+code go out on their own. Anything else stops the run, deploying nothing, unless the commit
+message contains `[deploy-infra]`; `[dry-run]` only lists what would change.
 
 One-time setup, in the account that hosts the live site:
 
 1. In AWS CloudShell (or locally with AWS credentials), run
    `bash scripts/setup-github-deploy.sh <AmplifyAppId>`. It creates the role and prints its ARN.
    Without a command line: CloudFormation console (us-east-2) > Create stack > upload
-   `github-deploy-role.yml`, and copy `RoleArn` from the stack's Outputs.
+   `github-deploy-role.yml`, and copy `RoleArn` from the stack's Outputs. Only this template
+   (parameter `ServerDeploys: yes`) lets GitHub deploy the server too: through the CDK bootstrap
+   roles it can then change the account's infrastructure, not just publish the web app.
 2. In GitHub: Settings > Secrets and variables > Actions > Variables, set `AWS_DEPLOY_ROLE_ARN`
-   to that ARN.
+   to that ARN. Saved as a secret of the same name instead, it stays out of the public run logs.
 
 Web hosting (S3 + CloudFront) is off by default because the account isn't verified for
 CloudFront yet. Once AWS verifies it:

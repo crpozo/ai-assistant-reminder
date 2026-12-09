@@ -41,8 +41,10 @@ jobs:
             | jq -r '.value | split(".")[1] | gsub("-"; "+") | gsub("_"; "/") | . + ("=" * ((4 - length % 4) % 4)) | @base64d | fromjson | {sub, aud, iss}'
       - uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          # a secret of the same name wins over the variable, and keeps the ARN out of the public log
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN || vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-2
+          mask-aws-account-id: true
       - name: Read stack outputs
         run: |
           aws cloudformation describe-stacks --stack-name CeoAssistant --region us-east-2 \
