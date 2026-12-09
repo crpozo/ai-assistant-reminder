@@ -10,6 +10,7 @@ import { fixNames } from '../lib/names.js'
 import useVoice from '../lib/useVoice.js'
 import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
+import { diagOn, download as downloadDiag, note as diagNote } from '../lib/voiceDiag.js'
 import useUserData from '../lib/userData.js'
 import { askAssistant, sendEmail } from '../lib/api.js'
 
@@ -148,6 +149,7 @@ export default function AssistantPanel({ user, active = true }) {
   const setMode = useCallback((m) => {
     modeRef.current = m
     setModeState(m)
+    diagNote('mode', { mode: m })
     // Deaf while she speaks on echo-prone phones (set right away, before her audio starts)
     speechRef.current?.deafen?.(echoProne && m === 'speaking')
   }, [])
@@ -229,6 +231,7 @@ export default function AssistantPanel({ user, active = true }) {
     clearTimers()
     const words = answer.split(' ')
     const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
+    diagNote('answer', { text: answer })
     setMessages((m) => [...m, { id, role: 'assistant', text: answer }].slice(-40))
     setRevealId(id)
     setShownWords(0)
@@ -407,6 +410,7 @@ export default function AssistantPanel({ user, active = true }) {
     async (said, { quietFor = 0, continues = false } = {}) => {
       // Her names as she writes them: speech recognition mishears names it never heard ("Elixona" → "Helixona")
       const text = tidy(fixNames(said, (dataRef.current.names ?? []).filter((n) => !n.includes('@'))))
+      diagNote('said', { said, text, quietFor, continues })
       request.current?.abort()
       clearTimeout(pending.current?.timer)
       const controller = new AbortController()
@@ -630,6 +634,7 @@ export default function AssistantPanel({ user, active = true }) {
   startBargeRef.current = startBarge
 
   const toggleMic = useCallback(() => {
+    diagNote('tap-mic', { turningOn: !micOnRef.current, mode: modeRef.current })
     if (micOnRef.current) {
       setMicOn(false)
       barge.current = false
@@ -897,6 +902,12 @@ export default function AssistantPanel({ user, active = true }) {
           </span>
         )}
       </p>
+
+      {diagOn() && (
+        <button type="button" onClick={downloadDiag} className="shrink-0 text-xs text-tone-400 underline">
+          Descargar diagnóstico de voz
+        </button>
+      )}
 
       {/* Controls: mic on/off in the middle, speaker on/off bottom right */}
       <div className="mt-1 flex w-full shrink-0 flex-col items-center">

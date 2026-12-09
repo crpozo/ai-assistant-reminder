@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getListenUrls } from './api.js'
 import { audioEvent, readMessage, workletModule } from './transcribeStream.js'
+import * as diag from './voiceDiag.js'
 
 // End of turn: how long a pause means "I'm probably done". The app then asks the assistant, but only
 // acts on the answer if she is still quiet when it arrives (see AssistantPanel): a pause to think doesn't cut her off
@@ -214,6 +215,13 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       if (t.peak && near) e.herLevel = e.herLevel ? (e.herLevel + t.peak) / 2 : t.peak
     }
     const other = spoke ? textOf(t, LANGS.find((l) => l !== lang)) : '' // the other language's reading of the same words
+    if (diag.diagOn()) {
+      const e = eng.current
+      diag.note('deliver', {
+        heard, lang, near, faint: Boolean(t.faint), barge: Boolean(t.barge), peak: t.peak ?? 0, speechLevel: e.speechLevel, herLevel: e.herLevel, floor: e.floor,
+        quietFor: quietFor(t), unsettled: [...t.unsettled], texts: Object.fromEntries(LANGS.map((l) => [l, textOf(t, l)])), tookMs: Date.now() - t.started,
+      })
+    }
     cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt })
   }, [])
 
@@ -505,9 +513,11 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       const m = readMessage(data)
       if (m.type === 'event' && m.name === 'TranscriptEvent') {
         e.failures = 0
+        if (diag.diagOn()) diag.note('results', { lang, audioSeconds: s.levels.length / 10, results: diag.compact(m.body?.Transcript?.Results) })
         onResultsRef.current(lang, m.body?.Transcript?.Results, s.levels)
       } else if (m.type === 'exception') {
         console.warn('Transcribe', lang, m.name, m.body?.Message)
+        diag.note('stream-error', { lang, name: m.name, message: m.body?.Message })
         if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
       }
     }
@@ -558,6 +568,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     }
     const pending = e.pending
     e.pending = []
+    diag.note('stream-open', { langs, preRollChunks: pending.length })
     e.socks = langs.map((l) => openSock(l, urls[l], pending.slice()))
   }, [prefetchUrls])
 
@@ -575,6 +586,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         return
       }
       cbs.current.onLevel?.(rms)
+      diag.heard(pcm, rms, e.wsState)
       // The room's quiet level: the quietest moment of the last 3 seconds (speech always has gaps)
       e.recent.push(rms)
       if (e.recent.length > 30) e.recent.shift()
@@ -640,6 +652,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         node.port.onmessage = ({ data }) => onChunk(data.pcm, data.rms)
         if (ctx.state !== 'running') await ctx.resume().catch(() => {})
         e.mic = { stream, ctx, node }
+        if (diag.diagOn()) {
+          const { autoGainControl, echoCancellation, noiseSuppression, sampleRate, channelCount } = stream.getAudioTracks()[0]?.getSettings?.() ?? {}
+          diag.note('mic-open', { settings: { autoGainControl, echoCancellation, noiseSuppression, sampleRate, channelCount }, contextRate: ctx.sampleRate })
+        }
         prefetchUrls()
         return true
       } catch (err) {
@@ -665,6 +681,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     setInterim('')
     const t = newTurn()
     t.barge = barge
+    diag.note('turn-start', { barge, micOpen: Boolean(eng.current.mic), stream: eng.current.wsState })
     turn.current = t
     t.timers.max = setTimeout(() => turn.current === t && deliver(), MAX_MS)
     open()
