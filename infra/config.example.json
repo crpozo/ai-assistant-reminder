@@ -12,5 +12,6 @@
   "mail": {
     "from": "Pamina <SENDER_ADDRESS_VERIFIED_IN_SES>",
     "replyTo": ""
-  }
+  },
+  "domains": []
 }

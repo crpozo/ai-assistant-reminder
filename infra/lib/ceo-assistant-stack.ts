@@ -34,6 +34,8 @@ export interface CeoAssistantStackProps extends cdk.StackProps {
   ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
   /** Sender for emails the user confirms in the app (an SES-verified address); empty = email off */
   mail?: { from?: string; replyTo?: string }
+  /** Custom domains of the web app ("example.com"): the API accepts calls from them and their www */
+  domains?: string[]
 }
 
 /** Prefix for SSM parameters holding third-party API keys (SecureString, created by hand). */
@@ -149,7 +151,12 @@ export class CeoAssistantStack extends cdk.Stack {
     const httpApi = new apigw.HttpApi(this, 'Api', {
       apiName: 'ceo-assistant-api',
       corsPreflight: {
-        allowOrigins: [amplifyUrl, ...(siteUrl ? [siteUrl] : []), 'http://localhost:5173'],
+        allowOrigins: [
+          amplifyUrl,
+          ...(siteUrl ? [siteUrl] : []),
+          ...(props.domains ?? []).flatMap((d) => [`https://${d}`, `https://www.${d}`]),
+          'http://localhost:5173',
+        ],
         allowMethods: [
           apigw.CorsHttpMethod.GET,
           apigw.CorsHttpMethod.POST,

@@ -11,6 +11,7 @@ interface Config {
   monthlyBudgetUsd: number
   ai: { roleArn: string; externalId: string; voiceId: string; modelId: string; transcribeVia?: 'self' | 'ai' }
   mail?: { from?: string; replyTo?: string }
+  domains?: string[] // custom domains pointed at the web app (set up in Amplify + Route 53)
 }
 const configFile = join(__dirname, '..', 'config.local.json')
 let config: Config
@@ -35,6 +36,7 @@ new CeoAssistantStack(app, 'CeoAssistant', {
   // account gets Bedrock access. Nova 2 Lite answers in ~1.2 s; the Lambda falls back to Ergo.
   ai: config.ai,
   mail: config.mail,
+  domains: config.domains,
 })
 
 cdk.Tags.of(app).add('project', 'ceo-assistant')
