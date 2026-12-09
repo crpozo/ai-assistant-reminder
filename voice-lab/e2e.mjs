@@ -34,6 +34,8 @@ const out = resolve(opt('out', join(here, 'out', 'run')))
 const parallel = Number(opt('parallel', 1))
 const tz = opt('tz', 'America/New_York')
 const video = flag('video')
+// How early speech recognition commits to a word (high | medium | low): asked of the server instead of its own setting
+const stability = opt('stability', '')
 const mock = flag('mock')
 const cases = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8')).filter((c) => !args.length || args.includes(c.id))
 const audio = JSON.parse(readFileSync(join(here, 'out', 'audio.json'), 'utf8'))
@@ -71,6 +73,13 @@ async function runCase(c) {
   page.on('console', (m) => /Transcribe|error/i.test(m.text()) && mark('console', { text: m.text().slice(0, 300) }))
   page.on('pageerror', (e) => mark('pageerror', { text: String(e).slice(0, 300) }))
   await page.exposeBinding('__lab', (_, ev) => mark(ev.type, ev))
+  if (stability) {
+    await page.route(/\/listen$/, (route) => {
+      const req = route.request()
+      if (req.method() !== 'POST') return route.continue()
+      return route.continue({ postData: JSON.stringify({ ...JSON.parse(req.postData() || '{}'), stability }) })
+    })
+  }
   await page.addInitScript(() => {
     const real = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
     navigator.mediaDevices.getUserMedia = async (c) => {

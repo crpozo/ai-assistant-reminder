@@ -28,6 +28,7 @@ const server = createServer((req, res) => {
       return send({ ok: true })
     }
     if (req.url === '/listen') {
+      if (process.env.MOCK_LOG) console.log(`listen ${body}`)
       return send({ urls: { 'es-US': `ws://localhost:${PORT}/t?lang=es-US`, 'en-US': `ws://localhost:${PORT}/t?lang=en-US` } })
     }
     if (req.url === '/chat') {

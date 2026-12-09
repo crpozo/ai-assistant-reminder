@@ -9,10 +9,11 @@ name: Deploy web
 on:
   push:
     branches: [main]
-    paths: # the backend (infra/) is deployed by hand with CDK
+    paths: # the server (infra/) has its own workflow, deploy-server.yml; the voice lab isn't part of the site
       - '**'
       - '!infra/**'
       - 'infra/scripts/publish-web.sh'
+      - '!voice-lab/**'
       - '!**.md'
   workflow_dispatch:
 

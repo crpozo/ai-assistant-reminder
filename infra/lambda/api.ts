@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda'
 import { chat } from './chat'
-import { type Language, listenUrl } from './listen'
+import { type Language, type Stability, listenUrl } from './listen'
 import { MailError, sendMail } from './mail'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
@@ -106,14 +106,17 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     try {
       const body = event.body ? parseBody(event.body, event.isBase64Encoded) : {}
       const lang = (v: unknown): Language | undefined => (v === 'es-US' || v === 'en-US' ? v : undefined)
+      // Undefined keeps the server's setting (see listen.ts)
+      const level = (v: unknown): Stability | undefined => (v === 'high' || v === 'medium' || v === 'low' ? v : undefined)
+      const stability = level(body.stability)
       // Both: one stream per language, transcribed side by side (the app keeps the surer one)
       if (body.both === true) {
-        const [es, en] = await Promise.all([listenUrl('es-US', 'es-US'), listenUrl('en-US', 'en-US')])
+        const [es, en] = await Promise.all([listenUrl('es-US', 'es-US', stability), listenUrl('en-US', 'en-US', stability)])
         return json(200, { urls: { 'es-US': es.url, 'en-US': en.url }, region: es.region })
       }
       const only = lang(body.only)
       // Default: the fixed language set on the server (see listen.ts); a request may pick one
-      return json(200, only ? await listenUrl(lang(body.prefer), only) : await listenUrl(lang(body.prefer)))
+      return json(200, await listenUrl(lang(body.prefer), only, stability))
     } catch (err) {
       console.error('Listen URL failed', { err })
       return json(503, { error: 'Speech service unavailable' })

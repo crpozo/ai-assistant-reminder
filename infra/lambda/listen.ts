@@ -26,8 +26,12 @@ function ownCredentials(): AwsCredentialIdentity {
 }
 
 export type Language = 'en-US' | 'es-US'
+// How early Transcribe commits to a word while she is still talking: 'high' settles soonest and is
+// the least accurate, 'low' the opposite. A request may pick one (the voice lab compares them).
+export type Stability = 'high' | 'medium' | 'low'
+const STABILITY: Stability = 'high'
 
-export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', only?: Language, region = REGION, now = new Date()): string {
+export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', only?: Language, stability: Stability = STABILITY, region = REGION, now = new Date()): string {
   const host = `transcribestreaming.${region}.amazonaws.com:8443`
   const path = '/stream-transcription-websocket'
   const amzDate = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
@@ -48,7 +52,7 @@ export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', on
     // Words are marked stable as soon as Transcribe won't change them: the turn can end without
     // waiting for its own end-of-phrase decision (about a second later)
     'enable-partial-results-stabilization': 'true',
-    'partial-results-stability': 'high',
+    'partial-results-stability': stability,
   }
   const query = Object.keys(params)
     .sort()
@@ -61,7 +65,11 @@ export function presign(c: AwsCredentialIdentity, prefer: Language = 'en-US', on
   return `wss://${host}${path}?${query}&X-Amz-Signature=${signature}`
 }
 
-export async function listenUrl(prefer: Language = 'en-US', only: Language | undefined = MODE === 'auto' ? undefined : (MODE as Language)): Promise<{ url: string; region: string; languages: string[] }> {
+export async function listenUrl(
+  prefer: Language = 'en-US',
+  only: Language | undefined = MODE === 'auto' ? undefined : (MODE as Language),
+  stability: Stability = STABILITY
+): Promise<{ url: string; region: string; languages: string[] }> {
   const c = VIA === 'ai' ? await aiCredentials() : ownCredentials()
-  return { url: presign(c, prefer, only), region: REGION, languages: LANGUAGES.split(',') }
+  return { url: presign(c, prefer, only, stability), region: REGION, languages: LANGUAGES.split(',') }
 }
