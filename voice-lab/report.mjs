@@ -24,10 +24,15 @@ const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : nu
 // Words speech recognition made out (in the language the app chose) that the app did not write down
 function lostWords(r) {
   const heard = normalize(r.heard ?? '')
-  const best = Object.values(r.perLang ?? {}).map((l) => normalize(l.finalText ?? '')).sort((a, b) => overlap(b, heard) - overlap(a, heard))[0] ?? []
-  const have = new Map()
-  for (const w of heard) have.set(w, (have.get(w) ?? 0) + 1)
-  return best.filter((w) => (have.get(w) ? (have.set(w, have.get(w) - 1), false) : true))
+  // (the language the app chose: the one whose text holds most of what it wrote; if both do, the closer one)
+  const missing = (text) => {
+    const have = new Map()
+    for (const w of heard) have.set(w, (have.get(w) ?? 0) + 1)
+    return text.filter((w) => (have.get(w) ? (have.set(w, have.get(w) - 1), false) : true))
+  }
+  const texts = Object.values(r.perLang ?? {}).map((l) => normalize(l.finalText ?? ''))
+  const best = texts.sort((a, b) => overlap(heard, b) - overlap(heard, a) || missing(a).length - missing(b).length)[0] ?? []
+  return missing(best)
 }
 function overlap(a, b) {
   const s = new Set(b)

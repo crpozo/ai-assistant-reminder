@@ -1,9 +1,8 @@
 {
-  "note": "relative times across midnight (app clock in Denver, about 22:45): before vs after",
+  "note": "two turns with background voices throughout: before vs after",
   "before": "d966ef7",
   "builds": ["before", "after"],
-  "cases": ["rel_dos_horas", "slow_es", "low12_es"],
-  "tz": "America/Denver",
+  "cases": ["noise2_es", "noise2_en"],
   "parallel": 2,
   "video": false,
   "dump": []

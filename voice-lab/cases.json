@@ -497,6 +497,58 @@
   ]
  },
  {
+  "id": "noise2_es",
+  "group": "Dos turnos con voces de fondo todo el rato · español",
+  "parts": [
+   "es_short",
+   14,
+   "es_mejor5"
+  ],
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde. [espera la respuesta] No, mejor a las cinco de la tarde.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "17:00"
+   }
+  ],
+  "turns": 2,
+  "noise": {
+   "from": [
+    "en_long",
+    "en_multi",
+    "en_corr"
+   ],
+   "snr": 10
+  }
+ },
+ {
+  "id": "noise2_en",
+  "group": "Dos turnos con voces de fondo todo el rato · inglés",
+  "parts": [
+   "en_short",
+   14,
+   "en_make5"
+  ],
+  "said": "Remind me to call the dentist tomorrow at 3 PM. [waits for the reply] Actually, make it five PM instead.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "17:00"
+   }
+  ],
+  "turns": 2,
+  "noise": {
+   "from": [
+    "es_long",
+    "es_multi",
+    "es_corr"
+   ],
+   "snr": 10
+  }
+ },
+ {
   "id": "flow_list",
   "group": "Flujo por voz · listar",
   "parts": [
