@@ -7,7 +7,7 @@ import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/cli
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, refsIn, TOOLS } from './actions'
-import { type Resolved, resolveAddress, spokenAddress } from './address'
+import { guessAddress, type Resolved, resolveAddress, spokenAddress } from './address'
 import { scheduleReminderEmail, timeZone } from './scheduler'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
@@ -62,6 +62,7 @@ tool says the address wasn't clear, ask her to say just the address again, slowl
 ("it's .ec, not .com"), call draft_email with only that change. If she asks to send it directly, without
 reading it back, call draft_email and then send_email in the same turn. If she says "remember that
 Carlos's email is…", use remember too, so you know it next time.
+Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
 Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
 with email set to the address words exactly as heard (or just the person's name). It is NOT saved until she confirms: the tool tells you
 the address it understood; read back the reminder, the day and time, and the address as dictated, and ask "¿Lo confirmo?" / "Should I set it?".
@@ -174,14 +175,26 @@ async function askModel(
 ): Promise<{ reply: string; actions: Action[] }> {
   // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
-  const language = languageOf(message) === 'es' ? 'Spanish' : 'English'
+  // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
+  const said = history.filter((t) => t.role === 'user').map((t) => t.text)
+  const address = await guessAddress([...said, message], context).catch(() => undefined)
+  // Address words ("at mindful tech dot e c") sound English: keep the language she was speaking
+  const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
+  const spanishOut = language === 'Spanish'
+  const addressNote = !address
+    ? ''
+    : address.sure && address.address
+      ? `
+(System: the email address she means is ${address.address}. Use exactly that in tool fields, and when you say it, say it like this: "${spokenAddress(address.address, spanishOut)}". Never repeat what speech recognition wrote.)`
+      : `
+(System: she is dictating an email address and speech recognition garbled it. Never repeat or spell out the garbled text. Ask her in one short sentence to say it once more, slowly, with "arroba" and "punto", or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
   const system = [
     { text: SYSTEM_PROMPT },
     ...(context ? [{ text: `Context:\n${context}` }] : []),
     { text: `Her latest message is in ${language}: reply in ${language}.` },
   ]
   // The language note rides on her message itself: a system hint alone loses to a history in the other language
-  const messages = toMessages(history, `${message}
+  const messages = toMessages(history, `${message}${addressNote}
 
 (Reply in ${language}.)`)
   const refs = refsIn(context)
