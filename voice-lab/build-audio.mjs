@@ -2,7 +2,7 @@
 // in audio/: joins parts with pauses, changes speed and volume, adds background noise.
 // Usage: node voice-lab/build-audio.mjs [caseId…]   →  voice-lab/out/wav/<case>.wav and out/audio.json
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -47,7 +47,8 @@ function speechSpan(x) {
 
 const cases = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8'))
 const only = process.argv.slice(2)
-const info = {}
+const infoFile = join(here, 'out', 'audio.json')
+const info = only.length && existsSync(infoFile) ? JSON.parse(readFileSync(infoFile, 'utf8')) : {}
 for (const c of cases) {
   if (only.length && !only.includes(c.id)) continue
   const tempo = c.tempo ? `atempo=${c.tempo}` : 'anull'
@@ -70,4 +71,4 @@ for (const c of cases) {
   info[c.id] = { seconds: +(x.length / RATE).toFixed(2), speechFrom: +from.toFixed(2), speechTo: +to.toFixed(2), level: +level.toFixed(4) }
   console.log(c.id, JSON.stringify(info[c.id]))
 }
-writeFileSync(join(here, 'out', 'audio.json'), JSON.stringify(info, null, 2))
+writeFileSync(infoFile, JSON.stringify(info, null, 2))

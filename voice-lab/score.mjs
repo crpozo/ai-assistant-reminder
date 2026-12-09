@@ -69,5 +69,6 @@ export function evaluate(c, r) {
   if (r.reminders.length > c.expect.length) problems.push(`${r.reminders.length - c.expect.length} recordatorio(s) de más`)
   if (r.tasks?.length) problems.push(`creó ${r.tasks.length} tarea(s) en vez de recordatorio`)
   if (r.events?.length) problems.push(`creó ${r.events.length} evento(s) de calendario`)
+  if (c.expectReply && !new RegExp(c.expectReply, 'is').test((r.replies ?? []).join(' '))) problems.push('la respuesta no menciona lo esperado')
   return { pass: !problems.length, why: problems.join('; ') || 'ok', got }
 }

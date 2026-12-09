@@ -5,13 +5,13 @@
 //   node voice-lab/e2e.mjs --dist <built app> --api <API URL> --out <folder> [--video] [case ids…]
 //
 // The app must be served from http://localhost:5173 (the origin the API accepts besides the live site).
-import { createServer } from 'node:http'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { audioOf, decode } from './wire.mjs'
 import { evaluate, wer } from './score.mjs'
+import { serve } from './serve.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright')
 const here = dirname(fileURLToPath(import.meta.url))
@@ -39,16 +39,7 @@ const cases = JSON.parse(readFileSync(join(here, 'cases.json'), 'utf8')).filter(
 const audio = JSON.parse(readFileSync(join(here, 'out', 'audio.json'), 'utf8'))
 mkdirSync(out, { recursive: true })
 
-// ---------- the built app on :5173
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json' }
-const web = createServer((req, res) => {
-  const path = new URL(req.url, 'http://x').pathname
-  if (path === '/config.json') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ apiUrl: api }))
-  const file = join(dist, path === '/' ? 'index.html' : path)
-  if (!file.startsWith(dist) || !existsSync(file)) return res.writeHead(404).end()
-  res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' }).end(readFileSync(file))
-})
-await new Promise((r) => web.listen(5173, r))
+const web = await serve(dist, api)
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const rmsOf = (pcm) => {
@@ -150,7 +141,18 @@ async function runCase(c) {
 
   await page.goto('http://localhost:5173/', { waitUntil: 'networkidle' })
   await page.evaluate(() => localStorage.clear())
-  if (c.seed) await page.evaluate((seed) => localStorage.setItem('ceo-assistant:data:pamina', JSON.stringify(seed)), c.seed)
+  // Reminders she already had (days counted from today on the app's clock)
+  if (c.seed) {
+    await page.evaluate((seed) => {
+      const day = (n) => {
+        const d = new Date()
+        d.setDate(d.getDate() + n)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+      }
+      const reminders = (seed.reminders ?? []).map(({ day: n, ...r }) => ({ ...r, date: day(n) }))
+      localStorage.setItem('ceo-assistant:data:pamina', JSON.stringify({ tasks: [], events: [], memories: [], names: [], ...seed, reminders }))
+    }, c.seed)
+  }
   await page.reload({ waitUntil: 'networkidle' })
   const pageNow = await page.evaluate(() => ({ iso: new Date().toISOString(), y: new Date().getFullYear(), m: new Date().getMonth() + 1, d: new Date().getDate(), wd: new Date().getDay(), hh: new Date().getHours(), mm: new Date().getMinutes() }))
   mark('tap-mic')

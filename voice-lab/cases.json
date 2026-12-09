@@ -1,68 +1,512 @@
 [
-  { "id": "short_es", "group": "Frase corta · español", "parts": ["es_short"],
-    "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
-    "expect": [{ "title": "mam[aá]", "day": 1, "time": "15:00" }] },
-  { "id": "short_en", "group": "Frase corta · inglés", "parts": ["en_short"],
-    "said": "Remind me to call the dentist tomorrow at 3 PM.",
-    "expect": [{ "title": "dentist", "day": 1, "time": "15:00" }] },
-  { "id": "long_es", "group": "Frase larga (>20 s) · español", "parts": ["es_long", 0.5, "es_long_b"],
-    "said": "Oye Pamina, necesito que me ayudes con algo. Mañana tengo un día bastante complicado porque llegan los inversionistas de Miami y todavía no he revisado la presentación, así que por favor recuérdame mañana a las ocho y media de la mañana que tengo que revisar la presentación para los inversionistas antes de la reunión del directorio. Es muy importante, no se me puede pasar.",
-    "expect": [{ "title": "presentaci[oó]n", "day": 1, "time": "08:30" }] },
-  { "id": "long_en", "group": "Frase larga (>20 s) · inglés", "parts": ["en_long", 0.5, "en_long_b"],
-    "said": "Hey Pamina, I need your help with something. Tomorrow is going to be a pretty busy day because the investors are flying in from New York and I still haven't finished the quarterly report, so please remind me tomorrow at seven thirty in the morning to finish the quarterly report and send it to the finance team before the board meeting. It's really important, because the whole team is counting on that report.",
-    "expect": [{ "title": "report", "day": 1, "time": "07:30" }] },
-  { "id": "mix_es", "group": "Mezcla español + inglés", "parts": ["mix_es"],
-    "said": "Recuérdame mañana a las diez de la mañana que tengo el board meeting con los investors.",
-    "expect": [{ "title": "board|meeting", "day": 1, "time": "10:00" }] },
-  { "id": "mix_en", "group": "Mezcla inglés + español", "parts": ["mix_en"],
-    "said": "Remind me tomorrow at 9 AM que tengo que mandar el reporte to the finance team.",
-    "expect": [{ "title": "report", "day": 1, "time": "09:00" }] },
-  { "id": "rel_friday_noon", "group": "Fecha relativa · next Friday at noon", "parts": ["en_friday"],
-    "said": "Remind me next Friday at noon to send the invoice to the client.",
-    "expect": [{ "title": "invoice", "weekday": 5, "time": "12:00" }] },
-  { "id": "rel_dos_horas", "group": "Fecha relativa · en dos horas", "parts": ["es_dos_horas"],
-    "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
-    "expect": [{ "title": "medicina", "inMinutes": 120 }] },
-  { "id": "pause_es", "group": "Pausa larga (2,5 s) · español", "parts": ["es_pause_a", 2.5, "es_pause_b"],
-    "said": "Recuérdame mañana a las nueve de la mañana, [pausa de 2,5 s] que tengo que pagar la tarjeta de crédito.",
-    "expect": [{ "title": "tarjeta", "day": 1, "time": "09:00" }] },
-  { "id": "pause_en", "group": "Pausa larga (2,5 s) · inglés", "parts": ["en_pause_a", 2.5, "en_pause_b"],
-    "said": "Remind me on Thursday at 5 PM, [2.5 s pause] to pick up the kids from soccer practice.",
-    "expect": [{ "title": "kids|soccer", "weekday": 4, "time": "17:00" }] },
-  { "id": "noise_es", "group": "Ruido de fondo (voces + ruido, SNR 10 dB) · español", "parts": ["es_short"], "noise": { "from": ["en_long", "en_multi", "en_corr"], "snr": 10 },
-    "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
-    "expect": [{ "title": "mam[aá]", "day": 1, "time": "15:00" }] },
-  { "id": "noise_en", "group": "Ruido de fondo (voces + ruido, SNR 10 dB) · inglés", "parts": ["en_short"], "noise": { "from": ["es_long", "es_multi", "es_corr"], "snr": 10 },
-    "said": "Remind me to call the dentist tomorrow at 3 PM.",
-    "expect": [{ "title": "dentist", "day": 1, "time": "15:00" }] },
-  { "id": "low_es", "group": "Volumen bajo (−20 dB) · español", "parts": ["es_dos_horas"], "gain": -20,
-    "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
-    "expect": [{ "title": "medicina", "inMinutes": 120 }] },
-  { "id": "low_en", "group": "Volumen bajo (−20 dB) · inglés", "parts": ["en_short"], "gain": -20,
-    "said": "Remind me to call the dentist tomorrow at 3 PM.",
-    "expect": [{ "title": "dentist", "day": 1, "time": "15:00" }] },
-  { "id": "fast_es", "group": "Habla rápida (×1,35) · español", "parts": ["es_short"], "tempo": 1.35,
-    "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
-    "expect": [{ "title": "mam[aá]", "day": 1, "time": "15:00" }] },
-  { "id": "fast_en", "group": "Habla rápida (×1,35) · inglés", "parts": ["en_friday"], "tempo": 1.35,
-    "said": "Remind me next Friday at noon to send the invoice to the client.",
-    "expect": [{ "title": "invoice", "weekday": 5, "time": "12:00" }] },
-  { "id": "slow_es", "group": "Habla lenta (×0,75) · español", "parts": ["es_dos_horas"], "tempo": 0.75,
-    "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
-    "expect": [{ "title": "medicina", "inMinutes": 120 }] },
-  { "id": "slow_en", "group": "Habla lenta (×0,75) · inglés", "parts": ["en_short"], "tempo": 0.75,
-    "said": "Remind me to call the dentist tomorrow at 3 PM.",
-    "expect": [{ "title": "dentist", "day": 1, "time": "15:00" }] },
-  { "id": "multi_es", "group": "Varios recordatorios en un mensaje · español", "parts": ["es_multi"],
-    "said": "Recuérdame llamar al contador mañana a las nueve de la mañana, y también recuérdame el viernes a las cuatro de la tarde recoger el vestido.",
-    "expect": [{ "title": "contador", "day": 1, "time": "09:00" }, { "title": "vestido", "weekday": 5, "time": "16:00" }] },
-  { "id": "multi_en", "group": "Varios recordatorios en un mensaje · inglés", "parts": ["en_multi"],
-    "said": "Remind me to call the accountant tomorrow at 9 AM, and also remind me on Friday at 4 PM to pick up the dry cleaning.",
-    "expect": [{ "title": "accountant", "day": 1, "time": "09:00" }, { "title": "dry cleaning|cleaning", "weekday": 5, "time": "16:00" }] },
-  { "id": "corr_es", "group": "Corrección («no, mejor a las cinco») · español", "parts": ["es_corr"],
-    "said": "Recuérdame mañana a las cuatro de la tarde llamar a Laura. No, mejor a las cinco.",
-    "expect": [{ "title": "laura", "day": 1, "time": "17:00" }] },
-  { "id": "corr_en", "group": "Corrección («actually, make it 3 PM») · inglés", "parts": ["en_corr"],
-    "said": "Remind me tomorrow at 2 PM to email the lawyer. Actually, no, make it 3 PM.",
-    "expect": [{ "title": "lawyer", "day": 1, "time": "15:00" }] }
+ {
+  "id": "short_es",
+  "group": "Frase corta · español",
+  "parts": [
+   "es_short"
+  ],
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "short_en",
+  "group": "Frase corta · inglés",
+  "parts": [
+   "en_short"
+  ],
+  "said": "Remind me to call the dentist tomorrow at 3 PM.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "long_es",
+  "group": "Frase larga (>20 s) · español",
+  "parts": [
+   "es_long",
+   0.5,
+   "es_long_b"
+  ],
+  "said": "Oye Pamina, necesito que me ayudes con algo. Mañana tengo un día bastante complicado porque llegan los inversionistas de Miami y todavía no he revisado la presentación, así que por favor recuérdame mañana a las ocho y media de la mañana que tengo que revisar la presentación para los inversionistas antes de la reunión del directorio. Es muy importante, no se me puede pasar.",
+  "expect": [
+   {
+    "title": "presentaci[oó]n",
+    "day": 1,
+    "time": "08:30"
+   }
+  ]
+ },
+ {
+  "id": "long_en",
+  "group": "Frase larga (>20 s) · inglés",
+  "parts": [
+   "en_long",
+   0.5,
+   "en_long_b"
+  ],
+  "said": "Hey Pamina, I need your help with something. Tomorrow is going to be a pretty busy day because the investors are flying in from New York and I still haven't finished the quarterly report, so please remind me tomorrow at seven thirty in the morning to finish the quarterly report and send it to the finance team before the board meeting. It's really important, because the whole team is counting on that report.",
+  "expect": [
+   {
+    "title": "report",
+    "day": 1,
+    "time": "07:30"
+   }
+  ]
+ },
+ {
+  "id": "mix_es",
+  "group": "Mezcla español + inglés",
+  "parts": [
+   "mix_es"
+  ],
+  "said": "Recuérdame mañana a las diez de la mañana que tengo el board meeting con los investors.",
+  "expect": [
+   {
+    "title": "board|meeting",
+    "day": 1,
+    "time": "10:00"
+   }
+  ]
+ },
+ {
+  "id": "mix_en",
+  "group": "Mezcla inglés + español",
+  "parts": [
+   "mix_en"
+  ],
+  "said": "Remind me tomorrow at 9 AM que tengo que mandar el reporte to the finance team.",
+  "expect": [
+   {
+    "title": "report",
+    "day": 1,
+    "time": "09:00"
+   }
+  ]
+ },
+ {
+  "id": "rel_friday_noon",
+  "group": "Fecha relativa · next Friday at noon",
+  "parts": [
+   "en_friday"
+  ],
+  "said": "Remind me next Friday at noon to send the invoice to the client.",
+  "expect": [
+   {
+    "title": "invoice",
+    "weekday": 5,
+    "time": "12:00"
+   }
+  ]
+ },
+ {
+  "id": "rel_dos_horas",
+  "group": "Fecha relativa · en dos horas",
+  "parts": [
+   "es_dos_horas"
+  ],
+  "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
+  "expect": [
+   {
+    "title": "medicina",
+    "inMinutes": 120
+   }
+  ]
+ },
+ {
+  "id": "pause_es",
+  "group": "Pausa larga (2,5 s) · español",
+  "parts": [
+   "es_pause_a",
+   2.5,
+   "es_pause_b"
+  ],
+  "said": "Recuérdame mañana a las nueve de la mañana, [pausa de 2,5 s] que tengo que pagar la tarjeta de crédito.",
+  "expect": [
+   {
+    "title": "tarjeta",
+    "day": 1,
+    "time": "09:00"
+   }
+  ]
+ },
+ {
+  "id": "pause_en",
+  "group": "Pausa larga (2,5 s) · inglés",
+  "parts": [
+   "en_pause_a",
+   2.5,
+   "en_pause_b"
+  ],
+  "said": "Remind me on Thursday at 5 PM, [2.5 s pause] to pick up the kids from soccer practice.",
+  "expect": [
+   {
+    "title": "kids|soccer",
+    "weekday": 4,
+    "time": "17:00"
+   }
+  ]
+ },
+ {
+  "id": "noise_es",
+  "group": "Ruido de fondo (voces + ruido, SNR 10 dB) · español",
+  "parts": [
+   "es_short"
+  ],
+  "noise": {
+   "from": [
+    "en_long",
+    "en_multi",
+    "en_corr"
+   ],
+   "snr": 10
+  },
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "noise_en",
+  "group": "Ruido de fondo (voces + ruido, SNR 10 dB) · inglés",
+  "parts": [
+   "en_short"
+  ],
+  "noise": {
+   "from": [
+    "es_long",
+    "es_multi",
+    "es_corr"
+   ],
+   "snr": 10
+  },
+  "said": "Remind me to call the dentist tomorrow at 3 PM.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "low_es",
+  "group": "Volumen bajo (−20 dB) · español",
+  "parts": [
+   "es_dos_horas"
+  ],
+  "gain": -20,
+  "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
+  "expect": [
+   {
+    "title": "medicina",
+    "inMinutes": 120
+   }
+  ]
+ },
+ {
+  "id": "low_en",
+  "group": "Volumen bajo (−20 dB) · inglés",
+  "parts": [
+   "en_short"
+  ],
+  "gain": -20,
+  "said": "Remind me to call the dentist tomorrow at 3 PM.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "fast_es",
+  "group": "Habla rápida (×1,35) · español",
+  "parts": [
+   "es_short"
+  ],
+  "tempo": 1.35,
+  "said": "Recuérdame llamar a mi mamá mañana a las tres de la tarde.",
+  "expect": [
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "fast_en",
+  "group": "Habla rápida (×1,35) · inglés",
+  "parts": [
+   "en_friday"
+  ],
+  "tempo": 1.35,
+  "said": "Remind me next Friday at noon to send the invoice to the client.",
+  "expect": [
+   {
+    "title": "invoice",
+    "weekday": 5,
+    "time": "12:00"
+   }
+  ]
+ },
+ {
+  "id": "slow_es",
+  "group": "Habla lenta (×0,75) · español",
+  "parts": [
+   "es_dos_horas"
+  ],
+  "tempo": 0.75,
+  "said": "Recuérdame en dos horas que tengo que tomar mi medicina.",
+  "expect": [
+   {
+    "title": "medicina",
+    "inMinutes": 120
+   }
+  ]
+ },
+ {
+  "id": "slow_en",
+  "group": "Habla lenta (×0,75) · inglés",
+  "parts": [
+   "en_short"
+  ],
+  "tempo": 0.75,
+  "said": "Remind me to call the dentist tomorrow at 3 PM.",
+  "expect": [
+   {
+    "title": "dentist",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "multi_es",
+  "group": "Varios recordatorios en un mensaje · español",
+  "parts": [
+   "es_multi"
+  ],
+  "said": "Recuérdame llamar al contador mañana a las nueve de la mañana, y también recuérdame el viernes a las cuatro de la tarde recoger el vestido.",
+  "expect": [
+   {
+    "title": "contador",
+    "day": 1,
+    "time": "09:00"
+   },
+   {
+    "title": "vestido",
+    "weekday": 5,
+    "time": "16:00"
+   }
+  ]
+ },
+ {
+  "id": "multi_en",
+  "group": "Varios recordatorios en un mensaje · inglés",
+  "parts": [
+   "en_multi"
+  ],
+  "said": "Remind me to call the accountant tomorrow at 9 AM, and also remind me on Friday at 4 PM to pick up the dry cleaning.",
+  "expect": [
+   {
+    "title": "accountant",
+    "day": 1,
+    "time": "09:00"
+   },
+   {
+    "title": "dry cleaning|cleaning",
+    "weekday": 5,
+    "time": "16:00"
+   }
+  ]
+ },
+ {
+  "id": "corr_es",
+  "group": "Corrección («no, mejor a las cinco») · español",
+  "parts": [
+   "es_corr"
+  ],
+  "said": "Recuérdame mañana a las cuatro de la tarde llamar a Laura. No, mejor a las cinco.",
+  "expect": [
+   {
+    "title": "laura",
+    "day": 1,
+    "time": "17:00"
+   }
+  ]
+ },
+ {
+  "id": "corr_en",
+  "group": "Corrección («actually, make it 3 PM») · inglés",
+  "parts": [
+   "en_corr"
+  ],
+  "said": "Remind me tomorrow at 2 PM to email the lawyer. Actually, no, make it 3 PM.",
+  "expect": [
+   {
+    "title": "lawyer",
+    "day": 1,
+    "time": "15:00"
+   }
+  ]
+ },
+ {
+  "id": "flow_list",
+  "group": "Flujo por voz · listar",
+  "parts": [
+   "es_list"
+  ],
+  "seed": {
+   "reminders": [
+    {
+     "id": "seed-med",
+     "title": "Tomar mi medicina",
+     "day": 1,
+     "time": "08:00",
+     "detail": ""
+    },
+    {
+     "id": "seed-mama",
+     "title": "Llamar a mi mamá",
+     "day": 1,
+     "time": "15:00",
+     "detail": ""
+    }
+   ]
+  },
+  "said": "¿Qué recordatorios tengo?",
+  "expect": [
+   {
+    "title": "medicina",
+    "day": 1,
+    "time": "08:00"
+   },
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "15:00"
+   }
+  ],
+  "expectReply": "mam[aá].*medicina|medicina.*mam[aá]"
+ },
+ {
+  "id": "flow_edit",
+  "group": "Flujo por voz · editar",
+  "parts": [
+   "es_edit"
+  ],
+  "seed": {
+   "reminders": [
+    {
+     "id": "seed-med",
+     "title": "Tomar mi medicina",
+     "day": 1,
+     "time": "08:00",
+     "detail": ""
+    },
+    {
+     "id": "seed-mama",
+     "title": "Llamar a mi mamá",
+     "day": 1,
+     "time": "15:00",
+     "detail": ""
+    }
+   ]
+  },
+  "said": "Cambia el recordatorio de llamar a mi mamá para las seis de la tarde.",
+  "expect": [
+   {
+    "title": "medicina",
+    "day": 1,
+    "time": "08:00"
+   },
+   {
+    "title": "mam[aá]",
+    "day": 1,
+    "time": "18:00"
+   }
+  ]
+ },
+ {
+  "id": "flow_delete",
+  "group": "Flujo por voz · eliminar",
+  "parts": [
+   "es_delete"
+  ],
+  "seed": {
+   "reminders": [
+    {
+     "id": "seed-med",
+     "title": "Tomar mi medicina",
+     "day": 1,
+     "time": "08:00",
+     "detail": ""
+    },
+    {
+     "id": "seed-mama",
+     "title": "Llamar a mi mamá",
+     "day": 1,
+     "time": "15:00",
+     "detail": ""
+    }
+   ]
+  },
+  "said": "Borra el recordatorio de llamar a mi mamá.",
+  "expect": [
+   {
+    "title": "medicina",
+    "day": 1,
+    "time": "08:00"
+   }
+  ]
+ },
+ {
+  "id": "flow_done",
+  "group": "Flujo por voz · completar",
+  "parts": [
+   "es_done"
+  ],
+  "seed": {
+   "reminders": [
+    {
+     "id": "seed-med",
+     "title": "Tomar mi medicina",
+     "day": 1,
+     "time": "08:00",
+     "detail": ""
+    },
+    {
+     "id": "seed-mama",
+     "title": "Llamar a mi mamá",
+     "day": 1,
+     "time": "15:00",
+     "detail": ""
+    }
+   ]
+  },
+  "said": "Ya llamé a mi mamá, marca ese recordatorio como completado.",
+  "expect": [
+   {
+    "title": "medicina",
+    "day": 1,
+    "time": "08:00"
+   }
+  ]
+ }
 ]
