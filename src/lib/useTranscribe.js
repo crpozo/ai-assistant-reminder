@@ -27,14 +27,14 @@ const MIN_WORD_LEVEL = 0.004
 const WORD_REACH = 0.5
 // The mic is hearing a voice like hers (not the room) from this share of her level up
 const NEAR_SHARE = 0.3
-const NEW_WORD_GAP = 0.2 // a word that starts this long after the last one already used is a new word
+const NEW_WORD_GAP = 0.2 // a word that starts this long after the last one already used is a new word (so is the next one in the phrase)
 // Transcribe closes a phrase at the first pause. One still open long after she finished means other voices are
 // filling the pauses: there, a new stretch of words (set apart by OPEN_GAP seconds) counts only if it is about as loud as her
 const OPEN_SHARE = 0.78
 const OPEN_GAP = 1
 // ...and only if it starts after that turn was over (Transcribe also goes back and rewrites what it heard earlier);
-// its last second may hold words that had not been written yet
-const USED_BACK = 1
+// its last moments may hold words that had not been written yet
+const USED_BACK = 1.5
 // ...and a turn counts only if at least one phrase reached this share (a few stray far-off words never do)
 const TURN_SHARE = 0.4
 // Her speaking level on this phone is learned from the turns she actually says. Until the first one,
@@ -117,9 +117,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // Per turn, per language: what each stream heard and how sure it was
   // { segs: { lang: Map(resultId → text) }, score: { lang: Map(resultId → points) }, unsettled, timers }
   const turn = useRef(null)
-  // Phrases already used by a turn: `${lang}:${resultId}` → up to when (seconds into the stream). With voices
-  // in the background Transcribe keeps adding to the same phrase for many seconds: what she says after that
-  // point is new, the rest was already handled.
+  // Phrases already used by a turn: `${lang}:${resultId}` → { at: up to when (seconds into the stream), n: how
+  // many words }. With voices in the background Transcribe keeps adding to the same phrase for many seconds:
+  // what she says after that point is new, the rest was already handled.
   const consumed = useRef(new Map())
 
   const textOf = (t, lang) => [...t.segs[lang].values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
@@ -149,7 +149,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     changed: Object.fromEntries(LANGS.map((l) => [l, Date.now()])), // last new text, per language
     closedAt: 0, // last time either language closed a phrase
     wordEnd: {}, // per language: where its last word ended in the stream, and that stream's loudness record
-    lastStart: Object.fromEntries(LANGS.map((l) => [l, new Map()])), // resultId → when its last word so far started
+    seen: Object.fromEntries(LANGS.map((l) => [l, new Map()])), // resultId → { at: when its last word so far started, n: its words }
   })
   const clearTurn = (t) => {
     Object.values(t.timers).forEach(clearTimeout)
@@ -161,7 +161,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     for (const l of LANGS)
       t.segs[l].forEach((_, id) => {
         const key = `${l}:${id}`
-        c.set(key, Math.max(c.get(key) ?? 0, t.lastStart[l].get(id) ?? 0, now - USED_BACK))
+        const was = c.get(key)
+        const seen = t.seen[l].get(id)
+        c.set(key, { at: Math.max(was?.at ?? 0, seen?.at ?? 0, now - USED_BACK), n: Math.max(was?.n ?? 0, seen?.n ?? 0) })
       })
     if (c.size > 800) consumed.current = new Map([...c].slice(-300))
   }
@@ -302,7 +304,12 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   // What she added to a phrase after the part an earlier turn already used (null: nothing)
   const since = (alt, cut, levels) => {
     const items = alt?.Items ?? []
-    const from = items.findIndex((i) => i.Type !== 'punctuation' && typeof i.StartTime === 'number' && i.StartTime > cut + NEW_WORD_GAP)
+    let n = 0 // position among the phrase's words
+    const from = items.findIndex((i) => {
+      if (i.Type === 'punctuation') return false
+      const next = n++ >= cut.n // one more word than the phrase had
+      return typeof i.StartTime === 'number' && (i.StartTime > cut.at + NEW_WORD_GAP || (next && i.StartTime >= cut.at))
+    })
     if (from < 0) return null
     const need = eng.current.speechLevel * OPEN_SHARE
     const rest = []
@@ -344,7 +351,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
           whole = since(whole, cut, levels)
           if (!whole) continue
         }
-        if (starts.length) t.lastStart[lang].set(id, Math.max(...starts))
+        if (starts.length) t.seen[lang].set(id, { at: Math.max(...starts), n: starts.length })
         const alt = nearOnly(whole, levels)
         let text = alt?.Transcript?.trim() ?? ''
         if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
@@ -488,7 +495,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       e.recent.push(rms)
       if (e.recent.length > 30) e.recent.shift()
       e.floor = Math.max(0.002, Math.min(...e.recent))
-      const voice = rms > Math.max(MIN_LEVEL, e.floor * 4)
+      // (a long sentence said without a breath has no gaps for seconds: its own level then looks like the room's.
+      // Once her level is known, anything as loud as her voice is a voice, whatever the room seems to be)
+      const known = e.herLevel || e.speechLevel > UNKNOWN_LEVEL
+      const voice = rms > Math.max(MIN_LEVEL, Math.min(e.floor * 4, known ? e.speechLevel * NEAR_SHARE : Infinity))
       // Her level: the loudest the mic has held for two chunks in a row (a clap or a door doesn't last that long)
       const held = Math.min(rms, e.lastRms)
       e.lastRms = rms
