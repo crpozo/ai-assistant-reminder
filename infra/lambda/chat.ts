@@ -534,7 +534,7 @@ export async function emailReminder(
   const said = spokenAddress(found.address, spanish)
   if (i.confirmed !== true) {
     return {
-      error: `Not saved yet: she must confirm first. Read back in one or two short sentences what you will email, the day and time, and the address said like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with the same title, date, time, email "${found.address}" and confirmed true.`,
+      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day and time, and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with the same title, date, time, email "${found.address}" and confirmed true.`,
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
