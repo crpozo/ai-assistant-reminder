@@ -1,5 +1,5 @@
 {
-  "note": "final run of the current build: every case, then the evidence videos (the 'before' numbers and videos are in the previous run)",
+  "note": "every case against the server deployed on 2026-12-09 15:21 UTC (weekday fix, changed reminder keeps the new time, mark a reminder as done), then videos of the cases that failed before it",
   "before": "d966ef7",
   "runs": [
     {
@@ -12,23 +12,9 @@
       "video": true,
       "parallel": 1,
       "cases": [
-        "short_es",
-        "short_en",
-        "long_es",
-        "long_en",
-        "mix_es",
-        "rel_dos_horas",
-        "pause_es",
-        "noise_es",
-        "low12_es",
-        "fast_en",
-        "slow_es",
-        "corr_es",
         "multi_es",
-        "turn2b_es",
+        "multi_en",
         "noise2_en",
-        "flow_edit",
-        "flow_delete",
         "flow_done",
         "low_es"
       ]
