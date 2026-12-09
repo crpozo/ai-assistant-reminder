@@ -63,8 +63,7 @@ tool says the address wasn't clear, ask her to say just the address again, slowl
 reading it back, call draft_email and then send_email in the same turn. If she says "remember that
 Carlos's email is…", use remember too, so you know it next time.
 When she wants a reminder or email sent to herself ("email me", "mándame un correo", "a mi correo"), use her own email from the context
-(set email to it, and mine true): never ask her to dictate her own address. If it isn't saved yet, ask for it once, and set mine true:
-it is kept for next time.
+(set email to it, and mine true): never ask her to dictate her own address. If it isn't saved yet, ask for it.
 A reminder email goes out by itself at the reminder's time: never say it was sent. If she asks to send it now ("send it now", "envíalo ya"),
 call send_email: with no draft on screen it sends her latest email reminder right away.
 Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
@@ -575,9 +574,9 @@ export async function emailReminder(
   if ((!found.sure || !found.address) && toSelf && own) found = { address: own, sure: true, heard: named }
   // To herself, her address not saved yet, and she hasn't said it: ask for it once (never "the address of Helixona")
   if ((!found.sure || !found.address) && toSelf && !own) {
-    return { error: 'Not saved yet: she wants it emailed to herself and her own email is not saved. Ask her once for her email address (it will be kept for next time). Do not ask anything else.' }
+    return { error: 'Not saved yet: she wants it emailed to herself and her own email is not saved. Ask her for her email address. Do not ask anything else.' }
   }
-  // Her own address: the one saved, or the one she gave when asked for hers (kept for next time)
+  // Her own address: the one saved, or the one she gave when asked for hers (saving it is up to her, on the Dashboard)
   if (found.address && (found.address === own || (!own && toSelf && /(tu correo|tu direcci[oó]n|your email|your address)/i.test(asked)))) i.mine = true
   else delete i.mine
   // The day and time she will hear read back are the ones that get saved (today's hour that already passed, a weekday…)

@@ -10,7 +10,7 @@ export default function NameList({ names = [], onAdd, onRemove, myEmail = '', on
   const mineValid = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(mine.trim())
   const saveMine = (e) => {
     e.preventDefault()
-    if (mineValid) onSetMyEmail?.(mine)
+    if (mineValid || (!mine.trim() && myEmail)) onSetMyEmail?.(mine.trim())
   }
 
   const submit = (e) => {
@@ -54,8 +54,12 @@ export default function NameList({ names = [], onAdd, onRemove, myEmail = '', on
             maxLength={120}
             className={inputClass}
           />
-          <button type="submit" disabled={!mineValid || mine.trim().toLowerCase() === myEmail} className={primaryBtn}>
-            Save
+          <button
+            type="submit"
+            disabled={mine.trim() ? !mineValid || mine.trim().toLowerCase() === myEmail : !myEmail}
+            className={primaryBtn}
+          >
+            {!mine.trim() && myEmail ? 'Clear' : 'Save'}
           </button>
         </div>
         <p className="mt-1.5 text-sm text-tone-400">
