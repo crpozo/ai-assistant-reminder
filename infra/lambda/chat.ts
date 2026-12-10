@@ -1,4 +1,4 @@
-// Voice chat: an Amazon model on Bedrock (Nova for speed, Ergo as backup) writes the reply,
+// Voice chat: an Amazon model on Bedrock (Ergo, with Nova as backup) writes the reply,
 // Amazon Polly speaks it.
 // Bedrock and Polly run in another AWS account (AI_ROLE_ARN) until this account
 // gets Bedrock access. If no model answers, the client's prepared reply is spoken instead.
@@ -13,8 +13,10 @@ import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
 const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
-const MODEL_ID = process.env.MODEL_ID ?? 'us.amazon.ergo-1.0'
-const BACKUP_MODEL_ID = process.env.BACKUP_MODEL_ID ?? 'us.amazon.ergo-1.0'
+// The brain is Ergo (it reasons before answering: better judgment, a few seconds slower); Nova, the model the
+// stack's MODEL_ID setting names, answers when Ergo can't
+const MODEL_ID = process.env.BRAIN_MODEL_ID ?? 'us.amazon.ergo-1.0'
+const BACKUP_MODEL_ID = process.env.MODEL_ID ?? 'us.amazon.nova-2-lite-v1:0'
 const MODEL_REGION = process.env.MODEL_REGION ?? 'us-east-2'
 const VOICE_ID = (process.env.VOICE_ID ?? 'Ruth') as VoiceId
 const VOICE_ID_ES = (process.env.VOICE_ID_ES ?? 'Lupe') as VoiceId // US Spanish
