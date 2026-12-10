@@ -152,6 +152,24 @@ const DOTTED = /\b(dot|punto|that|dat)\b|[a-z]\.\s*[a-z]|[a-z]\.\s*$/i
 // What talk about an email sounds like: the address helpers only run then
 const MAIL_TALK = /\b(e-?mail|correo|mail|arroba|address|direcci[oó]n)\b|@/i
 
+const ENDING = /^(com|net|org|edu|gov|ec|es|io|co|us|mx|pe|cl|ar|uk|ai|app|dev)$/
+/**
+ * Where a dictated domain ends when she keeps talking ("…arroba brightway punto com diciéndole que llego tarde"):
+ * the number of words up to and including its ending ("punto com", "dot e c", "punto com punto ec"), or 0.
+ */
+function domainEnd(words: string[]): number {
+  const w = words.map((x) => x.toLowerCase().replace(/[.,;:?!]+$/, ''))
+  let end = 0
+  for (let i = 1; i < w.length - 1 && i < 8; i++) {
+    if (!/^(punto|dot)$/.test(w[i])) continue
+    if (ENDING.test(w[i + 1])) end = i + 2
+    else if (/^[a-z]$/.test(w[i + 1]) && /^[a-z]$/.test(w[i + 2] ?? '') && ENDING.test(w[i + 1] + w[i + 2])) end = i + 3 // "e c"
+    else if (end) break
+    if (end && /[.,;:?!]$/.test(words[end - 1])) break // the sentence ended there
+  }
+  return end
+}
+
 /** The words around a dictated address in one message: the name before the cue and the domain words after it.
  * spoken: one of Pamina's own replies, whose sentences end with a full stop (the user's dots are part of the address). */
 function segment(text: string, spoken = false): { user?: string; after: string; whole: string } | undefined {
@@ -164,7 +182,8 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
     if (written) rest = written[1]
     const words = rest.split(/\s+/).filter(Boolean)
     const stop = words.findIndex((w, i) => i > 0 && AFTER_END.test(w.replace(/[.,?!]/g, '')))
-    const tail = (stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
+    const end = written ? 0 : domainEnd(words)
+    const tail = (end && (stop < 0 || end <= stop) ? words.slice(0, end) : stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
     if (!/[a-z]{3}/i.test(tail) || /^\d/.test(tail)) continue
     if (WEAK.test(m[0]) && !DOTTED.test(tail)) continue
     const before = text.slice(0, m.index).trim().split(/\s+/).pop() ?? ''
