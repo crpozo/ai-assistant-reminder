@@ -6,12 +6,13 @@ import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useClock, { formatDate } from '../lib/useClock.js'
 import useUserData from '../lib/userData.js'
+import { signInWithGoogle } from '../lib/google.js'
 import { formatRelative, formatTime, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
 
 export default function Dashboard({ user }) {
   const now = useClock()
   const data = useUserData(user?.email)
-  const { tasks, reminders, events } = data
+  const { tasks, reminders, events, google } = data
   const today = toDateInput(now)
 
   const todays = events.filter((e) => !e.allDay && isSameDay(e.start, now))
@@ -83,6 +84,24 @@ export default function Dashboard({ user }) {
           <StatCard key={s.id} {...s} />
         ))}
       </div>
+
+      {/* Google Calendar: signed in, connected; otherwise the calendar lives in this browser only */}
+      <p role="status" className="-mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-tone-400">
+        {google.profile ? (
+          <span>
+            Google Calendar · {google.profile.email}
+            {!google.loaded && !google.error && ' · loading…'}
+          </span>
+        ) : (
+          <>
+            <span>Your calendar is saved on this device only.</span>
+            <button type="button" onClick={signInWithGoogle} className="font-semibold text-accent hover:underline">
+              Sign in with Google to use your Google Calendar
+            </button>
+          </>
+        )}
+        {google.error && <span className="text-danger">{google.error}</span>}
+      </p>
 
       {/* Calendar */}
       <CalendarCard events={events} sources={calendarCategories} onAdd={data.addEvent} onDelete={data.removeEvent} />

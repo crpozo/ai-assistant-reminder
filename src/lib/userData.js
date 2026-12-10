@@ -1,8 +1,9 @@
-// The signed-in user's own tasks, reminders and calendar events. Starts empty.
-// Saved in this browser only, one copy per email, until the real login (Cognito)
-// moves it to the backend.
+// The user's own tasks, reminders and calendar events. Starts empty.
+// Saved in this browser only, except the calendar once she signs in with Google:
+// then the events are her Google Calendar (see google.js), the same on every device.
 import { useCallback, useSyncExternalStore } from 'react'
 import { cancelReminderEmail } from './api.js'
+import useGoogle, { addGoogleEvent, dropEvent, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -55,6 +56,7 @@ const byTime = (a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.da
 /** The user's data plus add / update / remove helpers for each list. */
 export default function useUserData(email) {
   const data = useSyncExternalStore(subscribe, () => read(email))
+  const google = useGoogle()
 
   const change = useCallback((fn) => write(email, fn(read(email))), [email])
 
@@ -113,15 +115,27 @@ export default function useUserData(email) {
 
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
+  // Signed in with Google: the calendar is Google's, and her address is the one she signed in with
+  const calendar = google.profile
+    ? {
+        events: google.events,
+        addEvent: addGoogleEvent,
+        removeEvent: removeGoogleEvent,
+        dropEvent,
+        refreshEvents,
+        myEmail: data.myEmail || google.profile.email,
+      }
+    : { addEvent, removeEvent }
+
   return {
     ...data,
+    google,
+    ...calendar,
     addTask,
     updateTask,
     removeTask,
     addReminder,
     removeReminder,
-    addEvent,
-    removeEvent,
     addMemory,
     removeMemory,
     addName,

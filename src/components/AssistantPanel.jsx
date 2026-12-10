@@ -154,7 +154,7 @@ export default function AssistantPanel({ user, active = true }) {
     speechRef.current?.deafen?.(echoProne && m === 'speaking')
   }, [])
   const barge = useRef(false) // listening while she speaks, so you can interrupt
-  const speaking = useRef({ id: null, text: '', shown: 0 }) // the answer being spoken
+  const speaking = useRef({ id: null, text: '', said: '', shown: 0 }) // the answer being spoken (text: on screen; said: as she says it)
   const speechRef = useRef(null)
   const cutReply = useRef('') // answer that was just interrupted, to filter its echo
   const cutAt = useRef(0) // ...and when it stopped
@@ -220,15 +220,16 @@ export default function AssistantPanel({ user, active = true }) {
   useEffect(() => clearTimers, [])
 
   // Reveal the caption word by word across the speech duration
-  const showCaption = useCallback((answer, totalMs) => {
+  // (said: the same answer as she says it, when an email address is written on screen but spoken word by word)
+  const showCaption = useCallback((answer, totalMs, said = answer) => {
     clearTimers()
     const words = answer.split(' ')
     const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now())
     diagNote('answer', { text: answer })
-    setMessages((m) => [...m, { id, role: 'assistant', text: answer }].slice(-40))
+    setMessages((m) => [...m, { id, role: 'assistant', text: answer, ...(said !== answer ? { said } : {}) }].slice(-40))
     setRevealId(id)
     setShownWords(0)
-    speaking.current = { id, text: answer, shown: 0 }
+    speaking.current = { id, text: answer, said, shown: 0 }
     const step = Math.max(150, (totalMs - 400) / words.length)
     words.forEach((_, i) =>
       timers.current.push(
@@ -245,8 +246,8 @@ export default function AssistantPanel({ user, active = true }) {
   const finish = useCallback(() => {
     clearTimers()
     setShownWords(Infinity)
-    const reply = speaking.current.text
-    speaking.current = { id: null, text: '', shown: 0 }
+    const reply = speaking.current.said
+    speaking.current = { id: null, text: '', said: '', shown: 0 }
     if (barge.current && speechRef.current?.keepsTurn && !hangUp.current) {
       // The mic is still open: whatever you're saying carries on as your next turn
       barge.current = false
@@ -274,10 +275,10 @@ export default function AssistantPanel({ user, active = true }) {
 
   // Speak with the browser's own voice (fallback when the recorded voice isn't available)
   const speakLocally = useCallback(
-    (answer) => {
+    (answer, said = answer) => {
       setMode('speaking')
-      const total = speak(answer, { voice: voiceRef.current, onEnd: finish })
-      showCaption(answer, total)
+      const total = speak(said, { voice: voiceRef.current, onEnd: finish })
+      showCaption(answer, total, said)
     },
     [finish, setMode, showCaption, speak]
   )
@@ -347,18 +348,20 @@ export default function AssistantPanel({ user, active = true }) {
       applyCallActions(res.actions)
       // Her voice: the MP3 the server made, or (when it was asked for text only) played as it is generated
       const muted = res.actions?.some((a) => a.name === 'voice_settings' && a.input?.textOnly) // "text only" asked just now
+      // An email address is written on screen (ana@empresa.ec) and said word by word ("ana arroba empresa punto e c")
+      const said = res.say || res.reply
       if (voiceRef.current && !muted) {
         let duration = 0
         try {
           setMode('speaking')
-          duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(res.reply, res.lang, { onEnd: finish })
+          duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(said, res.lang, { onEnd: finish })
         } catch {
-          if (!controller.signal.aborted) speakLocally(res.reply) // her voice couldn't play
+          if (!controller.signal.aborted) speakLocally(res.reply, said) // her voice couldn't play
           return
         }
-        if (!controller.signal.aborted) showCaption(res.reply, duration)
+        if (!controller.signal.aborted) showCaption(res.reply, duration, said)
       } else {
-        speakLocally(res.reply)
+        speakLocally(res.reply, said)
       }
     },
     [addNotes, applyCallActions, finish, playAudio, playReply, setMode, showCaption, speakLocally]
@@ -426,7 +429,7 @@ export default function AssistantPanel({ user, active = true }) {
         .slice(ended + 1)
         .filter((m) => m.role !== 'note')
         .slice(-12) // an email address can be dictated over several messages
-        .map((m) => ({ role: m.role, text: m.text.slice(0, 600) }))
+        .map((m) => ({ role: m.role, text: (m.said ?? m.text).slice(0, 600) })) // her replies as she said them
       setMessages((m) => [...(continues ? m.filter((x) => x !== messagesRef.current[half]) : m), { id: 'u' + Date.now(), role: 'user', text }].slice(-40))
       const t = new Date()
       const fallback = replyFor(text, t, dataRef.current)
@@ -447,6 +450,8 @@ export default function AssistantPanel({ user, active = true }) {
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
+          // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
+          eventIds: dataRef.current.google?.profile ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined,
           // With her voice already connected the reply comes as text and plays as it is generated
           speak: voiceRef.current && !voiceReady(),
           signal: controller.signal,
@@ -467,18 +472,18 @@ export default function AssistantPanel({ user, active = true }) {
 
   // Cut her off: stop the voice and keep the part of the answer she already said
   const interrupt = useCallback(() => {
-    const { id, text, shown } = speaking.current
-    cutReply.current = text
+    const { id, text, said, shown } = speaking.current
+    cutReply.current = said
     cutAt.current = Date.now()
     clearTimers()
     stopSpeaking()
     if (id) {
-      const said = text.split(' ').slice(0, Math.max(shown, 1)).join(' ')
-      setMessages((m) => m.map((x) => (x.id === id ? { ...x, text: said + '…' } : x)))
+      const heard = text.split(' ').slice(0, Math.max(shown, 1)).join(' ')
+      setMessages((m) => m.map((x) => (x.id === id ? { id: x.id, role: x.role, text: heard + '…' } : x)))
     }
     setRevealId(null)
     setShownWords(Infinity)
-    speaking.current = { id: null, text: '', shown: 0 }
+    speaking.current = { id: null, text: '', said: '', shown: 0 }
     barge.current = false
     setMode('listening') // the same recognizer turn carries on with what you're saying
   }, [setMode, stopSpeaking])
@@ -522,7 +527,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       if (!barge.current || modeRef.current !== 'speaking') return
       if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
-      const reply = speaking.current.text
+      const reply = speaking.current.said
       const yours = stripEcho(heard, reply)
       // Two of your own words (or "stop") are enough to cut her off
       // "Stop" / "Para" counts in whichever language heard it
@@ -557,7 +562,7 @@ export default function AssistantPanel({ user, active = true }) {
       // Her own voice can only come back through the mic while she speaks or right after: what you start
       // saying later is all yours, even if it begins with words she used ("Mañana a las…")
       const echoable = !meta.heardAt || meta.heardAt < cutAt.current + ECHO_TAIL_MS
-      const reply = speaking.current.text || (echoable ? cutReply.current : '')
+      const reply = speaking.current.said || (echoable ? cutReply.current : '')
       cutReply.current = ''
       if (wasBarge && modeRef.current === 'speaking') {
         // The recognizer timed out while she was still talking
@@ -635,6 +640,12 @@ export default function AssistantPanel({ user, active = true }) {
       speech.close?.()
       stopMic()
       if (modeRef.current === 'listening') setMode('idle')
+      // A connection problem had moved her to the browser's recognizer (English only): the next call tries hers again
+      if (engineRef.current === 'web' && aws.supported) {
+        engineRef.current = 'aws'
+        setEngine('aws')
+        setNotice('')
+      }
       return
     }
     unlockAudio() // inside the tap, so replies can play on iPhone
@@ -651,7 +662,7 @@ export default function AssistantPanel({ user, active = true }) {
       setNotice('')
       if (modeRef.current === 'idle') listen()
     })
-  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
+  }, [aws.supported, listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
 
   // Tap the orb while she speaks to cut her off and talk
   const tapOrb = useCallback(() => {

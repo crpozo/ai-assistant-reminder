@@ -107,6 +107,28 @@ aws ssm put-parameter --profile future-unicorn --region us-east-2 --type SecureS
 aws ssm put-parameter --profile future-unicorn --region us-east-2 --type SecureString --name /ceo-assistant/voice-api-key --value "<key>"
 ```
 
+## Google sign-in and Google Calendar
+
+She signs in with Google; her calendar is then her Google Calendar, the same on every device. The code is
+in `lambda/google.ts`. Her Google refresh token is stored in the table encrypted with the stack's KMS key;
+the browser only holds a session token of this app.
+
+Set it up once in Google Cloud Console (in her Google Workspace organisation if possible, as an **Internal**
+app: no Google verification and tokens that don't expire; an External app in Testing expires them every 7 days):
+
+1. Create a project and enable **Google Calendar API**.
+2. OAuth consent screen: scopes `openid`, `email`, `profile` and `.../auth/calendar.events`.
+3. Credentials → OAuth client ID → Web application. Authorized redirect URI: `<ApiUrl>/google/callback`
+   (`ApiUrl` is in the stack outputs).
+4. Store the client id and secret (type the values yourself; never in code or chat):
+
+```powershell
+aws ssm put-parameter --profile future-unicorn --region us-east-2 --type SecureString --name /ceo-assistant/google-client-id --value "<client id>"
+aws ssm put-parameter --profile future-unicorn --region us-east-2 --type SecureString --name /ceo-assistant/google-client-secret --value "<client secret>"
+```
+
+Until both parameters exist the Google routes answer 503 and the rest of the app works as before.
+
 ## Create the user (invite-only)
 
 ```powershell
@@ -121,6 +143,8 @@ Cognito emails a temporary password; the first sign-in asks for a new one.
 |---|---|
 | `GET /health` | public |
 | `POST /chat` | public for the demo, throttled to 1 req/s (burst 5). Amazon Ergo writes the reply (falls back to the client's prepared text), Polly (voice Ruth) speaks it |
+| `GET /google/start`, `GET /google/callback`, `POST /google/session`, `POST /google/signout` | public: the Google sign-in flow |
+| `GET /me`, `GET /calendar/events`, `POST /calendar/events`, `DELETE /calendar/events/{id}` | the app's session token (`Authorization: Bearer`), from Google sign-in |
 | `GET /tasks`, `POST /tasks` | Cognito JWT |
 | `PATCH /tasks/{id}`, `DELETE /tasks/{id}` | Cognito JWT |
 

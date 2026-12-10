@@ -115,6 +115,32 @@ export function spokenAddress(address: string, spanish: boolean): string {
   return `${say(user)} ${spanish ? 'arroba' : 'at'} ${say(labels.join('.'))} ${spanish ? 'punto' : 'dot'} ${spokenTld}`.replace(/\s+/g, ' ').trim()
 }
 
+const ACCENTS: Record<string, string> = { a: '[aá]', e: '[eé]', i: '[ií]', o: '[oó]', u: '[uúü]', n: '[nñ]' }
+const loose = (part: string) => part.replace(/[^a-z0-9]/gi, '\\$&').replace(/[aeioun]/gi, (c) => ACCENTS[c.toLowerCase()])
+const JOINT: Record<string, string> = { '.': '\\s*(?:punto|dot|\\.)\\s*', _: '\\s*(?:guion bajo|underscore|_)\\s*', '-': '\\s*(?:guion|dash|hyphen|-)\\s*' }
+const spokenPart = (part: string) => part.split(/([._-])/).map((p) => JOINT[p] ?? loose(p)).join('')
+
+/**
+ * On screen an address is shown as it is written, whatever way the reply says it: "ana arroba empresa punto e c"
+ * (how she hears it, to check it by ear) becomes ana@empresa.ec. Only addresses we know are put back.
+ */
+export function writtenAddresses(text: string, addresses: string[]): string {
+  for (const address of new Set(addresses.map((a) => a.toLowerCase()))) {
+    const [user, domain] = address.split('@')
+    if (!user || !domain) continue
+    const labels = domain.split('.')
+    const tld = labels.pop() ?? ''
+    const said = `${spokenPart(user)}\\s*(?:arroba|at|@)\\s*${spokenPart(labels.join('.'))}\\s*(?:punto|dot|\\.)\\s*${tld.split('').map(loose).join('\\s*')}`
+    text = text.replace(new RegExp(`(?<![\\p{L}\\d])${said}(?![\\p{L}\\d])`, 'giu'), address)
+  }
+  return text
+}
+
+/** For her voice every written address is said out loud ("ana arroba empresa punto e c"). */
+export function spokenAddresses(text: string, spanish: boolean): string {
+  return text.replace(/[a-z0-9._%+-]*[a-z0-9]@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi, (a) => spokenAddress(a.toLowerCase(), spanish))
+}
+
 // Where a dictated address starts: "@", "arroba" (often half-heard as "roba", "aroba"), or English "at"
 // (also heard as "add", "et"; only when a domain follows: "at 4:55" is a time, "add milk" a task)
 const CUE = /@|\b(arroba|aroba|arova|roba|at|add|ad|et)\b/gi
@@ -125,6 +151,24 @@ const TLDS = ['ec', 'com', 'es', 'net', 'org', 'com.ec', 'io', 'co', 'us']
 const DOTTED = /\b(dot|punto|that|dat)\b|[a-z]\.\s*[a-z]|[a-z]\.\s*$/i
 // What talk about an email sounds like: the address helpers only run then
 const MAIL_TALK = /\b(e-?mail|correo|mail|arroba|address|direcci[oó]n)\b|@/i
+
+const ENDING = /^(com|net|org|edu|gov|ec|es|io|co|us|mx|pe|cl|ar|uk|ai|app|dev)$/
+/**
+ * Where a dictated domain ends when she keeps talking ("…arroba brightway punto com diciéndole que llego tarde"):
+ * the number of words up to and including its ending ("punto com", "dot e c", "punto com punto ec"), or 0.
+ */
+function domainEnd(words: string[]): number {
+  const w = words.map((x) => x.toLowerCase().replace(/[.,;:?!]+$/, ''))
+  let end = 0
+  for (let i = 1; i < w.length - 1 && i < 8; i++) {
+    if (!/^(punto|dot)$/.test(w[i])) continue
+    if (ENDING.test(w[i + 1])) end = i + 2
+    else if (/^[a-z]$/.test(w[i + 1]) && /^[a-z]$/.test(w[i + 2] ?? '') && ENDING.test(w[i + 1] + w[i + 2])) end = i + 3 // "e c"
+    else if (end) break
+    if (end && /[.,;:?!]$/.test(words[end - 1])) break // the sentence ended there
+  }
+  return end
+}
 
 /** The words around a dictated address in one message: the name before the cue and the domain words after it.
  * spoken: one of Pamina's own replies, whose sentences end with a full stop (the user's dots are part of the address). */
@@ -138,7 +182,8 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
     if (written) rest = written[1]
     const words = rest.split(/\s+/).filter(Boolean)
     const stop = words.findIndex((w, i) => i > 0 && AFTER_END.test(w.replace(/[.,?!]/g, '')))
-    const tail = (stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
+    const end = written ? 0 : domainEnd(words)
+    const tail = (end && (stop < 0 || end <= stop) ? words.slice(0, end) : stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
     if (!/[a-z]{3}/i.test(tail) || /^\d/.test(tail)) continue
     if (WEAK.test(m[0]) && !DOTTED.test(tail)) continue
     const before = text.slice(0, m.index).trim().split(/\s+/).pop() ?? ''

@@ -11,6 +11,7 @@ import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
 import * as cognito from 'aws-cdk-lib/aws-cognito'
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb'
 import * as iam from 'aws-cdk-lib/aws-iam'
+import * as kms from 'aws-cdk-lib/aws-kms'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs'
 import * as logs from 'aws-cdk-lib/aws-logs'
@@ -50,6 +51,7 @@ export class CeoAssistantStack extends cdk.Stack {
       partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'sk', type: dynamodb.AttributeType.STRING },
       billing: dynamodb.Billing.onDemand(),
+      timeToLiveAttribute: 'ttl', // sign-in codes and sessions clear themselves
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: false },
       removalPolicy: cdk.RemovalPolicy.RETAIN, // keep user data if the stack is deleted
     })
@@ -148,6 +150,15 @@ export class CeoAssistantStack extends cdk.Stack {
       })
     )
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['iam:PassRole'], resources: [schedulerRole.roleArn] }))
+    // Google sign-in: her Google refresh token is encrypted with this key before it is stored in the table.
+    // The OAuth client id and secret are SecureString parameters (google-client-id, google-client-secret).
+    const googleKey = new kms.Key(this, 'GoogleTokenKey', {
+      description: 'Encrypts Google refresh tokens of the CEO Assistant',
+      enableKeyRotation: true,
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    })
+    googleKey.grantEncryptDecrypt(apiFn)
+    apiFn.addEnvironment('GOOGLE_KEY_ARN', googleKey.keyArn)
     // Borrow Bedrock + Polly from the AI account
     apiFn.addToRolePolicy(new iam.PolicyStatement({ actions: ['sts:AssumeRole'], resources: [props.ai.roleArn] }))
     apiFn.addToRolePolicy(
@@ -158,15 +169,19 @@ export class CeoAssistantStack extends cdk.Stack {
       })
     )
 
+    // Where the web app runs: the API accepts calls from these, and Google sign-in only returns to them
+    const webOrigins = [
+      amplifyUrl,
+      ...(siteUrl ? [siteUrl] : []),
+      ...(props.domains ?? []).flatMap((d) => [`https://${d}`, `https://www.${d}`]),
+      'http://localhost:5173',
+    ]
+    apiFn.addEnvironment('WEB_ORIGINS', webOrigins.join(','))
+
     const httpApi = new apigw.HttpApi(this, 'Api', {
       apiName: 'ceo-assistant-api',
       corsPreflight: {
-        allowOrigins: [
-          amplifyUrl,
-          ...(siteUrl ? [siteUrl] : []),
-          ...(props.domains ?? []).flatMap((d) => [`https://${d}`, `https://www.${d}`]),
-          'http://localhost:5173',
-        ],
+        allowOrigins: webOrigins,
         allowMethods: [
           apigw.CorsHttpMethod.GET,
           apigw.CorsHttpMethod.POST,
@@ -203,6 +218,14 @@ export class CeoAssistantStack extends cdk.Stack {
     const emailRoutes = httpApi.addRoutes({ path: '/email', methods: [apigw.HttpMethod.POST], integration })
     const cancelRoutes = httpApi.addRoutes({ path: '/reminder-email/{id}', methods: [apigw.HttpMethod.DELETE], integration })
     ;[...chatRoutes, ...listenRoutes, ...emailRoutes, ...cancelRoutes].forEach((r) => stage.node.addDependency(r))
+    // Google sign-in and her Google Calendar: the function checks the app's own session token
+    httpApi.addRoutes({ path: '/google/start', methods: [apigw.HttpMethod.GET], integration })
+    httpApi.addRoutes({ path: '/google/callback', methods: [apigw.HttpMethod.GET], integration })
+    httpApi.addRoutes({ path: '/google/session', methods: [apigw.HttpMethod.POST], integration })
+    httpApi.addRoutes({ path: '/google/signout', methods: [apigw.HttpMethod.POST], integration })
+    httpApi.addRoutes({ path: '/me', methods: [apigw.HttpMethod.GET], integration })
+    httpApi.addRoutes({ path: '/calendar/events', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration })
+    httpApi.addRoutes({ path: '/calendar/events/{id}', methods: [apigw.HttpMethod.DELETE], integration })
     httpApi.addRoutes({ path: '/tasks', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration, authorizer })
     httpApi.addRoutes({
       path: '/tasks/{id}',

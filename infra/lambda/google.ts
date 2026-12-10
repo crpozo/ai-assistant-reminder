@@ -1,0 +1,529 @@
+// Google sign-in and Google Calendar.
+// She signs in with Google (OAuth authorization code, handled here and never in the browser). Her refresh
+// token stays in the table, encrypted with our own KMS key; the browser only holds a session token of ours.
+// The OAuth client id and secret are SSM SecureString parameters, created by hand:
+//   <PARAM_PREFIX>google-client-id and <PARAM_PREFIX>google-client-secret
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
+import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms'
+import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
+import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
+import type { Action } from './actions'
+import { timeZone } from './scheduler'
+
+const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
+const kms = new KMSClient({})
+const ssm = new SSMClient({})
+const TABLE = process.env.TABLE_NAME as string
+const KEY_ID = process.env.GOOGLE_KEY_ARN
+const PREFIX = process.env.PARAM_PREFIX ?? '/ceo-assistant/'
+// Where the web app runs: sign-in only ever sends her back to one of these
+const ORIGINS = (process.env.WEB_ORIGINS ?? '').split(',').filter(Boolean)
+
+// Phase 1: who she is, and her calendar events. Gmail, Contacts and Tasks come later.
+const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events'
+const SCOPES = ['openid', 'email', 'profile', CALENDAR_SCOPE]
+const SESSION_DAYS = 30
+const CALENDAR = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
+
+/** A failure the app can show: `code` is 'reconnect' when she has to sign in with Google again. */
+export class GoogleError extends Error {
+  constructor(
+    public status: number,
+    public code: 'reconnect' | 'setup' | 'google' | 'bad_request',
+    message: string
+  ) {
+    super(message)
+  }
+}
+
+const json = (statusCode: number, body?: unknown): APIGatewayProxyResultV2 => ({
+  statusCode,
+  headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+  body: body === undefined ? '' : JSON.stringify(body),
+})
+const redirect = (location: string): APIGatewayProxyResultV2 => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' })
+
+const b64 = (b: Buffer | string) => Buffer.from(b).toString('base64url')
+const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+const seconds = () => Math.floor(Date.now() / 1000)
+
+// ---------- OAuth client (from SSM) ----------
+let client: Promise<{ id: string; secret: string }> | undefined
+const oauthClient = () =>
+  (client ??= ssm
+    .send(new GetParametersCommand({ Names: [`${PREFIX}google-client-id`, `${PREFIX}google-client-secret`], WithDecryption: true }))
+    .then((r) => {
+      const value = (name: string) => r.Parameters?.find((p) => p.Name === `${PREFIX}${name}`)?.Value?.trim()
+      const id = value('google-client-id')
+      const secret = value('google-client-secret')
+      if (!id || !secret) throw new GoogleError(503, 'setup', 'Google sign-in is not set up yet')
+      return { id, secret }
+    })
+    .catch((err) => {
+      client = undefined // try SSM again next time
+      throw err instanceof GoogleError ? err : new GoogleError(503, 'setup', 'Google sign-in is not set up yet')
+    }))
+
+const redirectUri = (event: APIGatewayProxyEventV2) => `https://${event.requestContext.domainName}/google/callback`
+
+// The state that travels through Google and back: where to return her, signed so it can't be forged
+function signState(payload: object, secret: string): string {
+  const body = b64(JSON.stringify(payload))
+  return `${body}.${b64(createHmac('sha256', secret).update(body).digest())}`
+}
+function readState(state: string, secret: string): { o: string; n: string; t: number } | undefined {
+  const [body, mac] = state.split('.')
+  if (!body || !mac) return undefined
+  const want = createHmac('sha256', secret).update(body).digest()
+  const got = Buffer.from(mac, 'base64url')
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return undefined
+  try {
+    const p = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+    return p.t > seconds() && ORIGINS.includes(p.o) ? p : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// ---------- Refresh token: encrypted with our KMS key before it touches the table ----------
+async function seal(text: string): Promise<string> {
+  if (!KEY_ID) throw new GoogleError(503, 'setup', 'Google sign-in is not set up yet')
+  const r = await kms.send(new EncryptCommand({ KeyId: KEY_ID, Plaintext: Buffer.from(text) }))
+  return Buffer.from(r.CiphertextBlob as Uint8Array).toString('base64')
+}
+async function unseal(sealed: string): Promise<string> {
+  const r = await kms.send(new DecryptCommand({ KeyId: KEY_ID, CiphertextBlob: Buffer.from(sealed, 'base64') }))
+  return Buffer.from(r.Plaintext as Uint8Array).toString('utf8')
+}
+
+async function tokenRequest(params: Record<string, string>) {
+  const { id, secret } = await oauthClient()
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: id, client_secret: secret, ...params }),
+    signal: AbortSignal.timeout(8000),
+  })
+  const data = (await res.json().catch(() => ({}))) as {
+    access_token?: string
+    refresh_token?: string
+    id_token?: string
+    scope?: string
+    expires_in?: number
+    error?: string
+  }
+  return { ok: res.ok, data }
+}
+
+// ---------- Sign-in ----------
+/** GET /google/start?origin=…&nonce=… → Google's consent page. */
+async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const origin = event.queryStringParameters?.origin ?? ''
+  const nonce = event.queryStringParameters?.nonce ?? ''
+  if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return json(400, { error: 'Bad sign-in request' })
+  const { id, secret } = await oauthClient()
+  const query = new URLSearchParams({
+    client_id: id,
+    redirect_uri: redirectUri(event),
+    response_type: 'code',
+    scope: SCOPES.join(' '),
+    access_type: 'offline', // a refresh token, so her calendar works without her signing in each hour
+    prompt: 'consent', // …which Google only hands out when it asks for consent
+    include_granted_scopes: 'true',
+    state: signState({ o: origin, n: nonce, t: seconds() + 600 }, secret),
+  })
+  return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${query}`)
+}
+
+/** GET /google/callback: Google sends her back here with a code; we keep her tokens and return her to the app. */
+async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const q = event.queryStringParameters ?? {}
+  const { secret } = await oauthClient()
+  const state = readState(q.state ?? '', secret)
+  if (!state) return json(400, { error: 'Sign-in expired. Go back to the app and try again.' })
+  const back = (params: Record<string, string>) => redirect(`${state.o}/?${new URLSearchParams({ ...params, nonce: state.n })}`)
+  if (!q.code) return back({ google_error: q.error === 'access_denied' ? 'denied' : 'failed' })
+
+  const { ok, data } = await tokenRequest({ code: q.code, grant_type: 'authorization_code', redirect_uri: redirectUri(event) })
+  if (!ok || !data.id_token) {
+    console.warn('Google code exchange failed', { error: data.error })
+    return back({ google_error: 'failed' })
+  }
+  // She can untick the calendar on Google's page: without it there is nothing to connect
+  if (!data.scope?.split(' ').includes(CALENDAR_SCOPE)) return back({ google_error: 'calendar' })
+  // The id token came straight from Google over TLS, so its payload is read as is
+  const who = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8')) as { sub?: string; email?: string; name?: string }
+  if (!who.sub) return back({ google_error: 'failed' })
+  const userId = `g-${who.sub}`
+  const old = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))
+  const refresh = data.refresh_token ? await seal(data.refresh_token) : (old.Item?.refresh as string | undefined)
+  if (!refresh) return back({ google_error: 'failed' })
+  await db.send(
+    new PutCommand({
+      TableName: TABLE,
+      Item: { pk: `USER#${userId}`, sk: 'GOOGLE', email: who.email, name: who.name, refresh, scope: data.scope, updatedAt: new Date().toISOString() },
+    })
+  )
+  if (data.access_token) access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
+  // A one-time code, good for two minutes, that the app swaps for its session (a session token never rides in a URL)
+  const code = b64(randomBytes(32))
+  await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, ttl: seconds() + 120 } }))
+  return back({ google_code: code })
+}
+
+/** POST /google/session { code } → { token, email, name }: the app's session on this device. */
+async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const code = body(event).code
+  if (typeof code !== 'string' || code.length > 100) return json(400, { error: 'Bad code' })
+  const used = await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN' }, ReturnValues: 'ALL_OLD' }))
+  const userId = used.Attributes?.userId as string | undefined
+  if (!userId || (used.Attributes?.ttl as number) < seconds()) return json(401, { error: 'Sign-in expired. Try again.' })
+  const profile = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))
+  if (!profile.Item) return json(401, { error: 'Sign-in expired. Try again.' })
+  const token = b64(randomBytes(32))
+  await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `SESSION#${sha(token)}`, sk: 'SESSION', userId, ttl: seconds() + SESSION_DAYS * 86400 } }))
+  return json(200, { token, email: profile.Item.email, name: profile.Item.name })
+}
+
+const bearer = (event: APIGatewayProxyEventV2) => /^Bearer ([\w-]{20,100})$/.exec(event.headers?.authorization ?? '')?.[1]
+
+/** Who is calling, from the session token the app sends; undefined when not signed in. */
+export async function signedIn(event: APIGatewayProxyEventV2): Promise<{ userId: string } | undefined> {
+  const token = bearer(event)
+  if (!token) return undefined
+  const s = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `SESSION#${sha(token)}`, sk: 'SESSION' } }))
+  const userId = s.Item?.userId as string | undefined
+  return userId && (s.Item?.ttl as number) > seconds() ? { userId } : undefined
+}
+
+/** POST /google/signout { everywhere? }: ends this device's session; `everywhere` also disconnects Google. */
+async function signOut(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const token = bearer(event)
+  const user = await signedIn(event)
+  if (token) await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `SESSION#${sha(token)}`, sk: 'SESSION' } }))
+  if (user && body(event).everywhere === true) {
+    const key = { pk: `USER#${user.userId}`, sk: 'GOOGLE' }
+    const item = await db.send(new GetCommand({ TableName: TABLE, Key: key }))
+    if (item.Item?.refresh) {
+      // Tell Google too, so the app no longer shows under her account's connected apps
+      const refresh = await unseal(item.Item.refresh as string).catch(() => '')
+      if (refresh) {
+        await fetch('https://oauth2.googleapis.com/revoke', {
+          method: 'POST',
+          headers: { 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ token: refresh }),
+          signal: AbortSignal.timeout(8000),
+        }).catch(() => {})
+      }
+    }
+    await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
+    access.delete(user.userId)
+  }
+  return json(204)
+}
+
+// ---------- Access tokens (an hour each, kept in memory between calls) ----------
+const access = new Map<string, { token: string; until: number }>()
+
+async function accessToken(userId: string): Promise<string> {
+  const cached = access.get(userId)
+  if (cached && cached.until > Date.now()) return cached.token
+  const key = { pk: `USER#${userId}`, sk: 'GOOGLE' }
+  const item = await db.send(new GetCommand({ TableName: TABLE, Key: key }))
+  if (!item.Item?.refresh) throw new GoogleError(401, 'reconnect', 'Sign in with Google again')
+  const { ok, data } = await tokenRequest({ grant_type: 'refresh_token', refresh_token: await unseal(item.Item.refresh as string) })
+  if (!ok || !data.access_token) {
+    // She removed the app's access, or Google expired the token: only signing in again fixes it
+    if (data.error === 'invalid_grant') {
+      await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
+      throw new GoogleError(401, 'reconnect', 'Sign in with Google again')
+    }
+    throw new GoogleError(502, 'google', 'Google is not answering')
+  }
+  access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
+  return data.access_token
+}
+
+// ---------- Calendar ----------
+interface GoogleEvent {
+  id: string
+  status?: string
+  summary?: string
+  location?: string
+  htmlLink?: string
+  hangoutLink?: string
+  start?: { date?: string; dateTime?: string }
+  end?: { date?: string; dateTime?: string }
+  attendees?: { self?: boolean; responseStatus?: string }[]
+  extendedProperties?: { private?: Record<string, string> }
+}
+
+/** An event as the app shows it. Timed: ISO instants. All day: start is the day, YYYY-MM-DD. */
+export interface CalendarEvent {
+  id: string
+  title: string
+  start: string
+  end: string
+  allDay: boolean
+  location?: string
+  source: string
+  link?: string
+  meet?: string
+}
+
+const SOURCES = ['work', 'board', 'personal', 'travel']
+
+function toEvent(e: GoogleEvent): CalendarEvent | undefined {
+  const allDay = Boolean(e.start?.date)
+  const start = e.start?.date ?? e.start?.dateTime
+  const end = e.end?.date ?? e.end?.dateTime
+  if (!e.id || !start || !end || e.status === 'cancelled') return undefined
+  // An invitation she declined is not on her day
+  if (e.attendees?.some((a) => a.self && a.responseStatus === 'declined')) return undefined
+  const source = e.extendedProperties?.private?.pamina
+  return {
+    id: e.id,
+    title: e.summary?.trim() || '(No title)',
+    start,
+    end,
+    allDay,
+    location: e.location || undefined,
+    source: source && SOURCES.includes(source) ? source : 'work',
+    link: e.htmlLink,
+    meet: e.hangoutLink,
+  }
+}
+
+async function calendar<T>(userId: string, path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const call = async () =>
+    fetch(`${CALENDAR}${path}`, {
+      method: init.method ?? 'GET',
+      headers: { authorization: `Bearer ${await accessToken(userId)}`, ...(init.body ? { 'content-type': 'application/json' } : {}) },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+      signal: AbortSignal.timeout(8000),
+    })
+  let res = await call()
+  if (res.status === 401) {
+    access.delete(userId) // the cached token was revoked early: one more try with a new one
+    res = await call()
+  }
+  // Deleting something already gone is done
+  if (init.method === 'DELETE' && (res.ok || res.status === 404 || res.status === 410)) return undefined as T
+  if (!res.ok) {
+    console.warn('Google Calendar failed', { status: res.status, method: init.method ?? 'GET' })
+    if (res.status === 401 || res.status === 403) throw new GoogleError(401, 'reconnect', 'Sign in with Google again')
+    throw new GoogleError(502, 'google', 'Google Calendar is not answering')
+  }
+  return (await res.json()) as T
+}
+
+const isDay = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v))
+const isTime = (v: unknown): v is string => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v)
+const dayAfter = (date: string) => new Date(Date.parse(`${date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+
+/** When an event is, as Google wants it: her wall-clock time plus her time zone (all day: the day itself). */
+function when(i: { date: string; start?: unknown; end?: unknown; allDay?: unknown }, tz: string) {
+  if (i.allDay || !isTime(i.start)) return { start: { date: i.date }, end: { date: dayAfter(i.date) } }
+  const end = isTime(i.end) && i.end > i.start ? i.end : `${String(Math.min(Number(i.start.slice(0, 2)) + 1, 23)).padStart(2, '0')}:${i.start.slice(3)}`
+  return { start: { dateTime: `${i.date}T${i.start}:00`, timeZone: tz }, end: { dateTime: `${i.date}T${end}:00`, timeZone: tz } }
+}
+
+export async function listEvents(userId: string, from: Date, to: Date): Promise<CalendarEvent[]> {
+  const events: CalendarEvent[] = []
+  let pageToken: string | undefined
+  for (let page = 0; page < 4; page++) {
+    const query = new URLSearchParams({
+      singleEvents: 'true', // repeating meetings come as their own dated events
+      orderBy: 'startTime',
+      timeMin: from.toISOString(),
+      timeMax: to.toISOString(),
+      maxResults: '250',
+      fields: 'nextPageToken,items(id,status,summary,location,htmlLink,hangoutLink,start,end,attendees(self,responseStatus),extendedProperties/private)',
+      ...(pageToken ? { pageToken } : {}),
+    })
+    const r = await calendar<{ items?: GoogleEvent[]; nextPageToken?: string }>(userId, `?${query}`)
+    for (const e of r.items ?? []) {
+      const ev = toEvent(e)
+      if (ev) events.push(ev)
+    }
+    pageToken = r.nextPageToken
+    if (!pageToken) break
+  }
+  return events
+}
+
+interface NewEvent {
+  title: string
+  date: string
+  start?: unknown
+  end?: unknown
+  allDay?: unknown
+  calendar?: unknown
+  location?: unknown
+}
+
+export async function insertEvent(userId: string, i: NewEvent, tz: string): Promise<CalendarEvent> {
+  const created = await calendar<GoogleEvent>(userId, '', {
+    method: 'POST',
+    body: {
+      summary: i.title,
+      location: typeof i.location === 'string' && i.location ? i.location : undefined,
+      ...when(i, tz),
+      // Which of her dashboard calendars it belongs to (Work, Board…) rides along with the event
+      extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work' } },
+    },
+  })
+  return toEvent(created) as CalendarEvent
+}
+
+export const deleteEvent = (userId: string, id: string) => calendar<void>(userId, `/${encodeURIComponent(id)}`, { method: 'DELETE' })
+
+// Same meeting under two wordings ("Sales meeting" / "Sales meeting with Juan"): they share a real word
+const words = (s: string) =>
+  new Set(
+    s
+      .normalize('NFD')
+      .replace(/\p{M}/gu, '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length > 3 && !['with', 'para', 'meeting', 'reunion', 'call', 'llamada'].includes(w))
+  )
+function sameMeeting(a: string, b: string): boolean {
+  const x = a.trim().toLowerCase()
+  const y = b.trim().toLowerCase()
+  if (x === y || x.includes(y) || y.includes(x)) return true
+  const wb = words(b)
+  return [...words(a)].some((w) => wb.has(w))
+}
+
+/**
+ * Writes the calendar changes of one answer to her Google Calendar, before she hears "done".
+ * `ids` maps the refs the model used ([e1]…) to Google event ids. The actions that were written come back
+ * marked `synced` (the app then only refreshes); `failed` says why something could not be written.
+ */
+export async function syncCalendar(
+  userId: string,
+  actions: Action[],
+  ids: Record<string, string>,
+  tzRaw?: string
+): Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }> {
+  const tz = timeZone(tzRaw)
+  const isDelete = (a: Action) => a.name === 'delete_item' && typeof a.input.ref === 'string' && Boolean(ids[a.input.ref])
+  const deletes = actions.filter(isDelete)
+  const adds = actions.filter((a) => a.name === 'add_event' && isDay(a.input.date))
+  if (!deletes.length && !adds.length) return { actions }
+  let failed: 'reconnect' | 'google' | undefined
+  const out = new Map<Action, Action | null>() // null: could not be written, so it is dropped
+  const fail = (err: unknown, a: Action) => {
+    failed = err instanceof GoogleError && err.code === 'reconnect' ? 'reconnect' : (failed ?? 'google')
+    console.warn('Calendar sync failed', { action: a.name, message: (err as Error).message })
+    out.set(a, null)
+  }
+
+  // "Move the sales meeting to eleven" arrives as delete + add: the same Google event moves instead,
+  // so its guests, video link and notes stay
+  let moved = false
+  if (deletes.length === 1 && adds.length === 1) {
+    const [del] = deletes
+    const [add] = adds
+    const id = ids[del.input.ref as string]
+    try {
+      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end`)
+      const title = String(add.input.title ?? '')
+      if (sameMeeting(old.summary ?? '', title)) {
+        const at = when(add.input as unknown as NewEvent, tz)
+        const sameTime =
+          (old.start?.date ?? old.start?.dateTime?.slice(0, 16)) === (at.start.date ?? at.start.dateTime?.slice(0, 16)) &&
+          (old.end?.date ?? old.end?.dateTime?.slice(0, 16)) === (at.end.date ?? at.end.dateTime?.slice(0, 16))
+        await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          // Same time: she renamed it. Otherwise it keeps the name it has in her calendar.
+          body: { ...at, ...(sameTime ? { summary: title } : {}), ...(add.input.location ? { location: add.input.location } : {}) },
+        })
+        out.set(del, { name: del.name, input: { ...del.input, synced: true, moved: true } })
+        out.set(add, { name: add.name, input: { ...add.input, synced: true, moved: true } })
+        moved = true
+      }
+    } catch (err) {
+      if (err instanceof GoogleError && err.code === 'reconnect') {
+        fail(err, del)
+        fail(err, add)
+        moved = true
+      }
+      // otherwise fall through to a plain delete and add
+    }
+  }
+  if (!moved) {
+    await Promise.all([
+      ...deletes.map((a) =>
+        deleteEvent(userId, ids[a.input.ref as string])
+          .then(() => out.set(a, { name: a.name, input: { ...a.input, synced: true } }))
+          .catch((err) => fail(err, a))
+      ),
+      ...adds.map((a) =>
+        insertEvent(userId, a.input as unknown as NewEvent, tz)
+          .then(() => out.set(a, { name: a.name, input: { ...a.input, synced: true } }))
+          .catch((err) => fail(err, a))
+      ),
+    ])
+  }
+  return { actions: actions.flatMap((a) => (out.has(a) ? (out.get(a) ? [out.get(a) as Action] : []) : [a])), failed }
+}
+
+function body(event: APIGatewayProxyEventV2): Record<string, unknown> {
+  if (!event.body) return {}
+  try {
+    const v = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body)
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+/** The Google routes of the API; undefined when the route is not one of them. */
+export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2 | undefined> {
+  const route = event.routeKey
+  if (!/^(GET|POST|DELETE) \/(google|me|calendar)\b/.test(route)) return undefined
+  try {
+    if (route === 'GET /google/start') return await start(event)
+    if (route === 'GET /google/callback') return await callback(event)
+    if (route === 'POST /google/session') return await session(event)
+    if (route === 'POST /google/signout') return await signOut(event)
+
+    const user = await signedIn(event)
+    if (!user) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
+    if (route === 'GET /me') {
+      const p = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'GOOGLE' } }))
+      if (!p.Item) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
+      return json(200, { email: p.Item.email, name: p.Item.name })
+    }
+    if (route === 'GET /calendar/events') {
+      const q = event.queryStringParameters ?? {}
+      const from = new Date(q.from ?? '')
+      const to = new Date(q.to ?? '')
+      const span = to.getTime() - from.getTime()
+      if (!(span > 0 && span <= 400 * 86_400_000)) return json(400, { error: 'from and to must be dates up to 400 days apart' })
+      return json(200, { events: await listEvents(user.userId, from, to) })
+    }
+    if (route === 'POST /calendar/events') {
+      const b = body(event)
+      const title = typeof b.title === 'string' ? b.title.trim().slice(0, 140) : ''
+      if (!title || !isDay(b.date) || (!b.allDay && !isTime(b.start))) return json(400, { error: 'An event needs a title, a day and a start time' })
+      const made = await insertEvent(user.userId, { ...b, title, date: b.date }, timeZone(b.tz))
+      return json(201, { event: made })
+    }
+    if (route === 'DELETE /calendar/events/{id}') {
+      const id = event.pathParameters?.id ?? ''
+      if (!/^[\w-]{1,1024}$/.test(id)) return json(400, { error: 'Bad event id' })
+      await deleteEvent(user.userId, id)
+      return json(204)
+    }
+    return json(404, { error: 'Route not found' })
+  } catch (err) {
+    if (err instanceof GoogleError) return json(err.status, { error: err.message, code: err.code })
+    console.error('Google route failed', { route, name: (err as Error).name, message: (err as Error).message })
+    return json(500, { error: 'Internal error' })
+  }
+}

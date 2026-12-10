@@ -21,7 +21,10 @@ const WORDS_EVERY_MS = 1100
 const UNFINISHED =
   /\b(and|or|but|so|because|to|the|a|an|of|for|with|at|on|in|my|your|um+|uh+|like|then|that|if|about|from|is|are|i'm|i|y|o|pero|que|de|del|el|la|los|las|un|una|para|con|en|mi|tu|este|esta|eh+|em+|entonces|porque|como)\s*$/i
 const MAX_MS = 60000 // hard cap on one turn
-const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (a session is billed while it is open)
+// No voice for this long: stop streaming (a session is billed while it is open). Long enough that a whole
+// conversation runs on one session: the service limits how many can be started per minute, and one per
+// sentence reaches that limit with two people talking to her at once
+const IDLE_CLOSE_MS = 180000
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
 const MIN_LEVEL = 0.006 // quietest sound that counts as voice (a quiet room stays below; so do single taps, which don't last)
 // Words from far away (music, other tables) reach the mic much quieter than her voice close to the phone.
@@ -60,7 +63,10 @@ const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the ro
 const MIN_CONFIDENCE = 0.5 // words the recognizer is unsure of are usually noise
 const SHORT_CONFIDENCE = 0.75 // ...and a lone short word ("sí", "ya", "no") needs to be clearer still
 const TOKEN_MARGIN_MS = 60000 // a streaming token is used well before it expires
-const BUSY_RETRY_MS = 1000 // "too many sessions" (the last one is still closing): try again after this long
+// "Too many sessions" (the last one is still closing, or too many were started this minute): try again after
+// this long, a little longer each time, up to this many times. What she says meanwhile is kept and sent then.
+const BUSY_RETRY_MS = 1000
+const BUSY_TRIES = 6
 const KEEP_SENT = 600 // audio kept per connection to send again if it is refused (100 ms chunks)
 
 // She switches between Spanish and English at any moment: one AssemblyAI stream follows her (it switches
@@ -544,10 +550,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     }
   }, [prefetchUrls])
 
-  const openSock = (lang, url, pending, retried = false) => {
+  const openSock = (lang, url, pending, tries = 0) => {
     const e = eng.current
     // The connection keeps its own loudness record: word times count from its first chunk
-    const s = { lang, ws: new WebSocket(url), open: false, pending, sent: [], levels: e.levels, retried, serial: (e.serial = (e.serial ?? 0) + 1) }
+    const s = { lang, ws: new WebSocket(url), open: false, pending, sent: [], levels: e.levels, tries, serial: (e.serial = (e.serial ?? 0) + 1) }
     s.ws.onopen = () => {
       if (!e.socks.includes(s)) return s.ws.close()
       s.open = true
@@ -565,7 +571,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       } catch {
         return
       }
-      if (m.type === 'Turn') {
+      if (m.type === 'Begin') {
+        e.failures = 0 // the session was accepted
+      } else if (m.type === 'Turn') {
         e.failures = 0
         const results = [turnResult(m, s.serial)]
         if (diag.diagOn()) diag.note('results', { lang, audioSeconds: s.levels.length / 10, results: diag.compact(results) })
@@ -581,11 +589,11 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     s.ws.onclose = () => {
       if (!e.socks.includes(s)) return
       e.socks = e.socks.filter((x) => x !== s)
-      if (s.busy && !s.retried && e.mic) {
+      if (s.busy && s.tries < BUSY_TRIES && e.mic) {
         // Everything this connection was given, then what arrives meanwhile, goes to the next one
         e.wsState = 'connecting'
         e.pending = [...s.sent, ...s.pending, ...e.pending]
-        setTimeout(() => dialRef.current(true), BUSY_RETRY_MS)
+        setTimeout(() => dialRef.current(s.tries + 1), BUSY_RETRY_MS * (s.tries + 1))
         return
       }
       if (!e.socks.length) {
@@ -603,7 +611,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
 
   // Opens the stream with the audio waiting in e.pending (wsState is 'connecting')
   const dial = useCallback(
-    async (retried = false) => {
+    async (tries = 0) => {
       const e = eng.current
       let tok = takeUrls()
       if (!tok && e.fetchingUrls) {
@@ -627,8 +635,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       }
       const pending = e.pending
       e.pending = []
-      diag.note('stream-open', { langs: LANGS, preRollChunks: pending.length, retried })
-      e.socks = [openSock(LANG, streamUrl(tok), pending, retried)]
+      diag.note('stream-open', { langs: LANGS, preRollChunks: pending.length, tries })
+      e.socks = [openSock(LANG, streamUrl(tok), pending, tries)]
     },
     [prefetchUrls]
   )

@@ -6,9 +6,9 @@ import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message 
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
-import { type Action, check, refsIn, TOOLS } from './actions'
+import { type Action, check, EMAIL, knownAddresses, refsIn, TOOLS } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
-import { guessAddress, type Resolved, resolveAddress, spokenAddress } from './address'
+import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
@@ -31,7 +31,10 @@ Never repeat a question she already answered, and never restate what she just to
 "sí" or "yes" answers your last question. If something is missing, ask only for that one thing, in one short sentence.
 Act first, like a good human assistant: when you can do what she asked with a sensible guess, do it and say what you did, so she can
 correct you. Ask only when you truly can't act without the answer. After you confirm, stop: never offer something else and never
-add a follow-up question ("¿Quieres que también…?", "Would you like me to…?"). To a greeting, answer in one short sentence without reciting her schedule.
+add a follow-up question ("¿Quieres que también…?", "Would you like me to…?"). The same when you can't do something or can't find it: say so in one sentence and stop, without offering
+alternatives or asking what else she needs. To a greeting, answer in one short sentence without reciting her schedule.
+"Answer with text only", "don't speak", "solo texto", "no hables" means call voice_settings with text_only true; "speak again", "vuelve a hablar" means
+call it with text_only false. Never just say you will: call the tool, then confirm in a few words.
 Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
 the context. You have no internet access: for news, weather or live information, say so briefly.
 If asked for a table, list or code, give the gist in one or two spoken sentences instead.
@@ -125,6 +128,8 @@ export interface ChatInput {
   fallback?: string
   history?: Turn[] // recent conversation, oldest first
   tz?: string // her time zone (IANA), for reminders sent by email
+  /** Signed in with Google: writes the calendar changes to her Google Calendar (see google.ts). */
+  calendar?: (actions: Action[]) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
 }
 
 // Bedrock wants turns that start with the user and alternate: merge and trim to fit
@@ -140,7 +145,8 @@ function toMessages(history: Turn[], message: string): Message[] {
 }
 
 export interface ChatOutput {
-  reply: string
+  reply: string // as shown on screen (addresses written: ana@empresa.ec)
+  say?: string // as spoken, when it differs ("ana arroba empresa punto e c")
   source: 'model' | 'prepared'
   model?: string
   actions: Action[] // dashboard changes for the app to apply
@@ -190,13 +196,15 @@ async function askModel(
   context?: string,
   history: Turn[] = [],
   tz?: string
-): Promise<{ reply: string; actions: Action[] }> {
+): Promise<{ reply: string; actions: Action[]; addresses: string[] }> {
   // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
   const said = history.filter((t) => t.role === 'user').map((t) => t.text)
   const replies = history.filter((t) => t.role === 'assistant').map((t) => t.text)
-  const address = await guessAddress([...said, message], context, replies).catch(() => undefined)
+  let address = await guessAddress([...said, message], context, replies).catch(() => undefined)
+  // "Remind me by email…" is for her own address: one dictated earlier for somebody else's email is not hers
+  if (address && TO_SELF.test(message) && BY_MAIL.test(message) && !DICTATING.test(message)) address = undefined
   // Address words ("at brightway dot e c") sound English: keep the language she was speaking
   const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
   const spanishOut = language === 'Spanish'
@@ -218,6 +226,8 @@ async function askModel(
 (Reply in ${language}.)`)
   const refs = refsIn(context)
   const actions: Action[] = []
+  // Addresses this turn is about (worked out from what she dictated, or given back by a tool): shown written on screen
+  const addresses: string[] = address?.address ? [address.address] : []
   let corrected = false
   let tried = false // a tool was called (even one that was refused: an address to confirm)
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
@@ -241,9 +251,9 @@ async function askModel(
       // Still claiming it after the correction: say plainly that nothing changed
       if (!actions.length && corrected && !asked && (CLAIMED.test(reply) || promised)) {
         const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
-        return { reply: honest, actions }
+        return { reply: honest, actions, addresses }
       }
-      return { reply: spoken(reply), actions }
+      return { reply: spoken(reply), actions, addresses }
     }
     messages.push(out!)
     tried = true
@@ -255,6 +265,7 @@ async function askModel(
           : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )
+    for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
     messages.push({
       role: 'user',
       content: calls.map((call, n): ContentBlock => {
@@ -276,7 +287,9 @@ async function askModel(
         }
         const before = JSON.stringify(action?.input)
         if (action) {
-          fixHalfDay(action, message, context)
+          // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
+          const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
+          fixHalfDay(action, message, context, moved)
           fixPast(action, context)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
@@ -302,8 +315,10 @@ async function askModel(
     })
   }
   // Kept calling tools: confirm generically
-  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions }
+  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions, addresses }
 }
+
+const ADDRESS = /[a-z0-9._%+-]*[a-z0-9]@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi
 
 // She's done talking: "bye", "that's all", "adiós", "eso es todo" (alone or closing the message)
 const GOODBYE =
@@ -390,7 +405,7 @@ const SAID_HOUR = new RegExp(
 const HALF_DAY =
   /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
 const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
-export function fixHalfDay(action: Action, message: string, context?: string): void {
+export function fixHalfDay(action: Action, message: string, context?: string, moved = false): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
   const hours = [...message.matchAll(SAID_HOUR)].map((m) => {
@@ -425,7 +440,7 @@ export function fixHalfDay(action: Action, message: string, context?: string): v
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
   // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
   const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
-  if (now && !named && h < 12 && am <= now[2] && pm > now[2]) {
+  if (now && !named && !moved && h < 12 && am <= now[2] && pm > now[2]) {
     const next = new Date(`${now[1]}T12:00:00Z`)
     next.setUTCDate(next.getUTCDate() + 1)
     if (input.date === next.toISOString().slice(0, 10)) {
@@ -547,17 +562,18 @@ async function speak(text: string, voice: VoiceId = VOICE_ID): Promise<string> {
   return Buffer.from(bytes).toString('base64')
 }
 
-export async function chat({ message, context, fallback, history, tz, speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
+export async function chat({ message, context, fallback, history, tz, speak: withVoice = true, calendar }: ChatInput): Promise<ChatOutput> {
   const t0 = Date.now()
   let reply: string
   let source: ChatOutput['source'] = 'model'
   let model: string | undefined
   let note: string | undefined
   let actions: Action[] = []
+  let addresses: string[] = []
   reply = ''
   for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
     try {
-      ;({ reply, actions } = await askModel(id, message, context, history, tz))
+      ;({ reply, actions, addresses } = await askModel(id, message, context, history, tz))
       // A plain goodbye always ends the call, even if the model only said goodbye
       if (GOODBYE.test(message.trim()) && !actions.some((a) => a.name === 'end_conversation')) {
         actions.push({ name: 'end_conversation', input: {} })
@@ -573,6 +589,22 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
     reply = fallback || "I'm having trouble reaching my model right now. Please try again in a moment."
     source = 'prepared'
   }
+  // Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead
+  if (model && calendar) {
+    const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
+    actions = done.actions
+    if (done.failed) {
+      const spanish = languageOf(reply) === 'es'
+      reply =
+        done.failed === 'reconnect'
+          ? spanish
+            ? 'No pude cambiar tu calendario: necesito que vuelvas a iniciar sesión con Google en la aplicación.'
+            : "I couldn't change your calendar: please sign in with Google again in the app."
+          : spanish
+            ? 'No pude guardar eso en tu calendario de Google. Inténtalo otra vez en un momento.'
+            : "I couldn't save that to your Google Calendar. Please try again in a moment."
+    }
+  }
   const t1 = Date.now()
 
   // A voice change asked for in this very message applies to this reply
@@ -580,12 +612,16 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   const voiced = asked?.textOnly === undefined ? withVoice : !asked.textOnly
 
   const lang = languageOf(reply)
+  // On screen an address is written (ana@empresa.ec); her voice says it ("ana arroba empresa punto e c")
+  const used = actions.flatMap((a) => [a.input.to, a.input.email]).filter((v): v is string => typeof v === 'string' && EMAIL.test(v))
+  reply = writtenAddresses(reply, [...addresses, ...used, ...knownAddresses(context ?? '')])
+  const say = spokenAddresses(reply, lang === 'es')
   let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null
   // Her voice is AssemblyAI's; if it fails, a Polly voice of the same kind
   if (voiced) {
     try {
-      ;({ audio, voice } = await assemblySpeech(reply, lang))
+      ;({ audio, voice } = await assemblySpeech(say, lang))
     } catch (err) {
       console.error('AssemblyAI speech failed', { name: (err as Error).name, message: (err as Error).message })
     }
@@ -593,12 +629,12 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   try {
     if (voiced && !audio) {
       voice = POLLY_LIKE[lang]
-      audio = await speak(reply, voice as VoiceId)
+      audio = await speak(say, voice as VoiceId)
     }
   } catch (err) {
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
   }
-  return { reply, source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+  return { reply, ...(say !== reply ? { say } : {}), source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
 }
 
 const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)\b/i
@@ -610,6 +646,8 @@ const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|q
  * Returns undefined for any other call.
  */
 // She wants it sent to herself, by email
+// She is saying an address in this message ("it's ana arroba empresa punto com")
+const DICTATING = /@|(?<!\p{L})(arroba|punto|dot)(?!\p{L})/iu
 const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[eé]rdame|remind me|a m[ií] correo|mi correo|email me|e-?mail it to me|send me|send it to me|to me|my email|my inbox)(?!\p{L})/iu
 // Email as the way it reaches her ("por correo", "email me"), not as the thing to do ("revisar el correo", "check my email")
 const BY_MAIL =
@@ -643,7 +681,9 @@ export async function emailReminder(
   } catch {
     // stays unclear
   }
-  if ((!found.sure || !found.address) && guess?.address) found = guess // the conversation as a whole makes it clear
+  // The conversation as a whole makes it clear, but an address dictated for someone else is never her own
+  const hers = !toSelf || !!named || DICTATING.test(message) || /(tu correo|tu direcci[oó]n|your email|your address)/i.test(asked)
+  if ((!found.sure || !found.address) && guess?.address && hers) found = guess
   if ((!found.sure || !found.address) && toSelf && own) found = { address: own, sure: true, heard: named }
   // To herself, her address not saved yet, and she hasn't said it: ask for it once (never "the address of Helixona")
   if ((!found.sure || !found.address) && toSelf && !own) {
