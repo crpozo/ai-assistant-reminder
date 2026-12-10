@@ -200,7 +200,9 @@ async function askModel(
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
   const said = history.filter((t) => t.role === 'user').map((t) => t.text)
   const replies = history.filter((t) => t.role === 'assistant').map((t) => t.text)
-  const address = await guessAddress([...said, message], context, replies).catch(() => undefined)
+  let address = await guessAddress([...said, message], context, replies).catch(() => undefined)
+  // "Remind me by email…" is for her own address: one dictated earlier for somebody else's email is not hers
+  if (address && TO_SELF.test(message) && BY_MAIL.test(message) && !DICTATING.test(message)) address = undefined
   // Address words ("at brightway dot e c") sound English: keep the language she was speaking
   const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
   const spanishOut = language === 'Spanish'
@@ -283,7 +285,9 @@ async function askModel(
         }
         const before = JSON.stringify(action?.input)
         if (action) {
-          fixHalfDay(action, message, context)
+          // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
+          const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
+          fixHalfDay(action, message, context, moved)
           fixPast(action, context)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
@@ -399,7 +403,7 @@ const SAID_HOUR = new RegExp(
 const HALF_DAY =
   /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
 const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
-export function fixHalfDay(action: Action, message: string, context?: string): void {
+export function fixHalfDay(action: Action, message: string, context?: string, moved = false): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
   const hours = [...message.matchAll(SAID_HOUR)].map((m) => {
@@ -434,7 +438,7 @@ export function fixHalfDay(action: Action, message: string, context?: string): v
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
   // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
   const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
-  if (now && !named && h < 12 && am <= now[2] && pm > now[2]) {
+  if (now && !named && !moved && h < 12 && am <= now[2] && pm > now[2]) {
     const next = new Date(`${now[1]}T12:00:00Z`)
     next.setUTCDate(next.getUTCDate() + 1)
     if (input.date === next.toISOString().slice(0, 10)) {
@@ -624,6 +628,8 @@ const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|q
  * Returns undefined for any other call.
  */
 // She wants it sent to herself, by email
+// She is saying an address in this message ("it's ana arroba empresa punto com")
+const DICTATING = /@|(?<!\p{L})(arroba|punto|dot)(?!\p{L})/iu
 const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[eé]rdame|remind me|a m[ií] correo|mi correo|email me|e-?mail it to me|send me|send it to me|to me|my email|my inbox)(?!\p{L})/iu
 // Email as the way it reaches her ("por correo", "email me"), not as the thing to do ("revisar el correo", "check my email")
 const BY_MAIL =
@@ -657,7 +663,9 @@ export async function emailReminder(
   } catch {
     // stays unclear
   }
-  if ((!found.sure || !found.address) && guess?.address) found = guess // the conversation as a whole makes it clear
+  // The conversation as a whole makes it clear, but an address dictated for someone else is never her own
+  const hers = !toSelf || !!named || DICTATING.test(message) || /(tu correo|tu direcci[oó]n|your email|your address)/i.test(asked)
+  if ((!found.sure || !found.address) && guess?.address && hers) found = guess
   if ((!found.sure || !found.address) && toSelf && own) found = { address: own, sure: true, heard: named }
   // To herself, her address not saved yet, and she hasn't said it: ask for it once (never "the address of Helixona")
   if ((!found.sure || !found.address) && toSelf && !own) {
