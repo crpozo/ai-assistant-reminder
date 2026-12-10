@@ -8,6 +8,7 @@
     "deploy": "cdk deploy --profile future-unicorn --require-approval never --outputs-file cdk-outputs.json",
     "destroy": "cdk destroy --profile future-unicorn",
     "typecheck": "tsc --noEmit",
+    "test:google": "tsx scripts/test-google.ts",
     "publish-web": "bash scripts/publish-web.sh",
     "recover-config": "bash scripts/recover-config.sh"
   },

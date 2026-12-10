@@ -1,0 +1,316 @@
+// Tests Google sign-in and Google Calendar against a fake Google: no Google account, no real calendar.
+// The table, the KMS key, the SSM parameters and Google's servers are all in memory here; the whole
+// server code (lambda/api.ts) runs for real.
+//
+//   npx tsx scripts/test-google.ts          sign-in, calendar and sync checks (no AWS, no cost)
+//   npx tsx scripts/test-google.ts talk     …plus a conversation with the real model (needs AWS
+//                                            credentials that can use the AI role in config.local.json)
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { KMSClient } from '@aws-sdk/client-kms'
+import { SSMClient } from '@aws-sdk/client-ssm'
+
+const TALK = process.argv.includes('talk')
+const ORIGIN = 'http://localhost:5173'
+process.env.TABLE_NAME = 'fake-table'
+process.env.GOOGLE_KEY_ARN = 'fake-key'
+process.env.PARAM_PREFIX = '/ceo-assistant/'
+process.env.WEB_ORIGINS = ORIGIN
+process.env.AWS_REGION ??= 'us-east-2'
+if (TALK) {
+  const config = JSON.parse(readFileSync(join(__dirname, '..', 'config.local.json'), 'utf8'))
+  process.env.AI_ROLE_ARN = config.ai.roleArn
+  process.env.AI_EXTERNAL_ID = config.ai.externalId
+}
+
+// ---------- Fake AWS: table, key and parameters in memory ----------
+const table = new Map<string, Record<string, unknown>>()
+const k = (key: { pk: string; sk: string }) => `${key.pk}|${key.sk}`
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+;(DynamoDBDocumentClient.prototype as any).send = async (cmd: any) => {
+  const i = cmd.input
+  switch (cmd.constructor.name) {
+    case 'GetCommand':
+      return { Item: table.get(k(i.Key)) }
+    case 'PutCommand':
+      table.set(k(i.Item), i.Item)
+      return {}
+    case 'DeleteCommand': {
+      const old = table.get(k(i.Key))
+      table.delete(k(i.Key))
+      return { Attributes: old }
+    }
+    default:
+      throw new Error(`Fake table: ${cmd.constructor.name}`)
+  }
+}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+;(KMSClient.prototype as any).send = async (cmd: any) =>
+  cmd.constructor.name === 'EncryptCommand'
+    ? { CiphertextBlob: Buffer.from(`sealed:${Buffer.from(cmd.input.Plaintext).toString('utf8')}`) }
+    : { Plaintext: Buffer.from(Buffer.from(cmd.input.CiphertextBlob).toString('utf8').replace(/^sealed:/, '')) }
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+;(SSMClient.prototype as any).send = async (cmd: any) => ({
+  Parameters: (cmd.input.Names as string[]).map((Name) => ({ Name, Value: Name.endsWith('id') ? 'fake-client-id' : 'fake-client-secret' })),
+})
+
+// ---------- Fake Google: OAuth and Calendar ----------
+interface FakeEvent {
+  id: string
+  status?: string
+  summary?: string
+  location?: string
+  hangoutLink?: string
+  start: { date?: string; dateTime?: string; timeZone?: string }
+  end: { date?: string; dateTime?: string; timeZone?: string }
+  attendees?: { email?: string; self?: boolean; responseStatus?: string }[]
+  extendedProperties?: unknown
+}
+const google = {
+  events: new Map<string, FakeEvent>(),
+  calls: [] as string[], // "POST /events?sendUpdates=all…" as Google saw them
+  revoked: false, // she removed the app's access
+  down: false, // Google Calendar answers 500
+  seq: 0,
+}
+const day = (offset: number) => {
+  const d = new Date()
+  d.setDate(d.getDate() + offset)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const instant = (e: FakeEvent['start']) => new Date(e.dateTime ?? `${e.date}T00:00:00`).getTime()
+const reply = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+
+const realFetch = globalThis.fetch
+globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(typeof input === 'string' || input instanceof URL ? input : input.url)
+  const method = init?.method ?? 'GET'
+  if (url.host === 'oauth2.googleapis.com' && url.pathname === '/token') {
+    const p = new URLSearchParams(String(init?.body))
+    if (p.get('client_secret') !== 'fake-client-secret') return reply(401, { error: 'invalid_client' })
+    if (p.get('grant_type') === 'authorization_code') {
+      if (p.get('code') !== 'fake-code') return reply(400, { error: 'invalid_grant' })
+      const who = Buffer.from(JSON.stringify({ sub: '1234567890', email: 'ceo@example.com', name: 'Paula Example' })).toString('base64url')
+      return reply(200, {
+        access_token: 'access-1',
+        refresh_token: 'refresh-1',
+        id_token: `x.${who}.y`,
+        scope: 'openid email profile https://www.googleapis.com/auth/calendar.events',
+        expires_in: 3600,
+      })
+    }
+    if (google.revoked || p.get('refresh_token') !== 'refresh-1') return reply(400, { error: 'invalid_grant' })
+    return reply(200, { access_token: `access-${++google.seq}`, expires_in: 3600 })
+  }
+  if (url.host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
+    google.revoked = true
+    return reply(200, {})
+  }
+  if (url.host === 'www.googleapis.com' && url.pathname.startsWith('/calendar/v3/calendars/primary/events')) {
+    const id = decodeURIComponent(url.pathname.split('/events/')[1] ?? '')
+    const flags = ['sendUpdates', 'conferenceDataVersion'].filter((f) => url.searchParams.has(f)).map((f) => `${f}=${url.searchParams.get(f)}`)
+    google.calls.push(`${method} /events${id ? `/${id}` : ''}${flags.length ? ` (${flags.join(', ')})` : ''}`)
+    if (google.down) return reply(500, { error: 'backendError' })
+    if (!String((init?.headers as Record<string, string>)?.authorization).startsWith('Bearer access-')) return reply(401, {})
+    const body = init?.body ? JSON.parse(String(init.body)) : {}
+    const meet = (e: FakeEvent) => {
+      if (body.conferenceData?.createRequest && url.searchParams.get('conferenceDataVersion') === '1') e.hangoutLink = `https://meet.google.com/fake-${e.id}`
+    }
+    if (method === 'GET' && !id) {
+      const from = Date.parse(url.searchParams.get('timeMin') ?? '')
+      const to = Date.parse(url.searchParams.get('timeMax') ?? '')
+      const items = [...google.events.values()].filter((e) => instant(e.start) >= from && instant(e.start) < to).sort((a, b) => instant(a.start) - instant(b.start))
+      return reply(200, { items })
+    }
+    if (method === 'POST') {
+      const e: FakeEvent = { id: `ev${++google.seq}`, ...body }
+      delete (e as unknown as { conferenceData?: unknown }).conferenceData
+      meet(e)
+      google.events.set(e.id, e)
+      return reply(200, e)
+    }
+    const e = google.events.get(id)
+    if (!e) return reply(404, {})
+    if (method === 'GET') return reply(200, e)
+    if (method === 'PATCH') {
+      const { conferenceData: _c, ...patch } = body
+      Object.assign(e, patch)
+      meet(e)
+      return reply(200, e)
+    }
+    if (method === 'DELETE') {
+      google.events.delete(id)
+      return reply(204)
+    }
+  }
+  return realFetch(input, init)
+}
+
+// ---------- Helpers ----------
+let passed = 0
+let failedChecks = 0
+function ok(cond: unknown, what: string) {
+  if (cond) passed++
+  else failedChecks++
+  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${what}`)
+}
+const section = (title: string) => console.log(`\n${title}`)
+
+async function main() {
+  const { handler } = await import('../lambda/api')
+  const { syncCalendar } = await import('../lambda/google')
+  // The web app's own code builds the context and reads the answers, as in the browser
+  const { buildContext } = (await import('../../src/lib/assistantContext.js')) as {
+    buildContext: (now: Date, data: Record<string, unknown>) => { text: string; refs: Record<string, string> }
+  }
+
+  // One call to the API, as API Gateway would hand it over
+  const api = async (routeKey: string, o: { token?: string; query?: Record<string, string>; body?: unknown; id?: string } = {}) => {
+    const res = (await handler({
+      routeKey,
+      headers: o.token ? { authorization: `Bearer ${o.token}` } : {},
+      queryStringParameters: o.query,
+      pathParameters: o.id ? { id: o.id } : undefined,
+      body: o.body ? JSON.stringify(o.body) : undefined,
+      requestContext: { domainName: 'api.test' },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any)) as { statusCode: number; headers?: Record<string, string>; body?: string }
+    return { status: res.statusCode, location: res.headers?.location, data: res.body ? JSON.parse(res.body) : {} }
+  }
+  // Her calendar as the web app holds it (google.js)
+  const events = async (token: string) => {
+    const from = new Date(Date.now() - 31 * 86_400_000).toISOString()
+    const to = new Date(Date.now() + 124 * 86_400_000).toISOString()
+    const { data } = await api('GET /calendar/events', { token, query: { from, to } })
+    return (data.events as { start: string; end: string; allDay: boolean }[]).map((e) => {
+      const [y, m, d] = e.start.slice(0, 10).split('-').map(Number)
+      return e.allDay ? { ...e, start: new Date(y, m - 1, d), end: new Date(y, m - 1, d) } : { ...e, start: new Date(e.start), end: new Date(e.end) }
+    })
+  }
+
+  // ---------- 1. Sign-in ----------
+  section('1. Sign in with Google')
+  const nonce = 'n'.repeat(24)
+  ok((await api('GET /google/start', { query: { origin: 'https://evil.example', nonce } })).status === 400, 'a site that is not the app cannot start a sign-in')
+  const started = await api('GET /google/start', { query: { origin: ORIGIN, nonce } })
+  const consent = new URL(started.location ?? 'http://x')
+  ok(started.status === 302 && consent.host === 'accounts.google.com', 'start sends her to Google')
+  ok(consent.searchParams.get('scope')?.includes('calendar.events') && consent.searchParams.get('access_type') === 'offline', 'asks for calendar events and a refresh token')
+  ok(consent.searchParams.get('redirect_uri') === 'https://api.test/google/callback', 'Google returns her to the API callback')
+  const state = consent.searchParams.get('state') ?? ''
+  ok((await api('GET /google/callback', { query: { code: 'fake-code', state: `${state}x` } })).status === 400, 'a forged state is refused')
+  const denied = await api('GET /google/callback', { query: { error: 'access_denied', state } })
+  ok(denied.location?.includes('google_error=denied'), 'cancelling on Google’s page returns her with a message')
+  const back = await api('GET /google/callback', { query: { code: 'fake-code', state } })
+  const backUrl = new URL(back.location ?? 'http://x')
+  const code = backUrl.searchParams.get('google_code') ?? ''
+  ok(back.status === 302 && backUrl.origin === ORIGIN && code && backUrl.searchParams.get('nonce') === nonce, 'callback returns her to the app with a one-time code')
+  const stored = table.get('USER#g-1234567890|GOOGLE')
+  ok(stored?.refresh && !String(stored.refresh).includes('refresh-1') && Buffer.from(String(stored.refresh), 'base64').toString() === 'sealed:refresh-1', 'her refresh token is stored encrypted, never as Google gave it')
+  const signed = await api('POST /google/session', { body: { code } })
+  const token = signed.data.token as string
+  ok(signed.status === 200 && token && signed.data.email === 'ceo@example.com', 'the code becomes a session on this device')
+  ok((await api('POST /google/session', { body: { code } })).status === 401, 'the same code cannot be used twice')
+  ok(![...table.keys()].some((key) => key.includes(token)), 'the session token itself is not stored (only its hash)')
+  ok((await api('GET /me', { token })).data.email === 'ceo@example.com', '/me says who she is')
+  ok((await api('GET /me')).status === 401 && (await api('GET /calendar/events', { token: 'x'.repeat(43) })).status === 401, 'no session, no access')
+
+  // ---------- 2. Calendar from the dashboard ----------
+  section('2. Calendar')
+  // What is already in her Google Calendar: a meeting somebody else set up, a holiday, one she declined
+  google.events.set('g1', { id: 'g1', summary: 'Board prep', start: { dateTime: `${day(1)}T10:00:00` }, end: { dateTime: `${day(1)}T11:00:00` }, attendees: [{ email: 'ceo@example.com', self: true, responseStatus: 'accepted' }, { email: 'chair@example.com' }], hangoutLink: 'https://meet.google.com/fake-board' })
+  google.events.set('g2', { id: 'g2', summary: 'Company holiday', start: { date: day(4) }, end: { date: day(5) } })
+  google.events.set('g3', { id: 'g3', summary: 'Vendor pitch', start: { dateTime: `${day(1)}T16:00:00` }, end: { dateTime: `${day(1)}T17:00:00` }, attendees: [{ email: 'ceo@example.com', self: true, responseStatus: 'declined' }] })
+  let list = await events(token)
+  ok(list.length === 2 && !list.some((e) => (e as unknown as { title: string }).title === 'Vendor pitch'), 'her Google events are read; one she declined is left out')
+  const board = list[0] as unknown as { title: string; guests: string[]; meet: string }
+  ok(board.title === 'Board prep' && board.guests?.[0] === 'chair@example.com' && board.meet?.includes('meet.google.com'), 'guests and the Meet link come with the event')
+  const made = await api('POST /calendar/events', { token, body: { title: 'Lunch with investors', date: day(2), start: '13:00', end: '14:00', calendar: 'board', tz: 'America/New_York' } })
+  ok(made.status === 201 && made.data.event.source === 'board', 'the dashboard form creates an event in Google (and keeps its dashboard calendar)')
+  ok(google.events.get(made.data.event.id)?.start.timeZone === 'America/New_York', 'saved in her time zone')
+  ok((await api('DELETE /calendar/events/{id}', { token, id: made.data.event.id })).status === 204 && !google.events.has(made.data.event.id), 'the dashboard deletes it in Google')
+
+  // ---------- 3. What Pamina does by voice (the server step after the model answers) ----------
+  section('3. Voice changes written to Google')
+  const user = 'g-1234567890'
+  google.calls.length = 0
+  let done = await syncCalendar(user, [{ name: 'add_event', input: { title: 'Budget review', date: day(1), start: '15:00', end: '16:00', guests: ['carlos@example.com', 'ana@example.com'], meet: true } }], {}, 'America/Guayaquil')
+  const budget = [...google.events.values()].find((e) => e.summary === 'Budget review')
+  ok(done.actions[0].input.synced === true && !done.failed, 'a new meeting is written to Google')
+  ok(budget?.attendees?.length === 2 && budget.hangoutLink, 'with its two guests and a Meet link')
+  ok(google.calls[0] === 'POST /events (sendUpdates=all, conferenceDataVersion=1)', 'Google is told to email the invitations')
+  google.calls.length = 0
+  done = await syncCalendar(user, [{ name: 'delete_item', input: { ref: 'e1' } }, { name: 'add_event', input: { title: 'Budget review', date: day(1), start: '17:00', end: '18:00' } }], { e1: budget!.id }, 'America/Guayaquil')
+  ok(google.calls.join(' | ') === `GET /events/${budget!.id} | PATCH /events/${budget!.id} (sendUpdates=all, conferenceDataVersion=1)`, 'moving it changes the same Google event (no delete)')
+  ok(google.events.get(budget!.id)?.start.dateTime === `${day(1)}T17:00:00` && google.events.get(budget!.id)?.attendees?.length === 2, 'new time, guests and link kept')
+  ok(done.actions.every((a) => a.input.synced && a.input.moved), 'the app is told it was a move')
+  google.calls.length = 0
+  done = await syncCalendar(user, [{ name: 'delete_item', input: { ref: 'e1' } }, { name: 'add_event', input: { title: 'Dentist', date: day(3), start: '09:00', end: '10:00' } }], { e1: budget!.id }, 'America/Guayaquil')
+  ok(!google.events.has(budget!.id) && [...google.events.values()].some((e) => e.summary === 'Dentist'), 'cancelling one meeting and adding an unrelated one is a delete and an add, not a move')
+  ok(google.calls.includes(`DELETE /events/${budget!.id} (sendUpdates=all)`), 'guests are told about the cancellation')
+  const tasks = await syncCalendar(user, [{ name: 'add_task', input: { title: 'x' } }, { name: 'delete_item', input: { ref: 't1' } }], {}, 'UTC')
+  ok(tasks.actions.length === 2 && !tasks.actions.some((a) => a.input.synced), 'tasks and reminders are left to the app')
+  google.down = true
+  done = await syncCalendar(user, [{ name: 'add_event', input: { title: 'Nope', date: day(1), start: '08:00', end: '09:00' } }], {}, 'UTC')
+  ok(done.failed === 'google' && done.actions.length === 0, 'Google down: nothing is reported as done')
+  google.down = false
+
+  // ---------- 4. A conversation with the real model ----------
+  let transcript = ''
+  if (TALK) {
+    section('4. Conversation (real model, fake Google)')
+    for (const e of [...google.events.values()]) if (e.summary === 'Dentist') google.events.delete(e.id)
+    const names = ['Carlos Mendoza <carlos.mendoza@example.com>', 'Ana Torres <ana.torres@example.com>']
+    const history: { role: 'user' | 'assistant'; text: string }[] = []
+    const say = async (message: string, o: { signedIn?: boolean } = {}) => {
+      const signedIn = o.signedIn !== false
+      const ctx = buildContext(new Date(), { tasks: [], reminders: [], memories: [], names, events: signedIn ? await events(token) : [], me: 'ceo@example.com', google: signedIn ? { profile: { email: 'ceo@example.com' } } : null })
+      google.calls.length = 0
+      const eventIds = Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e'))
+      const res = await api('POST /chat', { token: signedIn ? token : undefined, body: { message, context: ctx.text, history: history.slice(-12), speak: false, tz: 'America/Guayaquil', eventIds } })
+      history.push({ role: 'user', text: message }, { role: 'assistant', text: res.data.say ?? res.data.reply })
+      const did = (res.data.actions as { name: string; input: Record<string, unknown> }[]).map((a) => `${a.name}${a.input.synced ? ' (written to Google)' : ''}`)
+      const lines = [`She:    ${message}`, `Pamina: ${res.data.reply}`, ...(did.length ? [`        [actions: ${did.join(', ')}]`] : []), ...(google.calls.filter((c) => !c.startsWith('GET')).length ? [`        [Google: ${google.calls.filter((c) => !c.startsWith('GET')).join(' | ')}]`] : []), '']
+      console.log(lines.map((l) => `  ${l}`).join('\n'))
+      transcript += `${lines.join('\n')}\n`
+      return res.data as { reply: string; actions: { name: string; input: Record<string, unknown> }[] }
+    }
+    const find = (title: RegExp) => [...google.events.values()].find((e) => title.test(e.summary ?? ''))
+
+    await say('¿Qué tengo mañana?')
+    const asked = await say('Agenda una reunión mañana a las tres de la tarde para revisar el presupuesto, invita a Carlos y a Ana, y ponle enlace de Meet.')
+    ok(!find(/presupuesto/i) && !asked.actions.length, 'nothing is created or sent before she confirms the guests')
+    await say('Sí, envíalas.')
+    const meeting = find(/presupuesto/i)
+    ok(meeting?.start.dateTime === `${day(1)}T15:00:00`, 'after her yes the meeting is in Google tomorrow at 3 PM')
+    ok(meeting?.attendees?.map((a) => a.email).sort().join() === 'ana.torres@example.com,carlos.mendoza@example.com', 'Carlos and Ana are invited at the addresses from her list')
+    ok(Boolean(meeting?.hangoutLink), 'it has a Google Meet link')
+    await say('Mejor muévela a las cinco.')
+    ok(meeting && google.events.get(meeting.id)?.start.dateTime === `${day(1)}T17:00:00` && google.events.get(meeting.id)?.attendees?.length === 2, 'moved to 5 PM: same event, same guests')
+    await say("What's on my calendar tomorrow now?")
+    await say('Cancela la reunión del presupuesto.')
+    ok(!find(/presupuesto/i) && google.events.has('g1'), 'cancelled in Google; her other meeting is untouched')
+    // Another device, where she has not signed in with Google
+    history.length = 0
+    transcript += '(not signed in with Google)\n'
+    console.log('  (not signed in with Google)')
+    const off = await say('Schedule a call with Ana tomorrow at nine and send her the invitation.', { signedIn: false })
+    ok(!off.actions.some((a) => Array.isArray(a.input.guests)) && !google.calls.some((c) => !c.startsWith('GET')), 'not signed in with Google: no invitation is sent or claimed')
+  }
+
+  // ---------- 5. She removes the app's access in her Google account ----------
+  section('5. Access removed')
+  const out = await api('POST /google/signout', { token, body: { everywhere: true } })
+  ok(out.status === 204 && google.revoked && !table.has('USER#g-1234567890|GOOGLE'), 'disconnecting revokes the token at Google and deletes it here')
+  ok((await api('GET /calendar/events', { token, query: { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() } })).status === 401, 'the old session no longer works')
+
+  console.log(`\n${passed} passed, ${failedChecks} failed`)
+  if (transcript && process.env.TRANSCRIPT) (await import('node:fs')).writeFileSync(process.env.TRANSCRIPT, transcript)
+  process.exit(failedChecks ? 1 : 0)
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

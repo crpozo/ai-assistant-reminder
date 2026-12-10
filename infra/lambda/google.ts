@@ -3,7 +3,7 @@
 // token stays in the table, encrypted with our own KMS key; the browser only holds a session token of ours.
 // The OAuth client id and secret are SSM SecureString parameters, created by hand:
 //   <PARAM_PREFIX>google-client-id and <PARAM_PREFIX>google-client-secret
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms'
@@ -256,7 +256,8 @@ interface GoogleEvent {
   hangoutLink?: string
   start?: { date?: string; dateTime?: string }
   end?: { date?: string; dateTime?: string }
-  attendees?: { self?: boolean; responseStatus?: string }[]
+  attendees?: { email?: string; self?: boolean; responseStatus?: string }[]
+  conferenceData?: unknown
   extendedProperties?: { private?: Record<string, string> }
 }
 
@@ -270,7 +271,8 @@ export interface CalendarEvent {
   location?: string
   source: string
   link?: string
-  meet?: string
+  meet?: string // Google Meet link
+  guests?: string[] // who else is invited (addresses)
 }
 
 const SOURCES = ['work', 'board', 'personal', 'travel']
@@ -293,6 +295,7 @@ function toEvent(e: GoogleEvent): CalendarEvent | undefined {
     source: source && SOURCES.includes(source) ? source : 'work',
     link: e.htmlLink,
     meet: e.hangoutLink,
+    guests: e.attendees?.filter((a) => !a.self && a.email).map((a) => a.email as string).slice(0, 30),
   }
 }
 
@@ -340,7 +343,7 @@ export async function listEvents(userId: string, from: Date, to: Date): Promise<
       timeMin: from.toISOString(),
       timeMax: to.toISOString(),
       maxResults: '250',
-      fields: 'nextPageToken,items(id,status,summary,location,htmlLink,hangoutLink,start,end,attendees(self,responseStatus),extendedProperties/private)',
+      fields: 'nextPageToken,items(id,status,summary,location,htmlLink,hangoutLink,start,end,attendees(email,self,responseStatus),extendedProperties/private)',
       ...(pageToken ? { pageToken } : {}),
     })
     const r = await calendar<{ items?: GoogleEvent[]; nextPageToken?: string }>(userId, `?${query}`)
@@ -362,15 +365,26 @@ interface NewEvent {
   allDay?: unknown
   calendar?: unknown
   location?: unknown
+  guests?: unknown // addresses to invite: Google emails them the invitation
+  meet?: unknown // true: with a Google Meet link
 }
 
+const guestList = (v: unknown) => (Array.isArray(v) ? v.filter((g): g is string => typeof g === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(g)) : [])
+// A new Google Meet room for the event
+const meetRoom = () => ({ conferenceData: { createRequest: { requestId: randomUUID(), conferenceSolutionKey: { type: 'hangoutsMeet' } } } })
+// Guests hear about it from Google (invitation, new time, cancellation); the Meet room needs version 1
+const NOTIFY = 'sendUpdates=all&conferenceDataVersion=1'
+
 export async function insertEvent(userId: string, i: NewEvent, tz: string): Promise<CalendarEvent> {
-  const created = await calendar<GoogleEvent>(userId, '', {
+  const guests = guestList(i.guests)
+  const created = await calendar<GoogleEvent>(userId, `?${NOTIFY}`, {
     method: 'POST',
     body: {
       summary: i.title,
       location: typeof i.location === 'string' && i.location ? i.location : undefined,
       ...when(i, tz),
+      ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),
+      ...(i.meet === true ? meetRoom() : {}),
       // Which of her dashboard calendars it belongs to (Work, Board…) rides along with the event
       extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work' } },
     },
@@ -378,7 +392,7 @@ export async function insertEvent(userId: string, i: NewEvent, tz: string): Prom
   return toEvent(created) as CalendarEvent
 }
 
-export const deleteEvent = (userId: string, id: string) => calendar<void>(userId, `/${encodeURIComponent(id)}`, { method: 'DELETE' })
+export const deleteEvent = (userId: string, id: string) => calendar<void>(userId, `/${encodeURIComponent(id)}?sendUpdates=all`, { method: 'DELETE' })
 
 // Same meeting under two wordings ("Sales meeting" / "Sales meeting with Juan"): they share a real word
 const words = (s: string) =>
@@ -430,17 +444,26 @@ export async function syncCalendar(
     const [add] = adds
     const id = ids[del.input.ref as string]
     try {
-      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end`)
+      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end,hangoutLink,attendees(email,self,responseStatus)`)
       const title = String(add.input.title ?? '')
       if (sameMeeting(old.summary ?? '', title)) {
         const at = when(add.input as unknown as NewEvent, tz)
         const sameTime =
           (old.start?.date ?? old.start?.dateTime?.slice(0, 16)) === (at.start.date ?? at.start.dateTime?.slice(0, 16)) &&
           (old.end?.date ?? old.end?.dateTime?.slice(0, 16)) === (at.end.date ?? at.end.dateTime?.slice(0, 16))
-        await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}`, {
+        // New guests join the ones already invited; a Meet link is added if it has none
+        const invited = new Set((old.attendees ?? []).map((a) => a.email?.toLowerCase()))
+        const more = guestList(add.input.guests).filter((g) => !invited.has(g))
+        await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?${NOTIFY}`, {
           method: 'PATCH',
           // Same time: she renamed it. Otherwise it keeps the name it has in her calendar.
-          body: { ...at, ...(sameTime ? { summary: title } : {}), ...(add.input.location ? { location: add.input.location } : {}) },
+          body: {
+            ...at,
+            ...(sameTime ? { summary: title } : {}),
+            ...(add.input.location ? { location: add.input.location } : {}),
+            ...(more.length ? { attendees: [...(old.attendees ?? []), ...more.map((email) => ({ email }))] } : {}),
+            ...(add.input.meet === true && !old.hangoutLink ? meetRoom() : {}),
+          },
         })
         out.set(del, { name: del.name, input: { ...del.input, synced: true, moved: true } })
         out.set(add, { name: add.name, input: { ...add.input, synced: true, moved: true } })
