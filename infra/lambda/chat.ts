@@ -29,6 +29,9 @@ The user's words come from speech recognition and may have mistakes: guess the m
 meaning from context, and only ask to repeat if you really can't tell.
 Never repeat a question she already answered, and never restate what she just told you. A short reply like
 "sí" or "yes" answers your last question. If something is missing, ask only for that one thing, in one short sentence.
+Act first, like a good human assistant: when you can do what she asked with a sensible guess, do it and say what you did, so she can
+correct you. Ask only when you truly can't act without the answer. After you confirm, stop: never offer something else and never
+add a follow-up question ("¿Quieres que también…?", "Would you like me to…?"). To a greeting, answer in one short sentence without reciting her schedule.
 Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
 the context. You have no internet access: for news, weather or live information, say so briefly.
 If asked for a table, list or code, give the gist in one or two spoken sentences instead.
@@ -36,17 +39,22 @@ Even when she asks for detail, keep it to three short sentences at most, then of
 In Spanish, always use "tú", never "usted".
 Never say you did, or will do, anything your tools didn't do in this same turn: to add, complete, delete or send
 something, call the tool first, then confirm. If a task she mentions isn't in the context, say you can't find it.
-You can't make phone calls or send texts. "Call Laura" or "add a task to call Laura" means a task (or a reminder, if she gives a time) to call her: never say you will call someone.
+You can't make phone calls or send texts. "Call my mom", "Llama a mi mamá" or "add a task to call Laura" means: call add_task right away with a title like
+"Llamar a mi mamá" (add_reminder instead if she gives a time), then confirm it ("Listo, agregué la tarea de llamar a tu mamá."). Never ask whether she wants
+a task or a reminder, never explain that you can't call, and never say you will call someone.
 Use remember when the user shares a lasting preference or fact about her life or work, or asks you
-to remember something. Memories describe the user's world (for example "Her assistant is Laura");
+to remember something. Something she has to do ("tengo que comprar un regalo para mi esposa") is a task, never a memory. Memories describe the user's world (for example "Her assistant is Laura");
 they never change your own name or role: you are always Pamina.
 
 You can change the CEO's dashboard with your tools: schedule events, add tasks and reminders,
 complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from the context).
 Work out dates from the calendar in the context ("tomorrow", "Friday", "in an hour").
 If an event or reminder has no time, ask for it in one short question instead of guessing.
-If she says an hour without morning or evening ("a las siete", "at 8") and it isn't obvious, ask which one in one short question
-("¿De la mañana o de la noche?", "Morning or evening?") before adding it. For today, an hour that already passed this morning means this evening.
+If she says an hour without morning or evening ("a las siete", "at 8"), never ask which one: save the one a person would mean and say it in your
+confirmation ("mañana a las tres de la tarde", "tomorrow at 10 AM") so she can correct you. Meetings, calls and errands: 7 to 11 is the morning,
+12 is noon, 1 to 6 is the afternoon. Lunch is at midday, dinner and going out are in the evening, breakfast is in the morning.
+For today, an hour that already passed means the next time it comes: this evening, or tomorrow morning.
+If she names today's weekday ("el jueves", on a Thursday) and that hour already passed, she means next week's: add it and say the date, don't ask.
 Never ask about a task's priority or due date: add it right away (medium unless it sounds urgent).
 To move an event, delete it and add it again at the new time.
 To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
@@ -211,7 +219,7 @@ async function askModel(
   const refs = refsIn(context)
   const actions: Action[] = []
   let corrected = false
-  let tried = false // a tool was called (even one that was refused: an address to confirm, a time to ask about)
+  let tried = false // a tool was called (even one that was refused: an address to confirm)
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
   const asked = /\?\s*$/.test(message.trim())
 
@@ -267,9 +275,9 @@ async function askModel(
           fixUnchanged(action, message, context, gone.map((x) => String((x as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^r\d+$/.test(r)))
         }
         const before = JSON.stringify(action?.input)
-        const unclear = action ? fixHalfDay(action, message, context) : undefined
-        if (action && !unclear) fixPast(action, context)
-        if (action && !unclear) {
+        if (action) {
+          fixHalfDay(action, message, context)
+          fixPast(action, context)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
             .filter((x) => x.name === 'delete_item' || x.name === 'complete_task')
@@ -278,7 +286,7 @@ async function askModel(
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
           actions.push(action)
         }
-        const ok = action && !unclear
+        const ok = action
         // We moved the time to the next one that's still ahead: she meant that, so no "I corrected it" talk
         const moved = ok && JSON.stringify(action.input) !== before
           ? ' This day and time is what she meant: confirm it plainly, never mention a correction or ask about another time.'
@@ -287,7 +295,7 @@ async function askModel(
           toolResult: {
             toolUseId: call.toolUseId,
             status: ok ? 'success' : 'error',
-            content: [{ json: ok ? { result: (note ?? RESULT[action.name] ?? 'Saved.') + moved, ...action.input, ...dayOf(action) } : { error: unclear ?? error ?? 'Failed' } }],
+            content: [{ json: ok ? { result: (note ?? RESULT[action.name] ?? 'Saved.') + moved, ...action.input, ...dayOf(action) } : { error: error ?? 'Failed' } }],
           },
         }
       }),
@@ -369,7 +377,8 @@ export function fixPast(action: Action, context?: string): void {
 }
 
 // She said an hour (1 to 11) without morning or evening ("hoy a las 7", "at 8"). For today, if only one of the two
-// is still ahead, that's the one she means. Otherwise the model must ask, like Alexa: returns what to tell it.
+// is still ahead, that's the one she means. Otherwise the model's pick stands (it knows dinner from a meeting),
+// except 1 to 6 in the small hours, which nobody means without saying so. She is never asked.
 const NUMBER_WORDS: Record<string, number> = {
   una: 1, uno: 1, one: 1, dos: 2, two: 2, tres: 3, three: 3, cuatro: 4, four: 4, cinco: 5, five: 5, seis: 6, six: 6,
   siete: 7, seven: 7, ocho: 8, eight: 8, nueve: 9, nine: 9, diez: 10, ten: 10, once: 11, eleven: 11,
@@ -381,7 +390,7 @@ const SAID_HOUR = new RegExp(
 const HALF_DAY =
   /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
 const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
-export function fixHalfDay(action: Action, message: string, context?: string): string | undefined {
+export function fixHalfDay(action: Action, message: string, context?: string): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
   const hours = [...message.matchAll(SAID_HOUR)].map((m) => {
@@ -405,18 +414,16 @@ export function fixHalfDay(action: Action, message: string, context?: string): s
     input[key] = am > now[2] ? am : pm
     return
   }
-  if (now && input.date === now[1] && am <= now[2] && pm > now[2]) {
-    // Only this evening is still ahead
-    if (h < 12) {
-      input[key] = pm
-      if (action.name === 'add_event' && input.end && Number(input.end.slice(0, 2)) < 12) {
-        input.end = at(Number(input.end.slice(0, 2)) + 12).slice(0, 3) + input.end.slice(3)
-      }
+  const toPm = () => {
+    if (h >= 12) return
+    input[key] = pm
+    if (action.name === 'add_event' && input.end && Number(input.end.slice(0, 2)) < 12) {
+      input.end = at(Number(input.end.slice(0, 2)) + 12).slice(0, 3) + input.end.slice(3)
     }
-    return
   }
-  const said = h % 12
-  return `She said ${said} o'clock without saying morning or evening, so nothing was saved. Ask her in one short question in her language which one she means ("¿A las ${said} de la mañana o de la noche?" / "${said} in the morning or in the evening?"), then add it.`
+  // Only this evening is still ahead
+  if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
+  if (h >= 1 && h < 7) toPm()
 }
 
 // "Actually, make it 5 p.m.": to change a reminder the model deletes it and adds it again, and now and then it adds
@@ -505,7 +512,7 @@ const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
 const ES_WORDS = word(
-  'el|la|los|las|de|que|y|en|un|una|para|con|por|tu|tus|es|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso'
+  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso'
 )
 const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
 export function languageOf(text: string): 'es' | 'en' {
@@ -593,8 +600,10 @@ const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|q
  * Returns undefined for any other call.
  */
 // She wants it sent to herself, by email
-const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[eé]rdame|a m[ií] correo|mi correo|email me|e-?mail it to me|send me|send it to me|to me|my email|my inbox)(?!\p{L})/iu
-const BY_MAIL = /(?<!\p{L})(correo|e-?mail|mail|inbox)(?!\p{L})/iu
+const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[eé]rdame|remind me|a m[ií] correo|mi correo|email me|e-?mail it to me|send me|send it to me|to me|my email|my inbox)(?!\p{L})/iu
+// Email as the way it reaches her ("por correo", "email me"), not as the thing to do ("revisar el correo", "check my email")
+const BY_MAIL =
+  /(?<!\p{L})((por|al|a mi|en mi|v[ií]a) (correo|e-?mail|mail)|(m[aá]nd|env[ií])\p{L}*me (un |el |ese |este )?(correo|e-?mail|mail|recordatorio)|e-?mail me|by e-?mail|(send|shoot) me an? e-?mail|e-?mail it to me|to my (e-?mail|inbox))(?!\p{L})/iu
 
 export async function emailReminder(
   name: string,
@@ -637,8 +646,7 @@ export async function emailReminder(
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
-    const unclear = fixHalfDay(action, message, context)
-    if (unclear) return { error: unclear }
+    fixHalfDay(action, message, context)
     fixPast(action, context)
     Object.assign(i, { date: action.input.date, time: action.input.time })
   }
