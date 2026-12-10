@@ -55,7 +55,7 @@ confirmation ("mañana a las tres de la tarde", "tomorrow at 10 AM") so she can 
 12 is noon, 1 to 6 is the afternoon. Lunch is at midday, dinner and going out are in the evening, breakfast is in the morning.
 For today, an hour that already passed means the next time it comes: this evening, or tomorrow morning.
 If she names today's weekday ("el jueves", on a Thursday) and that hour already passed, she means next week's: add it and say the date, don't ask.
-Never ask about a task's priority or due date: add it right away (medium unless it sounds urgent).
+Never ask about a task's priority or due date, and never mention its priority: add it right away (medium unless it sounds urgent).
 To move an event, delete it and add it again at the new time.
 To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
 [r1] ref and add_reminder with the new day and time in the same turn: never just say the new time.
@@ -423,6 +423,16 @@ export function fixHalfDay(action: Action, message: string, context?: string): v
   }
   // Only this evening is still ahead
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
+  // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
+  const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
+  if (now && !named && h < 12 && am <= now[2] && pm > now[2]) {
+    const next = new Date(`${now[1]}T12:00:00Z`)
+    next.setUTCDate(next.getUTCDate() + 1)
+    if (input.date === next.toISOString().slice(0, 10)) {
+      input.date = now[1]
+      return toPm()
+    }
+  }
   if (h >= 1 && h < 7) toPm()
 }
 
