@@ -33,3 +33,31 @@ export async function streamingToken(): Promise<{ token: string; model: string; 
   if (!token) throw new Error('AssemblyAI token missing')
   return { token, model: SPEECH_MODEL, expiresIn: TOKEN_SECONDS }
 }
+
+// Pamina's voice: AssemblyAI text-to-speech. Selena (American English) and Malvina (Mexican Spanish); the language
+// is set, never guessed (it reads numbers and times in that language)
+export const TTS_VOICE = { en: process.env.TTS_VOICE_EN ?? 'aai-selena', es: process.env.TTS_VOICE_ES ?? 'aai-malvina' }
+const TTS_MODEL = process.env.TTS_MODEL ?? 'assemblyai-tts-1-1'
+
+/** The reply as MP3 (base64), or an error the caller can fall back from. */
+export async function assemblySpeech(text: string, lang: 'en' | 'es'): Promise<{ audio: string; voice: string }> {
+  const voice = TTS_VOICE[lang]
+  const res = await fetch('https://tts.us.assemblyai.com/v1/speech', {
+    method: 'POST',
+    headers: { authorization: await apiKey(), 'content-type': 'application/json' },
+    body: JSON.stringify({
+      // (bracketed notes would be read aloud)
+      text: text.replace(/\[[^\]]*\]/g, ' ').slice(0, 4900),
+      voice_id: voice,
+      model_id: TTS_MODEL,
+      language: lang === 'es' ? 'spanish' : 'english',
+      encoding: 'mp3',
+      stream: false,
+    }),
+    signal: AbortSignal.timeout(8000),
+  })
+  if (!res.ok) throw new Error(`AssemblyAI speech ${res.status}`)
+  const bytes = Buffer.from(await res.arrayBuffer())
+  if (!bytes.length) throw new Error('Empty audio')
+  return { audio: bytes.toString('base64'), voice: voice.replace(/^aai-/, '') }
+}

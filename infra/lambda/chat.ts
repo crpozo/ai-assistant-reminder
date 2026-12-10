@@ -7,6 +7,7 @@ import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/cli
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, refsIn, TOOLS } from './actions'
+import { assemblySpeech } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 
@@ -558,10 +559,18 @@ export async function chat({ message, context, fallback, history, tz, speed = 'n
   const voiced = asked?.textOnly === undefined ? withVoice : !asked.textOnly
 
   const lang = languageOf(reply)
-  const voice = lang === 'es' ? VOICE_ID_ES : VOICE_ID
+  let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null
+  // Her voice is AssemblyAI's; it has one speed, so a slower or faster reply (and any failure) is Polly's
+  if (voiced && rate === 'normal') {
+    try {
+      ;({ audio, voice } = await assemblySpeech(reply, lang))
+    } catch (err) {
+      console.error('AssemblyAI speech failed', { name: (err as Error).name, message: (err as Error).message })
+    }
+  }
   try {
-    if (voiced) audio = await speak(reply, rate, voice)
+    if (voiced && !audio) audio = await speak(reply, rate, (lang === 'es' ? VOICE_ID_ES : VOICE_ID) as VoiceId)
   } catch (err) {
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
   }
