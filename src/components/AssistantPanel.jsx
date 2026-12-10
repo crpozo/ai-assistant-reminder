@@ -634,11 +634,18 @@ export default function AssistantPanel({ user, active = true }) {
       return
     }
     unlockAudio() // inside the tap, so replies can play on iPhone
-    speech.open?.() // the mic, also inside the tap
-    setNotice('')
+    const ready = speech.open?.() // the mic, also inside the tap
     setMicOn(true)
-    if (modeRef.current === 'idle') listen()
-    else if (modeRef.current === 'speaking') startBarge()
+    if (modeRef.current === 'speaking') return void startBarge()
+    if (modeRef.current !== 'idle') return
+    // The phone takes a moment to open the mic: words said before it is open are lost, so it shows
+    // "listening" only once it really is
+    setNotice('Starting the microphone…')
+    Promise.resolve(ready).then((ok) => {
+      if (ok === false || !micOnRef.current) return // blocked: onError says why
+      setNotice('')
+      if (modeRef.current === 'idle') listen()
+    })
   }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio])
 
   // Tap the orb while she speaks to cut her off and talk

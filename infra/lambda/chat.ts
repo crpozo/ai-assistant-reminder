@@ -376,6 +376,7 @@ const SAID_HOUR = new RegExp(
 )
 const HALF_DAY =
   /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
+const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
 export function fixHalfDay(action: Action, message: string, context?: string): string | undefined {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
@@ -395,6 +396,11 @@ export function fixHalfDay(action: Action, message: string, context?: string): s
   const am = at(h % 12)
   const pm = at((h % 12) + 12)
   const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
+  // "In 2 minutes, at 9:58": counted from now, so it's the next 9:58 to come
+  if (now && input.date === now[1] && RELATIVE.test(message)) {
+    input[key] = am > now[2] ? am : pm
+    return
+  }
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) {
     // Only this evening is still ahead
     if (h < 12) {
