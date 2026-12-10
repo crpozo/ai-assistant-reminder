@@ -106,7 +106,7 @@ async function runCase(c) {
   // Speech recognition streams: the audio the app sent and the results that came back, per language
   const streams = []
   page.on('websocket', (ws) => {
-    const lang = /language-code=([\w-]+)|lang=([\w-]+)/.exec(ws.url())?.slice(1).find(Boolean) ?? 'auto'
+    const lang = /language-code=([\w-]+)|lang=([\w-]+)/.exec(ws.url())?.slice(1).find(Boolean) ?? (/assemblyai/.test(ws.url()) ? "live" : "auto")
     const s = { lang, opened: Date.now(), sent: [], results: [], closed: null }
     streams.push(s)
     mark('stream-open', { lang })

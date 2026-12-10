@@ -11,7 +11,7 @@ import {
 } from '@aws-sdk/lib-dynamodb'
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda'
 import { chat } from './chat'
-import { type Language, type Stability, listenUrl } from './listen'
+import { streamingToken } from './assembly'
 import { MailError, sendMail } from './mail'
 import { cancelReminderEmail, type EmailReminder, REMINDER_SOURCE, sendReminderEmail } from './scheduler'
 
@@ -106,7 +106,6 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString() })
   }
 
-  // Live speech-to-text: a 5-minute signed URL for Amazon Transcribe (public for the demo, rate-limited)
   // Send an email the user reviewed and confirmed (public for the demo, rate-limited, SES sandbox)
   if (route === 'POST /email') {
     try {
@@ -121,23 +120,12 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     }
   }
 
+  // Live speech-to-text: a short-lived AssemblyAI streaming token (public for the demo, rate-limited)
   if (route === 'POST /listen') {
     try {
-      const body = event.body ? parseBody(event.body, event.isBase64Encoded) : {}
-      const lang = (v: unknown): Language | undefined => (v === 'es-US' || v === 'en-US' ? v : undefined)
-      // Undefined keeps the server's setting (see listen.ts)
-      const level = (v: unknown): Stability | undefined => (v === 'high' || v === 'medium' || v === 'low' ? v : undefined)
-      const stability = level(body.stability)
-      // Both: one stream per language, transcribed side by side (the app keeps the surer one)
-      if (body.both === true) {
-        const [es, en] = await Promise.all([listenUrl('es-US', 'es-US', stability), listenUrl('en-US', 'en-US', stability)])
-        return json(200, { urls: { 'es-US': es.url, 'en-US': en.url }, region: es.region })
-      }
-      const only = lang(body.only)
-      // Default: the fixed language set on the server (see listen.ts); a request may pick one
-      return json(200, await listenUrl(lang(body.prefer), only, stability))
+      return json(200, await streamingToken())
     } catch (err) {
-      console.error('Listen URL failed', { err })
+      console.error('Listen token failed', { name: (err as Error).name, message: (err as Error).message })
       return json(503, { error: 'Speech service unavailable' })
     }
   }

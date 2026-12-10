@@ -492,9 +492,11 @@ export default function AssistantPanel({ user, active = true }) {
     setMode('listening') // the same recognizer turn carries on with what you're saying
   }, [setMode, stopSpeaking])
 
-  const [engine, setEngine] = useState('aws') // 'aws' = Transcribe (English + Spanish), 'web' = browser (English)
+  const [engine, setEngine] = useState('aws') // 'aws' = AssemblyAI (English + Spanish), 'web' = browser (English)
   const engineRef = useRef(engine)
   const speechHandlers = {
+    // Names she keeps on the Dashboard: the recognizer is told to expect them
+    terms: () => dataRef.current.names ?? [],
     onLevel: (rms) => {
       if (modeRef.current === 'listening') levelRef.current = Math.min(1, 0.18 + Math.pow(rms * 9, 0.8))
     },

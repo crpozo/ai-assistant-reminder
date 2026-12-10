@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getListenUrls } from './api.js'
-import { audioEvent, readMessage, workletModule } from './transcribeStream.js'
+import { getListenToken } from './api.js'
+import { workletModule } from './transcribeStream.js'
 import * as diag from './voiceDiag.js'
 
 // End of turn: how long a pause means "I'm probably done". The app then asks the assistant, but only
@@ -8,15 +8,20 @@ import * as diag from './voiceDiag.js'
 const SILENCE_MS = 700
 // ...longer when the sentence is clearly unfinished ("and…", "the…", "y…", "que…")
 const SILENCE_UNFINISHED_MS = 2800
-// Transcribe runs a bit behind the audio: wait for its phrases to be final, up to this long
-// (with voices in the background it may not close a phrase for 20 seconds)
+// Recognition runs a bit behind the audio: wait for its phrases to be final, up to this long
+// (with voices in the background it may not close a phrase for many seconds)
 const SETTLE_MAX_MS = 1800
-// Once the language that heard her best is final, how long to wait for the other one
-const PEER_WAIT_MS = 500
+// When the recognizer itself decided she finished (it weighs the words, not just the pause), a pause this
+// long is enough to answer
+const MODEL_END_MS = 250
+// A phrase's final text arrives up to this long (s) after its last word was said
+const PHRASE_LAG = 2.5
+// While she talks, the recognizer sends what it has about this often
+const WORDS_EVERY_MS = 1100
 const UNFINISHED =
   /\b(and|or|but|so|because|to|the|a|an|of|for|with|at|on|in|my|your|um+|uh+|like|then|that|if|about|from|is|are|i'm|i|y|o|pero|que|de|del|el|la|los|las|un|una|para|con|en|mi|tu|este|esta|eh+|em+|entonces|porque|como)\s*$/i
 const MAX_MS = 60000 // hard cap on one turn
-const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (Transcribe bills streamed audio)
+const IDLE_CLOSE_MS = 8000 // no voice for this long: stop streaming (a session is billed while it is open)
 const PRE_ROLL = 8 // chunks of 100 ms kept before the voice starts, so the first word isn't cut
 const MIN_LEVEL = 0.006 // quietest sound that counts as voice (a quiet room stays below; so do single taps, which don't last)
 // Words from far away (music, other tables) reach the mic much quieter than her voice close to the phone.
@@ -29,11 +34,11 @@ const WORD_REACH = 0.5
 // The mic is hearing a voice like hers (not the room) from this share of her level up
 const NEAR_SHARE = 0.3
 const NEW_WORD_GAP = 0.2 // a word that starts this long after the last one already used is a new word (so is the next one in the phrase)
-// Transcribe closes a phrase at the first pause. One still open long after she finished means other voices are
+// Recognition closes a phrase at the first pause. One still open long after she finished means other voices are
 // filling the pauses: there, a new stretch of words (set apart by OPEN_GAP seconds) counts only if it is about as loud as her
 const OPEN_SHARE = 0.78
 const OPEN_GAP = 1
-// ...and only if it starts after that turn was over (Transcribe also goes back and rewrites what it heard earlier);
+// ...and only if it starts after that turn was over (recognition also goes back and rewrites what it heard earlier);
 // its last moments may hold words that had not been written yet
 const USED_BACK = 1.5
 // ...and a turn counts only if at least one phrase reached this share (a few stray far-off words never do)
@@ -48,36 +53,42 @@ const SPEECH_LEVEL_MIN = 0.012 // ...and once known, it is never assumed quieter
 const FAINT_ROOM_SHARE = 0.35
 const FAINT_QUIET = 5 // (chunks of 100 ms)
 const FAINT_CARRY = 2 // …or it carries on within this many seconds of a phrase that did
-const FAINT_CONFIDENCE = 0.7 // and Transcribe must be fairly sure of it (a murmur next door isn't)
+const FAINT_CONFIDENCE = 0.7 // and the recognizer must be fairly sure of it (a murmur next door isn't)
 const WORD_TAIL_MS = 400 // a word's last, quieter syllable can outlast the loud part of her voice by this much
 const STALL_MS = 1800 // no new words for this long after a pause: the turn is over
 const DEAF_TAIL_MS = 350 // after she stops, her last word still rings in the room
-const MIN_CONFIDENCE = 0.5 // words Transcribe is unsure of are usually noise
+const MIN_CONFIDENCE = 0.5 // words the recognizer is unsure of are usually noise
 const SHORT_CONFIDENCE = 0.75 // ...and a lone short word ("sí", "ya", "no") needs to be clearer still
-const URL_TTL_MS = 240000 // signed URLs last 5 minutes
+const TOKEN_MARGIN_MS = 60000 // a streaming token is used well before it expires
+const BUSY_RETRY_MS = 1000 // "too many sessions" (the last one is still closing): try again after this long
+const KEEP_SENT = 600 // audio kept per connection to send again if it is refused (100 ms chunks)
 
-// She switches between Spanish and English at any moment. Language detection on a stream needs
-// several seconds and garbles short phrases, so each turn is transcribed in both languages side by
-// side and the version Transcribe is surer of wins.
-const LANGS = ['es-US', 'en-US']
-// The language she spoke last: shown first while both are still guessing
-const LANG_KEY = 'ceo-assistant:lang'
-const lastLanguage = () => (localStorage.getItem(LANG_KEY) === 'es-US' ? 'es-US' : 'en-US') // English is her main language
+// She switches between Spanish and English at any moment: one AssemblyAI stream follows her (it switches
+// language mid-sentence by itself), told to expect those two so a short phrase isn't read as Italian
+const LANG = 'live'
+const LANGS = [LANG]
+const STREAM_URL = 'wss://streaming.assemblyai.com/v3/ws'
+const LANGUAGES = ['es', 'en']
+// Words it should expect: her name (and how she greets it) and the names she keeps on the Dashboard
+const KEYTERMS = ['Pamina', 'Hola Pamina', 'Hi Pamina', 'Hey Pamina', 'Oye Pamina']
+const keyterms = (names) =>
+  [...new Set([...KEYTERMS, ...(Array.isArray(names) ? names : []).filter((n) => typeof n === 'string' && !n.includes('@')).map((n) => n.trim()).filter((n) => n && n.length <= 50)])].slice(0, 100)
+// An AssemblyAI turn in the shape the rest of this file reads: one phrase per turn. Its word times count
+// from the start of the phrase, not of the stream, so they are left out (Duration: how long the phrase lasted)
+// (phrase numbers start again on every connection: `serial` tells connections apart)
+const turnResult = (m, serial) => ({
+  ResultId: `${serial}:${m.turn_order}`,
+  IsPartial: !m.end_of_turn,
+  Alternatives: [
+    {
+      Transcript: m.transcript ?? '',
+      Items: (m.words ?? []).map((w) => ({ Type: 'pronunciation', Content: w.text, Confidence: w.confidence })),
+      Duration: Math.max(0, ...(m.words ?? []).map((w) => w.end / 1000 || 0)),
+    },
+  ],
+})
 
-// While a phrase is still being written there is no confidence to compare, and the wrong language writes
-// plausible nonsense ("Gambia Ecoratorio" for "Cambia el recordatorio"). Everyday words give the language away.
-const ES_WORDS = new Set(
-  `el la los las un una de del que y en al por para con mi tu su lo es sí si mañana hoy tengo tiene recuérdame recordatorio
-  recordatorios cuando como qué cuál esta este pero porque también ya muy más hay voy está estoy llamar tarde noche día hora horas
-  minutos semana lunes martes miércoles jueves viernes sábado domingo oye hola gracias favor quiero necesito puedes dime pon borra
-  cambia mejor antes después`.split(/\s+/)
-)
-const EN_WORDS = new Set(
-  `the an to of and in on at for with my your it is are was that this what when remind reminder reminders tomorrow today tonight
-  have has need call please i i'm don't can will be do not yes o'clock noon morning afternoon evening night day hour hours minutes
-  week monday tuesday wednesday thursday friday saturday sunday hey hi thanks want set delete change make instead actually also next`.split(/\s+/)
-)
-// Her name is not a word Transcribe knows: "Hi Pamina" comes out as "Hypomina", "Hamina", "Thamina", "Olapamina",
+// Her name is not a common word: speech recognition without a hint writes "Hi Pamina" as as "Hypomina", "Hamina", "Thamina", "Olapamina",
 // barely believed (confidence 0.01–0.2), so it was dropped as noise. A word shaped like it is her name.
 const NAME_LIKE = /^(hi|hy|hey|hai|hola|ola|oye)?(p|f|th|t|h|b|v)?[aeiouy]m[iey]n[ae]s?$/
 const GREETING = { hi: 'Hi', hy: 'Hi', hai: 'Hi', hey: 'Hey', hola: 'Hola', ola: 'Hola', oye: 'Oye' }
@@ -97,15 +108,12 @@ export function callsPamina(text) {
   return found ? out.replace(HOLA_SCRAP, '$1Hola Pamina') : null
 }
 
-// > 0: reads as Spanish, < 0: as English
-const lean = (text) => (text.toLowerCase().match(/[\p{L}']+/gu) ?? []).reduce((n, w) => n + (ES_WORDS.has(w) ? 1 : EN_WORDS.has(w) ? -1 : 0), 0)
-
 const supportedHere =
   typeof window !== 'undefined' &&
   Boolean(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.WebSocket)
 
 /**
- * Speech-to-text with Amazon Transcribe, English and Spanish, from an always-open microphone.
+ * Speech-to-text with AssemblyAI (one stream, English and Spanish), from an always-open microphone.
  *
  * The mic is captured with the phone's echo cancellation (as in a call), so the assistant's
  * own voice is removed before anything is transcribed and you can talk over her.
@@ -116,14 +124,14 @@ const supportedHere =
  * onError: 'not-allowed' (mic blocked) or 'transcribe-unavailable' (fall back to the browser).
  * onLevel(rms) reports the mic loudness every 100 ms (for the orb).
  */
-export default function useTranscribe({ onFinal, onError, onPartial, onLevel } = {}) {
+export default function useTranscribe({ onFinal, onError, onPartial, onLevel, terms } = {}) {
   const cbs = useRef({})
-  cbs.current = { onFinal, onError, onPartial, onLevel }
+  cbs.current = { onFinal, onError, onPartial, onLevel, terms }
   const [interim, setInterim] = useState('')
   const eng = useRef({
     mic: null, // { stream, ctx, node }
     opening: null,
-    socks: [], // one live stream per language: { lang, ws, open, pending }
+    socks: [], // the live stream: { lang, ws, open, pending, sent }
     wsState: 'closed', // closed | connecting | open
     ring: [],
     ringLevels: [], // loudness of each chunk in the ring
@@ -140,41 +148,27 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     failures: 0,
     deaf: false, // while she speaks on phones without echo cancellation: send silence instead
     deafUntil: 0, // ...and for a moment after (room echo of her last word)
-    urls: null, // signed stream URLs fetched ahead of time { urls, at }
-    fetchingUrls: null, // the request for them, while it is on its way
+    urls: null, // a streaming token fetched ahead of time { tok: { token, model, expiresIn }, at }
+    fetchingUrls: null, // the request for it, while it is on its way
   })
   // Per turn, per language: what each stream heard and how sure it was
   // { segs: { lang: Map(resultId → text) }, score: { lang: Map(resultId → points) }, unsettled, timers }
   const turn = useRef(null)
   // Phrases already used by a turn: `${lang}:${resultId}` → { at: up to when (seconds into the stream), n: how
-  // many words }. With voices in the background Transcribe keeps adding to the same phrase for many seconds:
+  // many words }. With voices in the background the recognizer keeps adding to the same phrase for many seconds:
   // what she says after that point is new, the rest was already handled.
   const consumed = useRef(new Map())
 
-  const textOf = (t, lang) => [...t.segs[lang].values()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
-  const pointsOf = (t, lang) => [...t.score[lang].values()].reduce((a, b) => a + b, 0)
-  const wordsOf = (t, lang) => textOf(t, lang).split(/\s+/).filter(Boolean).length
-  // The language that heard her best: by confidence once phrases are final. Until then, the language the
-  // words themselves are in; failing that, the one making out more words, her last language on a tie.
-  const bestLang = (t) => {
-    // Only one language heard her name ("Hi Pamina" against Spanish's "Ja, para mí no"): that one heard her
-    const named = LANGS.filter((l) => t.named?.[l] && textOf(t, l))
-    if (named.length === 1) return named[0]
-    const [a, b] = LANGS.map((l) => pointsOf(t, l))
-    if (a || b) return a > b ? LANGS[0] : LANGS[1] // a tie goes to English, her main language
-    const reads = lean(LANGS.map((l) => textOf(t, l)).join(' '))
-    const guess = reads > 0 ? 'es-US' : reads < 0 ? 'en-US' : null
-    if (guess && textOf(t, guess)) return guess
-    const first = lastLanguage()
-    const other = LANGS.find((l) => l !== first)
-    return wordsOf(t, other) > wordsOf(t, first) + 1 || !textOf(t, first) ? (textOf(t, other) ? other : first) : first
-  }
+  const textOf = (t, lang) => [...(t.segs[lang]?.values() ?? [])].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
+  // (one stream for both languages)
+  const bestLang = () => LANG
   const heardOf = (t) => textOf(t, bestLang(t))
 
   const newTurn = () => ({
     segs: Object.fromEntries(LANGS.map((l) => [l, new Map()])),
     score: Object.fromEntries(LANGS.map((l) => [l, new Map()])),
     unsettled: new Set(),
+    forced: new Set(), // phrases already asked to finish
     timers: {},
     started: Date.now(),
     changedAt: Date.now(),
@@ -212,12 +206,11 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     const spoke = near || t.faint
     const heard = spoke ? textOf(t, lang) : ''
     if (heard) {
-      localStorage.setItem(LANG_KEY, lang)
       const e = eng.current
       // (a quiet voice across the room is not how loud she is close to the phone)
       if (t.peak && near) e.herLevel = e.herLevel ? (e.herLevel + t.peak) / 2 : t.peak
     }
-    const other = spoke ? textOf(t, LANGS.find((l) => l !== lang)) : '' // the other language's reading of the same words
+    const other = '' // (no second reading: one stream hears both languages)
     if (diag.diagOn()) {
       const e = eng.current
       diag.note('deliver', {
@@ -228,7 +221,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt })
   }, [])
 
-  // ---------- Transcribe connections (one per language)
+  // ---------- AssemblyAI connection
 
   const endStream = useCallback(() => {
     const e = eng.current
@@ -238,7 +231,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.pending = []
     for (const s of socks) {
       try {
-        if (s.ws.readyState === WebSocket.OPEN) s.ws.send(audioEvent(new Uint8Array(0))) // "that's all"
+        if (s.ws.readyState === WebSocket.OPEN) s.ws.send(JSON.stringify({ type: 'Terminate' })) // "that's all"
       } catch {
         // closing anyway
       }
@@ -246,7 +239,17 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     }
   }, [])
 
-  // Audio to every stream (each holds it until its connection opens)
+  // Ends the phrase being written: its final text comes back right away
+  const forceEnd = () => {
+    for (const s of eng.current.socks)
+      try {
+        if (s.open) s.ws.send(JSON.stringify({ type: 'ForceEndpoint' }))
+      } catch {
+        // closing
+      }
+  }
+
+  // Audio to the stream (held until its connection opens)
   const sendAll = (bytes, rms = 0) => {
     const e = eng.current
     e.levels.push(rms)
@@ -255,7 +258,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       if (!s.open) s.pending.push(bytes)
       else
         try {
-          s.ws.send(audioEvent(bytes))
+          s.ws.send(bytes)
+          if (s.sent.length < KEEP_SENT) s.sent.push(bytes)
         } catch {
           // closing
         }
@@ -263,12 +267,12 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   }
 
   // How long she has been quiet (ms). Two clocks, and the shorter one counts: the mic (no voice as loud as
-  // hers: immediate, but deaf to a very quiet voice) and Transcribe (time since the end of the last word it
+  // hers: immediate, but deaf to a very quiet voice) and the recognizer (time since the end of the last word it
   // heard: sure, but about half a second late).
   const quietFor = (t) => {
     const sinceVoice = Date.now() - eng.current.lastNear
     const w = t?.wordEnd[bestLang(t)]
-    // (in a noisy room Transcribe stretches the last word over the noise that follows: her word can't have
+    // (in a noisy room the recognizer stretches the last word over the noise that follows: her word can't have
     // ended long after her voice did)
     const sinceWord = w ? Math.max((w.levels.length / 10 - w.end) * 1000, sinceVoice - WORD_TAIL_MS) : Infinity
     return Math.max(0, Math.min(sinceVoice, sinceWord))
@@ -277,26 +281,29 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const scheduleEnd = useCallback(
     (t) => {
       clearTimeout(t.timers.silence)
-      const heard = heardOf(t)
-      if (!heard) return
-      const need = UNFINISHED.test(heard) ? SILENCE_UNFINISHED_MS : SILENCE_MS
+      if (!heardOf(t)) return
       const check = () => {
         if (turn.current !== t) return
-        const quiet = quietFor(t)
-        // Both languages must have finished their phrases, so the choice between them is fair:
-        // all final, or the better one final and the other given a moment, or waited long enough
-        // (but never the instant one of them closes a phrase: the other is usually a few milliseconds behind)
-        const best = bestLang(t)
-        const pending = [...t.unsettled]
-        const peerHadTime = Date.now() - t.closedAt >= PEER_WAIT_MS
-        const settled =
-          !pending.length ||
-          (!pending.some((k) => k.startsWith(`${best}:`)) && Date.now() - t.changed[best] >= PEER_WAIT_MS && peerHadTime) ||
-          (quiet >= SETTLE_MAX_MS && peerHadTime)
+        const heard = heardOf(t)
+        const unfinished = UNFINISHED.test(heard)
+        const need = unfinished ? SILENCE_UNFINISHED_MS : t.modelEnded && !t.unsettled.size ? MODEL_END_MS : SILENCE_MS
+        // A voice too quiet for the mic to follow: she is quiet once new words stop coming (they come about once a second)
+        const quiet = t.faint ? Math.min(quietFor(t), Date.now() - t.changedAt - WORDS_EVERY_MS) : quietFor(t)
+        // Its phrases must be final (a phrase still being written may be the room's voices, rewritten a moment
+        // later): all of them, or asked to finish long enough ago (the connection may be gone)
+        const settled = !t.unsettled.size || (t.forcedAt && Date.now() - t.forcedAt >= SETTLE_MAX_MS)
         // A noisy room keeps looking like a voice: then no new words for a while means done
         const noisyStall = quiet < 600 && Date.now() - t.changedAt > STALL_MS
-        if (settled && (quiet >= need || noisyStall)) deliver()
-        else t.timers.silence = setTimeout(check, 100)
+        if (settled && (quiet >= need || noisyStall)) return deliver()
+        // The pause is long enough but a phrase is still being written: have it finished now rather than
+        // wait for the recognizer's own decision (up to 1.3 s). If she goes on, her next words start a new phrase.
+        const open = [...t.unsettled].filter((k) => !t.forced.has(k))
+        if (open.length && (quiet >= Math.min(need, SILENCE_MS) || noisyStall)) {
+          open.forEach((k) => t.forced.add(k))
+          t.forcedAt = Date.now()
+          forceEnd()
+        }
+        t.timers.silence = setTimeout(check, 100)
       }
       t.timers.silence = setTimeout(check, 100)
     },
@@ -307,7 +314,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const heardAt = (item, levels, fallback = 0) => {
     const timed = typeof item.StartTime === 'number'
     const from = timed ? item.StartTime : fallback
-    const to = Math.max(from, typeof item.EndTime === 'number' ? item.EndTime : from) // Transcribe sometimes ends a word before it starts
+    const to = Math.max(from, typeof item.EndTime === 'number' ? item.EndTime : from) // (a word may be timed as ending before it starts)
     // A chunk either side: word times are approximate. No record of that moment: not hers
     const span = timed ? levels.slice(Math.max(0, Math.floor(from * 10) - 1), Math.ceil(to * 10) + 2) : []
     return { item, from, to, level: span.length ? Math.max(...span) : 0 }
@@ -339,6 +346,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     const items = alt?.Items
     if (!items?.length) return alt
     const e = eng.current
+    if (!items.some((i) => typeof i.StartTime === 'number')) return wholePhrase(alt, levels)
     const need = Math.max(MIN_WORD_LEVEL, e.floor * 3, e.speechLevel * WORD_SHARE)
     const words = [] // { item, from, to, level }
     let at = 0
@@ -361,9 +369,28 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     return { ...alt, Items: kept, Transcript: written(kept), peak, end }
   }
 
+  // A phrase without word times (AssemblyAI) is kept or dropped whole, by how loud the mic was over the
+  // stretch of audio that could hold it: its length, plus how far the recognizer runs behind
+  const wholePhrase = (alt, levels) => {
+    const e = eng.current
+    const t = turn.current
+    const span = Math.ceil(((alt.Duration ?? 0) + PHRASE_LAG) * 10)
+    const top = Math.max(0, ...levels.slice(Math.max(0, levels.length - span)))
+    // A quiet voice in a quiet room (no voice of normal loudness lately, not while the assistant speaks):
+    // well above the room's own level counts as hers
+    const faint = t && !t.barge && e.speechLevel <= UNKNOWN_LEVEL && top >= MIN_LEVEL && top >= e.floor * 4 && top < UNKNOWN_LEVEL * WORD_SHARE
+    return { ...alt, peak: faint ? 0 : top, faint }
+  }
+
   // What she added to a phrase after the part an earlier turn already used (null: nothing)
   const since = (alt, cut, levels) => {
     const items = alt?.Items ?? []
+    // Without word times: the words past the ones already used
+    if (!items.some((i) => typeof i.StartTime === 'number')) {
+      let n = 0
+      const rest = items.filter((i) => i.Type === 'punctuation' ? n > cut.n : ++n > cut.n)
+      return rest.length ? { ...alt, Items: rest, Transcript: written(rest) } : null
+    }
     let n = 0 // position among the phrase's words
     const from = items.findIndex((i) => {
       if (i.Type === 'punctuation') return false
@@ -411,7 +438,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
           whole = since(whole, cut, levels)
           if (!whole) continue
         }
-        if (starts.length) t.seen[lang].set(id, { at: Math.max(...starts), n: starts.length })
+        const count = (whole?.Items ?? []).filter((i) => i.Type !== 'punctuation').length
+        if (count) t.seen[lang].set(id, { at: starts.length ? Math.max(...starts) : 0, n: count })
         const alt = nearOnly(whole, levels)
         let text = alt?.Transcript?.trim() ?? ''
         // Her name, however it was misheard: written right, and never dropped as noise
@@ -421,15 +449,17 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         if (alt?.faint && text) {
           const e = eng.current
           t.faint = true
-          e.faintEnd = { levels, at: alt.end }
-          // The mic can't tell a voice this quiet from the room: Transcribe's word times say when she last spoke
-          e.lastNear = Math.max(e.lastNear, Date.now() - (levels.length / 10 - alt.end) * 1000)
+          // The mic can't tell a voice this quiet from the room: the recognizer's word times say when she last spoke
+          if (typeof alt.end === 'number') {
+            e.faintEnd = { levels, at: alt.end }
+            e.lastNear = Math.max(e.lastNear, Date.now() - (levels.length / 10 - alt.end) * 1000)
+          }
         }
         if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
         if (text) raw.push(text)
         if (text) t.heardAt ??= Date.now() // when her first words of this turn were made out
         if (text && alt.end) t.wordEnd[lang] = { end: alt.end, levels }
-        // A short finished phrase that Transcribe barely believes is a cough, a door, the TV…: drop it
+        // A short finished phrase that the recognizer barely believes is a cough, a door, the TV…: drop it
         const words = (alt?.Items ?? []).filter((i) => i.Type === 'pronunciation' && typeof i.Confidence === 'number')
         // Lone "sí" / "ya" is what Spanish recognition tends to invent from a breath or echo: ask more of it
         const short = words.length && words.every((i) => (i.Content ?? '').length <= 3)
@@ -440,9 +470,11 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
         // How sure this language is of the phrase: sure words count much more than doubtful ones
         if (!r.IsPartial) t.score[lang].set(id, text ? words.reduce((a, i) => a + i.Confidence ** 2, 0) : 0)
         if (!r.IsPartial && text) t.closedAt = Date.now()
-        // A phrase still being written has no confidence yet: it can't be compared with the other language
+        // A phrase still being written is not final yet
         if (r.IsPartial && text) t.unsettled.add(key)
         else t.unsettled.delete(key)
+        // (the recognizer ended this phrase on its own: she is probably done; new words say otherwise)
+        if (text) t.modelEnded = !r.IsPartial && !t.forced.has(key)
         if (t.segs[lang].get(id) !== text) {
           t.segs[lang].set(id, text)
           t.changed[lang] = Date.now()
@@ -457,24 +489,25 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
       t.changedAt = Date.now()
       const heard = heardOf(t)
       setInterim(spoke ? heard : "")
-      // While she speaks, a word heard by either language can interrupt her ("Stop", "Para")
-      const other = textOf(t, LANGS.find((l) => l !== bestLang(t)))
+      // While she speaks, a word she says can interrupt her ("Stop", "Para")
+      const other = ''
       if (spoke) cbs.current.onPartial?.(heard || other, other, raw.join(' '))
       scheduleEnd(t)
     },
     [scheduleEnd]
   )
 
-  // Signed URLs are valid for 5 minutes: keep a pair ready so connecting skips a round trip
+  // A streaming token lasts 10 minutes: keep one ready so connecting skips a round trip
   // (about a second on a phone, more when the server has been idle). One request at a time:
   // a connection that starts while one is on its way waits for it instead of asking again.
+  const fresh = (u, margin) => u && Date.now() - u.at < (u.tok.expiresIn ?? 600) * 1000 - margin
   const prefetchUrls = useCallback(() => {
     const e = eng.current
     if (e.fetchingUrls) return e.fetchingUrls
-    if (e.urls && Date.now() - e.urls.at < URL_TTL_MS - 60000) return Promise.resolve()
-    e.fetchingUrls = getListenUrls()
-      .then((urls) => {
-        e.urls = { urls, at: Date.now() }
+    if (fresh(e.urls, 2 * TOKEN_MARGIN_MS)) return Promise.resolve()
+    e.fetchingUrls = getListenToken()
+      .then((tok) => {
+        if (tok?.token) e.urls = { tok, at: Date.now() }
       })
       .catch(() => {})
       .finally(() => (e.fetchingUrls = null))
@@ -484,8 +517,19 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     const e = eng.current
     const u = e.urls
     e.urls = null
-    return u && Date.now() - u.at < URL_TTL_MS ? u.urls : null
+    return fresh(u, TOKEN_MARGIN_MS) ? u.tok : null
   }
+  const streamUrl = (tok) =>
+    `${STREAM_URL}?${new URLSearchParams({
+      sample_rate: '16000',
+      encoding: 'pcm_s16le',
+      speech_model: tok.model,
+      language_codes: JSON.stringify(LANGUAGES),
+      // Her voice, close to the phone: voices across the room (other tables, the TV) are left out
+      voice_focus: 'near-field',
+      keyterms_prompt: JSON.stringify(keyterms(cbs.current.terms?.())),
+      token: tok.token,
+    })}`
 
   // Ready before the first tap, and kept fresh while the app is on screen
   useEffect(() => {
@@ -500,33 +544,50 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     }
   }, [prefetchUrls])
 
-  const openSock = (lang, url, pending) => {
+  const openSock = (lang, url, pending, retried = false) => {
     const e = eng.current
-    // Each connection keeps its own loudness record: word times count from its first chunk
-    const s = { lang, ws: new WebSocket(url), open: false, pending, levels: e.levels }
-    s.ws.binaryType = 'arraybuffer'
+    // The connection keeps its own loudness record: word times count from its first chunk
+    const s = { lang, ws: new WebSocket(url), open: false, pending, sent: [], levels: e.levels, retried, serial: (e.serial = (e.serial ?? 0) + 1) }
     s.ws.onopen = () => {
       if (!e.socks.includes(s)) return s.ws.close()
       s.open = true
       e.wsState = 'open'
-      for (const chunk of s.pending) s.ws.send(audioEvent(chunk))
+      for (const chunk of s.pending) {
+        s.ws.send(chunk)
+        if (s.sent.length < KEEP_SENT) s.sent.push(chunk)
+      }
       s.pending = []
     }
     s.ws.onmessage = ({ data }) => {
-      const m = readMessage(data)
-      if (m.type === 'event' && m.name === 'TranscriptEvent') {
+      let m
+      try {
+        m = JSON.parse(data)
+      } catch {
+        return
+      }
+      if (m.type === 'Turn') {
         e.failures = 0
-        if (diag.diagOn()) diag.note('results', { lang, audioSeconds: s.levels.length / 10, results: diag.compact(m.body?.Transcript?.Results) })
-        onResultsRef.current(lang, m.body?.Transcript?.Results, s.levels)
-      } else if (m.type === 'exception') {
-        console.warn('Transcribe', lang, m.name, m.body?.Message)
-        diag.note('stream-error', { lang, name: m.name, message: m.body?.Message })
-        if (/Forbidden|AccessDenied|UnrecognizedClient|BadRequest/i.test(m.name ?? '')) e.failures++
+        const results = [turnResult(m, s.serial)]
+        if (diag.diagOn()) diag.note('results', { lang, audioSeconds: s.levels.length / 10, results: diag.compact(results) })
+        onResultsRef.current(lang, results, s.levels)
+      } else if (m.type === 'Error') {
+        console.warn('AssemblyAI', m.error_code, m.error)
+        diag.note('stream-error', { lang, name: String(m.error_code), message: m.error })
+        // The last session is still closing on their side: the same audio goes again in a moment
+        if (/concurrent/i.test(m.error ?? '')) s.busy = true
+        else e.failures++
       }
     }
     s.ws.onclose = () => {
       if (!e.socks.includes(s)) return
       e.socks = e.socks.filter((x) => x !== s)
+      if (s.busy && !s.retried && e.mic) {
+        // Everything this connection was given, then what arrives meanwhile, goes to the next one
+        e.wsState = 'connecting'
+        e.pending = [...s.sent, ...s.pending, ...e.pending]
+        setTimeout(() => dialRef.current(true), BUSY_RETRY_MS)
+        return
+      }
       if (!e.socks.length) {
         e.wsState = 'closed'
         e.pending = []
@@ -540,7 +601,41 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
   const onResultsRef = useRef(onResults)
   onResultsRef.current = onResults
 
-  const connect = useCallback(async () => {
+  // Opens the stream with the audio waiting in e.pending (wsState is 'connecting')
+  const dial = useCallback(
+    async (retried = false) => {
+      const e = eng.current
+      let tok = takeUrls()
+      if (!tok && e.fetchingUrls) {
+        await e.fetchingUrls // already on its way (the app just opened, or the mic just turned on)
+        tok = takeUrls()
+      }
+      if (!tok) {
+        try {
+          tok = await getListenToken()
+        } catch {
+          tok = null
+        }
+      }
+      prefetchUrls() // the next connection starts without a round trip
+      if (e.wsState !== 'connecting' || e.socks.length) return // closed (or connected) meanwhile
+      if (!tok?.token) {
+        e.wsState = 'closed'
+        e.pending = []
+        if (++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
+        return
+      }
+      const pending = e.pending
+      e.pending = []
+      diag.note('stream-open', { langs: LANGS, preRollChunks: pending.length, retried })
+      e.socks = [openSock(LANG, streamUrl(tok), pending, retried)]
+    },
+    [prefetchUrls]
+  )
+  const dialRef = useRef(dial)
+  dialRef.current = dial
+
+  const connect = useCallback(() => {
     const e = eng.current
     if (e.wsState !== 'closed') return
     e.wsState = 'connecting'
@@ -548,32 +643,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     e.levels = e.ringLevels
     e.ring = []
     e.ringLevels = []
-    let urls = takeUrls()
-    if (!urls && e.fetchingUrls) {
-      await e.fetchingUrls // already on its way (the app just opened, or the mic just turned on)
-      urls = takeUrls()
-    }
-    if (!urls) {
-      try {
-        urls = await getListenUrls()
-      } catch {
-        urls = null
-      }
-    }
-    prefetchUrls() // the next connection starts without a round trip
-    if (e.wsState !== 'connecting' || e.socks.length) return // closed (or connected) meanwhile
-    const langs = LANGS.filter((l) => urls?.[l])
-    if (!langs.length) {
-      e.wsState = 'closed'
-      e.pending = []
-      if (++e.failures >= 2) cbs.current.onError?.('transcribe-unavailable')
-      return
-    }
-    const pending = e.pending
-    e.pending = []
-    diag.note('stream-open', { langs, preRollChunks: pending.length })
-    e.socks = langs.map((l) => openSock(l, urls[l], pending.slice()))
-  }, [prefetchUrls])
+    return dial()
+  }, [dial])
 
   // ---------- Microphone (100 ms chunks of 16 kHz PCM from the audio worklet)
 
@@ -581,7 +652,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel } =
     (pcm, rms) => {
       const e = eng.current
       if (e.deaf || Date.now() < e.deafUntil) {
-        // Her voice coming back through the mic: send silence so the streams stay warm, hear nothing
+        // Her voice coming back through the mic: send silence so the stream stays warm, hear nothing
         e.voiceRun = 0
         e.ring = []
         e.ringLevels = []
