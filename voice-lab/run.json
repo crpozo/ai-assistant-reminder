@@ -1,5 +1,5 @@
 {
-  "note": "every case on main after the server fix for changing a reminder's time in Spanish, and the three cases that had regressed three more times",
+  "note": "every case on main with AssemblyAI listening and Claude Haiku as the brain, and the two-turn, long, correction and dictated-address cases three more times",
   "before": "d966ef7",
   "runs": [
     {
@@ -7,37 +7,22 @@
       "parallel": 2
     },
     {
-      "name": "change-2",
+      "name": "rep-2",
       "build": "after",
       "parallel": 1,
-      "cases": [
-        "turn2_es",
-        "turn2b_es",
-        "noise2_es",
-        "turn2_en"
-      ]
+      "cases": ["turn2_es", "turn2b_es", "turn2_en", "turn2b_en", "noise2_es", "noise2_en", "long_es", "corr_en", "email_es"]
     },
     {
-      "name": "change-3",
+      "name": "rep-3",
       "build": "after",
       "parallel": 1,
-      "cases": [
-        "turn2_es",
-        "turn2b_es",
-        "noise2_es",
-        "turn2_en"
-      ]
+      "cases": ["turn2_es", "turn2b_es", "turn2_en", "turn2b_en", "noise2_es", "noise2_en", "long_es", "corr_en", "email_es"]
     },
     {
-      "name": "change-4",
+      "name": "rep-4",
       "build": "after",
       "parallel": 1,
-      "cases": [
-        "turn2_es",
-        "turn2b_es",
-        "noise2_es",
-        "turn2_en"
-      ]
+      "cases": ["turn2_es", "turn2b_es", "turn2_en", "turn2b_en", "noise2_es", "noise2_en", "long_es", "corr_en", "email_es"]
     }
   ],
   "dump": []
