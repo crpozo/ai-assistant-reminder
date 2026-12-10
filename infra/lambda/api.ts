@@ -12,6 +12,7 @@ import {
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda'
 import { chat } from './chat'
 import { streamingToken } from './assembly'
+import { googleRoute, signedIn, syncCalendar } from './google'
 import { MailError, sendMail } from './mail'
 import { cancelReminderEmail, type EmailReminder, REMINDER_SOURCE, sendReminderEmail } from './scheduler'
 
@@ -102,6 +103,10 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     }
   }
 
+  // Google sign-in and her Google Calendar
+  const google = await googleRoute(event)
+  if (google) return google
+
   if (route === 'GET /health') {
     return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString() })
   }
@@ -136,6 +141,14 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
       const body = parseBody(event.body, event.isBase64Encoded)
       const message = optionalString(body.message, 'message', 2000)
       if (!message) throw new BadRequest('message is required')
+      // Signed in with Google: calendar changes are written to her Google Calendar before she hears "done"
+      const user = await signedIn(event).catch(() => undefined)
+      const tz = optionalString(body.tz, 'tz', 64)
+      const eventIds = Object.fromEntries(
+        Object.entries(body.eventIds && typeof body.eventIds === 'object' ? body.eventIds : {})
+          .filter(([ref, id]) => /^e\d{1,3}$/.test(ref) && typeof id === 'string' && /^[\w-]{1,1024}$/.test(id))
+          .slice(0, 50)
+      ) as Record<string, string>
       return json(
         200,
         await chat({
@@ -143,8 +156,9 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           context: optionalString(body.context, 'context', 8000),
           fallback: optionalString(body.fallback, 'fallback', 600),
           history: turns(body.history),
-          tz: optionalString(body.tz, 'tz', 64),
+          tz,
           speak: body.speak !== false,
+          calendar: user ? (actions) => syncCalendar(user.userId, actions, eventIds, tz) : undefined,
         })
       )
     } catch (err) {

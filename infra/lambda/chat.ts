@@ -128,6 +128,8 @@ export interface ChatInput {
   fallback?: string
   history?: Turn[] // recent conversation, oldest first
   tz?: string // her time zone (IANA), for reminders sent by email
+  /** Signed in with Google: writes the calendar changes to her Google Calendar (see google.ts). */
+  calendar?: (actions: Action[]) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
 }
 
 // Bedrock wants turns that start with the user and alternate: merge and trim to fit
@@ -560,7 +562,7 @@ async function speak(text: string, voice: VoiceId = VOICE_ID): Promise<string> {
   return Buffer.from(bytes).toString('base64')
 }
 
-export async function chat({ message, context, fallback, history, tz, speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
+export async function chat({ message, context, fallback, history, tz, speak: withVoice = true, calendar }: ChatInput): Promise<ChatOutput> {
   const t0 = Date.now()
   let reply: string
   let source: ChatOutput['source'] = 'model'
@@ -586,6 +588,22 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   if (!model) {
     reply = fallback || "I'm having trouble reaching my model right now. Please try again in a moment."
     source = 'prepared'
+  }
+  // Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead
+  if (model && calendar) {
+    const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
+    actions = done.actions
+    if (done.failed) {
+      const spanish = languageOf(reply) === 'es'
+      reply =
+        done.failed === 'reconnect'
+          ? spanish
+            ? 'No pude cambiar tu calendario: necesito que vuelvas a iniciar sesión con Google en la aplicación.'
+            : "I couldn't change your calendar: please sign in with Google again in the app."
+          : spanish
+            ? 'No pude guardar eso en tu calendario de Google. Inténtalo otra vez en un momento.'
+            : "I couldn't save that to your Google Calendar. Please try again in a moment."
+    }
   }
   const t1 = Date.now()
 

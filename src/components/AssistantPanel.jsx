@@ -450,6 +450,8 @@ export default function AssistantPanel({ user, active = true }) {
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
+          // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
+          eventIds: dataRef.current.google?.profile ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined,
           // With her voice already connected the reply comes as text and plays as it is generated
           speak: voiceRef.current && !voiceReady(),
           signal: controller.signal,

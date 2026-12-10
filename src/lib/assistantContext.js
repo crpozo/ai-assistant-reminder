@@ -96,7 +96,21 @@ export function applyActions(actions = [], refs = {}, data) {
   const notes = []
   for (const { name, input: i = {} } of actions) {
     try {
-      if (name === 'add_event') {
+      if (i.synced && (name === 'add_event' || name === 'delete_item')) {
+        // Already written to her Google Calendar by the server: show it and read the calendar again
+        if (name === 'add_event') {
+          const at = i.allDay ? '' : ` ${clock(fromInputs(i.date, i.start))}`
+          notes.push(`${i.moved ? 'Calendar updated' : 'Added to Google Calendar'} · ${i.title}, ${formatDay(i.date)}${at}`)
+        } else {
+          const id = refs[i.ref]
+          const item = data.events.find((x) => x.id === id)
+          if (!i.moved) {
+            data.dropEvent?.(id)
+            notes.push(`Removed from Google Calendar · ${item?.title ?? 'event'}`)
+          }
+        }
+        data.refreshEvents?.()
+      } else if (name === 'add_event') {
         const allDay = Boolean(i.allDay)
         const start = fromInputs(i.date, allDay ? '00:00' : i.start)
         const end = allDay ? start : fromInputs(i.date, i.end)

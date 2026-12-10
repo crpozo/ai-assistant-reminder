@@ -10,6 +10,44 @@ function getConfig() {
   return configPromise
 }
 
+export const apiUrl = () => getConfig().then((c) => c.apiUrl)
+
+// Signed in with Google: this app's own session token ({ token, email, name }), sent with each call
+const GOOGLE_KEY = 'ceo-assistant:google'
+export function loadGoogleSession() {
+  try {
+    return JSON.parse(localStorage.getItem(GOOGLE_KEY))
+  } catch {
+    return null
+  }
+}
+export function saveGoogleSession(session) {
+  try {
+    if (session) localStorage.setItem(GOOGLE_KEY, JSON.stringify(session))
+    else localStorage.removeItem(GOOGLE_KEY)
+  } catch {
+    // storage blocked: signed in for this visit only
+  }
+}
+const authHeader = () => {
+  const token = loadGoogleSession()?.token
+  return token ? { authorization: `Bearer ${token}` } : {}
+}
+
+/** A call to the Google routes of the API. Throws an error with `code` ('reconnect' = sign in again). */
+export async function googleFetch(path, { method = 'GET', body } = {}) {
+  const { apiUrl } = await getConfig()
+  if (!apiUrl) throw new Error('API URL not configured')
+  const res = await fetch(`${apiUrl}${path}`, {
+    method,
+    headers: { ...authHeader(), ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = res.status === 204 ? {} : await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || `Error ${res.status}`), { code: data.code, status: res.status })
+  return data
+}
+
 /** A short-lived AssemblyAI streaming token: { token, model, expiresIn } (seconds). */
 export async function getListenToken() {
   const { apiUrl } = await getConfig()
@@ -52,14 +90,15 @@ export async function cancelReminderEmail(id) {
  * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
  * `fallback` is spoken if the model is unavailable.
  */
-export async function askAssistant({ message, context, fallback, history = [], speak = true, signal }) {
+export async function askAssistant({ message, context, fallback, history = [], speak = true, eventIds, signal }) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
   const send = () =>
     fetch(`${apiUrl}/chat`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone() }),
+      headers: { 'content-type': 'application/json', ...authHeader() },
+      // eventIds: which Google Calendar event each [e1] ref in the context is, so the server can change it
+      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone(), eventIds }),
       signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked
