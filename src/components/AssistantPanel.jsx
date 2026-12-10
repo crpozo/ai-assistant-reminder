@@ -123,9 +123,9 @@ function incomplete(text) {
 const PREFS_KEY = 'ceo-assistant:voice'
 const loadPrefs = () => {
   try {
-    return { speed: 'normal', voiceOn: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
+    return { voiceOn: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
   } catch {
-    return { speed: 'normal', voiceOn: true }
+    return { voiceOn: true }
   }
 }
 const ALERTED_KEY = 'ceo-assistant:alerted'
@@ -166,18 +166,11 @@ export default function AssistantPanel({ user, active = true }) {
   const transcriptEnd = useRef(null)
   const [shownWords, setShownWords] = useState(0)
   const [voiceOn, setVoiceOnState] = useState(() => loadPrefs().voiceOn)
-  const [speed, setSpeedState] = useState(() => loadPrefs().speed)
   const voiceRef = useRef(voiceOn)
-  const speedRef = useRef(speed)
-  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ voiceOn: voiceRef.current, speed: speedRef.current }))
+  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ voiceOn: voiceRef.current }))
   const setVoiceOn = useCallback((on) => {
     voiceRef.current = on
     setVoiceOnState(on)
-    savePrefs()
-  }, [])
-  const setSpeed = useCallback((sp) => {
-    speedRef.current = sp
-    setSpeedState(sp)
     savePrefs()
   }, [])
   // Quiet mode: keeps listening but only answers when called by name
@@ -319,15 +312,10 @@ export default function AssistantPanel({ user, active = true }) {
       const lines = []
       for (const { name, input: i = {} } of actions) {
         if (name === 'voice_settings') {
-          if (i.speed) setSpeed(i.speed)
-          if (typeof i.textOnly === 'boolean') setVoiceOn(!i.textOnly)
-          lines.push(
-            typeof i.textOnly === 'boolean'
-              ? i.textOnly
-                ? 'Text only · answers on screen'
-                : 'Voice on'
-              : `Voice speed · ${i.speed}`
-          )
+          if (typeof i.textOnly === 'boolean') {
+            setVoiceOn(!i.textOnly)
+            lines.push(i.textOnly ? 'Text only · answers on screen' : 'Voice on')
+          }
         } else if (name === 'quiet_mode') {
           setQuietUntil(i.minutes ? Date.now() + i.minutes * 60_000 : Infinity)
           lines.push(`Quiet mode${i.minutes ? ` · ${i.minutes} min` : ''} · say “Pamina” to wake me`)
@@ -348,7 +336,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       addNotes(lines)
     },
-    [addNotes, sendDraft, setDraft, setQuietUntil, setSpeed, setVoiceOn]
+    [addNotes, sendDraft, setDraft, setQuietUntil, setVoiceOn]
   )
 
   // Act on the assistant's answer: apply its changes and say it
@@ -456,7 +444,6 @@ export default function AssistantPanel({ user, active = true }) {
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
-          speed: speedRef.current,
           speak: voiceRef.current,
           signal: controller.signal,
         })

@@ -52,14 +52,14 @@ export async function cancelReminderEmail(id) {
  * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
  * `fallback` is spoken if the model is unavailable.
  */
-export async function askAssistant({ message, context, fallback, history = [], speed = 'normal', speak = true, signal }) {
+export async function askAssistant({ message, context, fallback, history = [], speak = true, signal }) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
   const send = () =>
     fetch(`${apiUrl}/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message, context, fallback, history, speed, speak, tz: timeZone() }),
+      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone() }),
       signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked

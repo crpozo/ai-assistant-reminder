@@ -98,9 +98,8 @@ export const TOOLS: Tool[] = [
   ),
   spec(
     'voice_settings',
-    'Change how the assistant answers: speak slower or faster, or answer in text only on screen (or back to voice).',
+    'Change how the assistant answers: text only on screen, or back to voice. (Its speaking speed can\'t be changed.)',
     {
-      speed: { type: 'string', enum: ['slower', 'normal', 'faster'] },
       text_only: { type: 'boolean', description: 'true = no voice, text on screen only; false = voice again.' },
     },
     []
@@ -313,10 +312,9 @@ export function check(
       return { action: { name, input: { minutes: minutes > 0 && minutes <= 240 ? Math.round(minutes) : null } } }
     }
     case 'voice_settings': {
-      const speed = ['slower', 'normal', 'faster'].includes(i.speed as string) ? i.speed : undefined
       const textOnly = typeof i.text_only === 'boolean' ? i.text_only : undefined
-      if (speed === undefined && textOnly === undefined) return { error: 'Ask whether to speak slower, faster or in text only.' }
-      return { action: { name, input: { speed, textOnly } } }
+      if (textOnly === undefined) return { error: 'Only text-only or voice can be changed: her speaking speed is fixed. Say so in one sentence.' }
+      return { action: { name, input: { textOnly } } }
     }
     case 'end_conversation':
       return { action: { name, input: {} } }

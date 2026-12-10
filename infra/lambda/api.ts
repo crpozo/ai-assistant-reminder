@@ -144,7 +144,6 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           fallback: optionalString(body.fallback, 'fallback', 600),
           history: turns(body.history),
           tz: optionalString(body.tz, 'tz', 64),
-          speed: ['slower', 'normal', 'faster'].includes(body.speed as string) ? (body.speed as 'slower' | 'normal' | 'faster') : 'normal',
           speak: body.speak !== false,
         })
       )

@@ -105,11 +105,8 @@ export interface Turn {
   text: string
 }
 
-export type Speed = 'slower' | 'normal' | 'faster'
-const RATE: Record<Speed, string | null> = { slower: '85%', normal: null, faster: '115%' }
 
 export interface ChatInput {
-  speed?: Speed // speaking rate
   speak?: boolean // false = text only, skip the voice
   message: string
   context?: string
@@ -505,18 +502,14 @@ export function languageOf(text: string): 'es' | 'en' {
   return es > en ? 'es' : 'en'
 }
 
-const escapeXml = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-async function speak(text: string, speed: Speed = 'normal', voice: VoiceId = VOICE_ID): Promise<string> {
-  const rate = RATE[speed] ?? null
+async function speak(text: string, voice: VoiceId = VOICE_ID): Promise<string> {
   const res = await polly.send(
     new SynthesizeSpeechCommand({
       Engine: 'generative',
       VoiceId: voice,
       OutputFormat: 'mp3',
-      ...(rate
-        ? { TextType: 'ssml', Text: `<speak><prosody rate="${rate}">${escapeXml(text.slice(0, 2800))}</prosody></speak>` }
-        : { Text: text.slice(0, 2900) }),
+      Text: text.slice(0, 2900),
     }),
     { abortSignal: AbortSignal.timeout(8000) }
   )
@@ -525,7 +518,7 @@ async function speak(text: string, speed: Speed = 'normal', voice: VoiceId = VOI
   return Buffer.from(bytes).toString('base64')
 }
 
-export async function chat({ message, context, fallback, history, tz, speed = 'normal', speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
+export async function chat({ message, context, fallback, history, tz, speak: withVoice = true }: ChatInput): Promise<ChatOutput> {
   const t0 = Date.now()
   let reply: string
   let source: ChatOutput['source'] = 'model'
@@ -554,15 +547,14 @@ export async function chat({ message, context, fallback, history, tz, speed = 'n
   const t1 = Date.now()
 
   // A voice change asked for in this very message applies to this reply
-  const asked = actions.find((a) => a.name === 'voice_settings')?.input as { speed?: Speed; textOnly?: boolean } | undefined
-  const rate = asked?.speed ?? speed
+  const asked = actions.find((a) => a.name === 'voice_settings')?.input as { textOnly?: boolean } | undefined
   const voiced = asked?.textOnly === undefined ? withVoice : !asked.textOnly
 
   const lang = languageOf(reply)
   let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null
-  // Her voice is AssemblyAI's; it has one speed, so a slower or faster reply (and any failure) is Polly's
-  if (voiced && rate === 'normal') {
+  // Her voice is AssemblyAI's; if it fails, a Polly voice of the same kind
+  if (voiced) {
     try {
       ;({ audio, voice } = await assemblySpeech(reply, lang))
     } catch (err) {
@@ -572,7 +564,7 @@ export async function chat({ message, context, fallback, history, tz, speed = 'n
   try {
     if (voiced && !audio) {
       voice = POLLY_LIKE[lang]
-      audio = await speak(reply, rate, voice as VoiceId)
+      audio = await speak(reply, voice as VoiceId)
     }
   } catch (err) {
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
