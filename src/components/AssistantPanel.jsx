@@ -635,6 +635,12 @@ export default function AssistantPanel({ user, active = true }) {
       speech.close?.()
       stopMic()
       if (modeRef.current === 'listening') setMode('idle')
+      // A connection problem had moved her to the browser's recognizer (English only): the next call tries hers again
+      if (engineRef.current === 'web' && aws.supported) {
+        engineRef.current = 'aws'
+        setEngine('aws')
+        setNotice('')
+      }
       return
     }
     unlockAudio() // inside the tap, so replies can play on iPhone
@@ -651,7 +657,7 @@ export default function AssistantPanel({ user, active = true }) {
       setNotice('')
       if (modeRef.current === 'idle') listen()
     })
-  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
+  }, [aws.supported, listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
 
   // Tap the orb while she speaks to cut her off and talk
   const tapOrb = useCallback(() => {
