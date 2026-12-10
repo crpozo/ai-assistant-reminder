@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createVoiceStream } from './voiceStream.js'
 
 // Live audio level (0..1) for the orb, from the microphone while listening and
 // from the browser's speech synthesis while the assistant talks.
@@ -54,8 +55,11 @@ export default function useVoice() {
     }
   }, [])
 
-  // Output audio for the assistant's voice (Polly MP3), shared across replies
+  // Output audio for the assistant's voice, shared across replies
   const out = useRef({ ctx: null, source: null, raf: 0 })
+  // Her voice played as it is generated (the whole reply as one MP3 is the fallback)
+  const stream = useRef(null)
+  const voiceStream = () => (stream.current ??= createVoiceStream())
 
   /** Call from a tap/keypress: iOS only allows audio from a context resumed in a user gesture. */
   const unlockAudio = useCallback(() => {
@@ -79,6 +83,7 @@ export default function useVoice() {
   const stopAudio = useCallback(() => {
     const o = out.current
     cancelAnimationFrame(o.raf)
+    stream.current?.stop()
     if (o.source) {
       o.source.onended = null
       try {
@@ -149,6 +154,71 @@ export default function useVoice() {
     [stopSpeaking, unlockAudio]
   )
 
+  /** The orb follows the loudness of what goes through `analyser`. */
+  const follow = useCallback((analyser) => {
+    const o = out.current
+    const data = new Float32Array(analyser.fftSize)
+    const tick = () => {
+      analyser.getFloatTimeDomainData(data)
+      let sum = 0
+      for (let i = 0; i < data.length; i++) sum += data[i] * data[i]
+      const rms = Math.sqrt(sum / data.length)
+      // Compressed so loud syllables don't spike the orb
+      levelRef.current = Math.min(0.75, 0.25 + 0.5 * Math.pow(rms * 5, 0.8))
+      o.raf = requestAnimationFrame(tick)
+    }
+    tick()
+  }, [])
+
+  /**
+   * Say a reply that came as text only: her voice plays as it is generated, or failing that as one MP3.
+   * Resolves like playAudio, with how long it takes to say (a guess while it streams); throws if neither works.
+   */
+  const playReply = useCallback(
+    async (text, lang, { onEnd } = {}) => {
+      stopSpeaking()
+      unlockAudio()
+      const o = out.current
+      if (!o.ctx) throw new Error('Web Audio not supported')
+      if (o.ctx.state !== 'running') {
+        await Promise.race([o.ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 800))])
+        if (o.ctx.state !== 'running') throw new Error('Audio is locked')
+      }
+      const vs = voiceStream()
+      const analyser = o.ctx.createAnalyser()
+      analyser.fftSize = 1024
+      analyser.smoothingTimeConstant = 0.5
+      analyser.connect(o.ctx.destination)
+      const done = () => {
+        cancelAnimationFrame(o.raf)
+        analyser.disconnect()
+        levelRef.current = -1
+      }
+      try {
+        const ms = await vs.play(text, lang === 'es' ? 'es' : 'en', {
+          ctx: o.ctx,
+          out: analyser,
+          onEnd: () => {
+            done()
+            onEnd?.()
+          },
+        })
+        follow(analyser)
+        return ms
+      } catch (err) {
+        analyser.disconnect()
+        if (err?.name === 'Stopped') throw err
+        return playAudio(await vs.mp3(text, lang === 'es' ? 'es' : 'en'), { onEnd })
+      }
+    },
+    [follow, playAudio, stopSpeaking, unlockAudio]
+  )
+
+  /** Connect her voice ahead of the reply. */
+  const warmVoice = useCallback(() => voiceStream().warm(), [])
+  /** Her voice is connected: the reply can be asked for as text only. */
+  const voiceReady = useCallback(() => Boolean(stream.current?.ready()), [])
+
   /**
    * Speak text aloud. Calls onEnd when finished.
    * With voice disabled (or no speech support) it only drives a simulated envelope.
@@ -205,11 +275,12 @@ export default function useVoice() {
     () => () => {
       stopMic()
       stopSpeaking()
+      stream.current?.close()
       out.current.ctx?.close()
       out.current.ctx = null
     },
     [stopMic, stopSpeaking]
   )
 
-  return { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio }
+  return { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio, playReply, warmVoice, voiceReady }
 }

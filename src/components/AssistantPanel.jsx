@@ -211,7 +211,7 @@ export default function AssistantPanel({ user, active = true }) {
   dataRef.current = data
   const userRef = useRef(user)
   userRef.current = user
-  const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio } = useVoice()
+  const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio, playReply, warmVoice, voiceReady } = useVoice()
 
   const clearTimers = () => {
     timers.current.forEach(clearTimeout)
@@ -345,13 +345,15 @@ export default function AssistantPanel({ user, active = true }) {
       const notes = applyActions(res.actions, res.refs, dataRef.current)
       addNotes(notes)
       applyCallActions(res.actions)
-      if (voiceRef.current && res.audio) {
+      // Her voice: the MP3 the server made, or (when it was asked for text only) played as it is generated
+      const muted = res.actions?.some((a) => a.name === 'voice_settings' && a.input?.textOnly) // "text only" asked just now
+      if (voiceRef.current && !muted) {
         let duration = 0
         try {
           setMode('speaking')
-          duration = await playAudio(res.audio, { onEnd: finish })
+          duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(res.reply, res.lang, { onEnd: finish })
         } catch {
-          if (!controller.signal.aborted) speakLocally(res.reply) // recorded voice couldn't play
+          if (!controller.signal.aborted) speakLocally(res.reply) // her voice couldn't play
           return
         }
         if (!controller.signal.aborted) showCaption(res.reply, duration)
@@ -359,7 +361,7 @@ export default function AssistantPanel({ user, active = true }) {
         speakLocally(res.reply)
       }
     },
-    [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally]
+    [addNotes, applyCallActions, finish, playAudio, playReply, setMode, showCaption, speakLocally]
   )
 
   // The answer is in. It only counts if she has stayed quiet: if she went on talking after a pause, what
@@ -405,6 +407,7 @@ export default function AssistantPanel({ user, active = true }) {
       request.current = controller
       clearTimers()
       stopSpeaking()
+      if (voiceRef.current) warmVoice() // her voice connects while the answer is on its way
       barge.current = false
       // Keep listening while the answer is on its way: what she adds after a pause belongs to this same sentence
       const sp = speechRef.current
@@ -444,7 +447,8 @@ export default function AssistantPanel({ user, active = true }) {
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
-          speak: voiceRef.current,
+          // With her voice already connected the reply comes as text and plays as it is generated
+          speak: voiceRef.current && !voiceReady(),
           signal: controller.signal,
         })
         if (controller.signal.aborted || pending.current !== p) return
@@ -455,7 +459,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       commitRef.current()
     },
-    [setMode, stopSpeaking]
+    [setMode, stopSpeaking, voiceReady, warmVoice]
   )
 
   // Hands-free conversation: while the mic is on it stays open (listen → answer → listen),
@@ -634,6 +638,7 @@ export default function AssistantPanel({ user, active = true }) {
       return
     }
     unlockAudio() // inside the tap, so replies can play on iPhone
+    if (voiceRef.current) warmVoice()
     const ready = speech.open?.() // the mic, also inside the tap
     setMicOn(true)
     if (modeRef.current === 'speaking') return void startBarge()
@@ -646,7 +651,7 @@ export default function AssistantPanel({ user, active = true }) {
       setNotice('')
       if (modeRef.current === 'idle') listen()
     })
-  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio])
+  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
 
   // Tap the orb while she speaks to cut her off and talk
   const tapOrb = useCallback(() => {
