@@ -133,6 +133,9 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
   for (const m of text.matchAll(CUE)) {
     let rest = text.slice((m.index ?? 0) + m[0].length)
     if (spoken) rest = rest.split(/[?!]|\.\s+(?=[A-ZÁÉÍÓÚ¿¡])/)[0]
+    // Already written as a domain ("Carlos at mindfultech.ec. The subject is…"): the sentence after it is not part of it
+    const written = /^\s*([a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,6})(?=[.?!,;:]?(?:\s|$))/i.exec(rest)
+    if (written) rest = written[1]
     const words = rest.split(/\s+/).filter(Boolean)
     const stop = words.findIndex((w, i) => i > 0 && AFTER_END.test(w.replace(/[.,?!]/g, '')))
     const tail = (stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')

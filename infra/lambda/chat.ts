@@ -194,7 +194,7 @@ async function askModel(
       ? `
 (System: the email address she means is ${address.address}. Use exactly that in tool fields, and when you say it, say it like this: "${spokenAddress(address.address, spanishOut)}". Never repeat what speech recognition wrote.)`
       : `
-(System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "arroba", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, with "arroba" and "punto", or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
+(System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "${spanishOut ? 'arroba' : 'at'}", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, ${spanishOut ? 'with "arroba" and "punto"' : 'with "at" and "dot"'}, or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
   const system = [
     { text: SYSTEM_PROMPT },
     ...(context ? [{ text: `Context:\n${context}` }] : []),
