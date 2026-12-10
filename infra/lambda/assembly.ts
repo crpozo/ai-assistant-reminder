@@ -34,9 +34,11 @@ export async function streamingToken(): Promise<{ token: string; model: string; 
   return { token, model: SPEECH_MODEL, expiresIn: TOKEN_SECONDS }
 }
 
-// Pamina's voice: AssemblyAI text-to-speech. Selena (American English) and Malvina (Mexican Spanish); the language
-// is set, never guessed (it reads numbers and times in that language)
-export const TTS_VOICE = { en: process.env.TTS_VOICE_EN ?? 'aai-selena', es: process.env.TTS_VOICE_ES ?? 'aai-malvina' }
+// Pamina's voice: AssemblyAI text-to-speech. Montgomery (American English) and Antonio Luis (Mexican Spanish), both
+// men; the language is set, never guessed (it reads numbers and times in that language)
+export const TTS_VOICE = { en: process.env.TTS_VOICE_EN ?? 'aai-montgomery', es: process.env.TTS_VOICE_ES ?? 'aai-antonioluis' }
+// Polly voices of the same kind, for slower or faster replies and when AssemblyAI fails
+export const POLLY_LIKE = { en: process.env.POLLY_LIKE_EN ?? 'Matthew', es: process.env.POLLY_LIKE_ES ?? 'Pedro' }
 const TTS_MODEL = process.env.TTS_MODEL ?? 'assemblyai-tts-1-1'
 
 /** The reply as MP3 (base64), or an error the caller can fall back from. */
