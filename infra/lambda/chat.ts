@@ -99,6 +99,9 @@ export async function credentials(): Promise<AwsCredentialIdentity> {
 }
 
 const bedrock = new BedrockRuntimeClient({ region: MODEL_REGION, credentials, maxAttempts: 2 })
+// Claude is offered to the AI account in N. Virginia (its US profile then routes across US regions)
+const CLAUDE_REGION = process.env.CLAUDE_REGION ?? 'us-east-1'
+const bedrockClaude = new BedrockRuntimeClient({ region: CLAUDE_REGION, credentials, maxAttempts: 2 })
 const polly = new PollyClient({ region: VOICE_REGION, credentials, maxAttempts: 2 })
 
 export interface Turn {
@@ -143,7 +146,7 @@ export interface ChatOutput {
 async function converse(modelId: string, system: { text: string }[], messages: Message[]) {
   const reasoning = modelId.includes('ergo')
   const claude = modelId.includes('anthropic.claude')
-  return bedrock.send(
+  return (claude ? bedrockClaude : bedrock).send(
     new ConverseCommand({
       modelId,
       system,
