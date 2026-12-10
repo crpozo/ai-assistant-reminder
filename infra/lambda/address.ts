@@ -115,6 +115,32 @@ export function spokenAddress(address: string, spanish: boolean): string {
   return `${say(user)} ${spanish ? 'arroba' : 'at'} ${say(labels.join('.'))} ${spanish ? 'punto' : 'dot'} ${spokenTld}`.replace(/\s+/g, ' ').trim()
 }
 
+const ACCENTS: Record<string, string> = { a: '[aá]', e: '[eé]', i: '[ií]', o: '[oó]', u: '[uúü]', n: '[nñ]' }
+const loose = (part: string) => part.replace(/[^a-z0-9]/gi, '\\$&').replace(/[aeioun]/gi, (c) => ACCENTS[c.toLowerCase()])
+const JOINT: Record<string, string> = { '.': '\\s*(?:punto|dot|\\.)\\s*', _: '\\s*(?:guion bajo|underscore|_)\\s*', '-': '\\s*(?:guion|dash|hyphen|-)\\s*' }
+const spokenPart = (part: string) => part.split(/([._-])/).map((p) => JOINT[p] ?? loose(p)).join('')
+
+/**
+ * On screen an address is shown as it is written, whatever way the reply says it: "ana arroba empresa punto e c"
+ * (how she hears it, to check it by ear) becomes ana@empresa.ec. Only addresses we know are put back.
+ */
+export function writtenAddresses(text: string, addresses: string[]): string {
+  for (const address of new Set(addresses.map((a) => a.toLowerCase()))) {
+    const [user, domain] = address.split('@')
+    if (!user || !domain) continue
+    const labels = domain.split('.')
+    const tld = labels.pop() ?? ''
+    const said = `${spokenPart(user)}\\s*(?:arroba|at|@)\\s*${spokenPart(labels.join('.'))}\\s*(?:punto|dot|\\.)\\s*${tld.split('').map(loose).join('\\s*')}`
+    text = text.replace(new RegExp(`(?<![\\p{L}\\d])${said}(?![\\p{L}\\d])`, 'giu'), address)
+  }
+  return text
+}
+
+/** For her voice every written address is said out loud ("ana arroba empresa punto e c"). */
+export function spokenAddresses(text: string, spanish: boolean): string {
+  return text.replace(/[a-z0-9._%+-]*[a-z0-9]@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi, (a) => spokenAddress(a.toLowerCase(), spanish))
+}
+
 // Where a dictated address starts: "@", "arroba" (often half-heard as "roba", "aroba"), or English "at"
 // (also heard as "add", "et"; only when a domain follows: "at 4:55" is a time, "add milk" a task)
 const CUE = /@|\b(arroba|aroba|arova|roba|at|add|ad|et)\b/gi

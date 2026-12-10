@@ -6,9 +6,9 @@ import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message 
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
-import { type Action, check, refsIn, TOOLS } from './actions'
+import { type Action, check, EMAIL, knownAddresses, refsIn, TOOLS } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
-import { guessAddress, type Resolved, resolveAddress, spokenAddress } from './address'
+import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
@@ -140,7 +140,8 @@ function toMessages(history: Turn[], message: string): Message[] {
 }
 
 export interface ChatOutput {
-  reply: string
+  reply: string // as shown on screen (addresses written: ana@empresa.ec)
+  say?: string // as spoken, when it differs ("ana arroba empresa punto e c")
   source: 'model' | 'prepared'
   model?: string
   actions: Action[] // dashboard changes for the app to apply
@@ -190,7 +191,7 @@ async function askModel(
   context?: string,
   history: Turn[] = [],
   tz?: string
-): Promise<{ reply: string; actions: Action[] }> {
+): Promise<{ reply: string; actions: Action[]; addresses: string[] }> {
   // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
@@ -218,6 +219,8 @@ async function askModel(
 (Reply in ${language}.)`)
   const refs = refsIn(context)
   const actions: Action[] = []
+  // Addresses this turn is about (worked out from what she dictated, or given back by a tool): shown written on screen
+  const addresses: string[] = address?.address ? [address.address] : []
   let corrected = false
   let tried = false // a tool was called (even one that was refused: an address to confirm)
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
@@ -241,9 +244,9 @@ async function askModel(
       // Still claiming it after the correction: say plainly that nothing changed
       if (!actions.length && corrected && !asked && (CLAIMED.test(reply) || promised)) {
         const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
-        return { reply: honest, actions }
+        return { reply: honest, actions, addresses }
       }
-      return { reply: spoken(reply), actions }
+      return { reply: spoken(reply), actions, addresses }
     }
     messages.push(out!)
     tried = true
@@ -255,6 +258,7 @@ async function askModel(
           : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )
+    for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
     messages.push({
       role: 'user',
       content: calls.map((call, n): ContentBlock => {
@@ -302,8 +306,10 @@ async function askModel(
     })
   }
   // Kept calling tools: confirm generically
-  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions }
+  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions, addresses }
 }
+
+const ADDRESS = /[a-z0-9._%+-]*[a-z0-9]@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi
 
 // She's done talking: "bye", "that's all", "adiós", "eso es todo" (alone or closing the message)
 const GOODBYE =
@@ -554,10 +560,11 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   let model: string | undefined
   let note: string | undefined
   let actions: Action[] = []
+  let addresses: string[] = []
   reply = ''
   for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
     try {
-      ;({ reply, actions } = await askModel(id, message, context, history, tz))
+      ;({ reply, actions, addresses } = await askModel(id, message, context, history, tz))
       // A plain goodbye always ends the call, even if the model only said goodbye
       if (GOODBYE.test(message.trim()) && !actions.some((a) => a.name === 'end_conversation')) {
         actions.push({ name: 'end_conversation', input: {} })
@@ -580,12 +587,16 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   const voiced = asked?.textOnly === undefined ? withVoice : !asked.textOnly
 
   const lang = languageOf(reply)
+  // On screen an address is written (ana@empresa.ec); her voice says it ("ana arroba empresa punto e c")
+  const used = actions.flatMap((a) => [a.input.to, a.input.email]).filter((v): v is string => typeof v === 'string' && EMAIL.test(v))
+  reply = writtenAddresses(reply, [...addresses, ...used, ...knownAddresses(context ?? '')])
+  const say = spokenAddresses(reply, lang === 'es')
   let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null
   // Her voice is AssemblyAI's; if it fails, a Polly voice of the same kind
   if (voiced) {
     try {
-      ;({ audio, voice } = await assemblySpeech(reply, lang))
+      ;({ audio, voice } = await assemblySpeech(say, lang))
     } catch (err) {
       console.error('AssemblyAI speech failed', { name: (err as Error).name, message: (err as Error).message })
     }
@@ -593,12 +604,12 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   try {
     if (voiced && !audio) {
       voice = POLLY_LIKE[lang]
-      audio = await speak(reply, voice as VoiceId)
+      audio = await speak(say, voice as VoiceId)
     }
   } catch (err) {
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
   }
-  return { reply, source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+  return { reply, ...(say !== reply ? { say } : {}), source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
 }
 
 const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)\b/i
