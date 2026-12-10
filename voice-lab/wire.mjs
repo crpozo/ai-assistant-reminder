@@ -31,14 +31,29 @@ export function transcriptEvent(results) {
   headers.copy(m, 12); payload.copy(m, 12 + headers.length); m.writeUInt32BE(crc(m.subarray(0, total - 4)), total - 4)
   return m
 }
-/** The PCM bytes inside an AudioEvent message the app sent. */
+/** The PCM bytes the app sent: raw binary frames (AssemblyAI) or inside an AudioEvent message (Transcribe). */
 export function audioOf(data) {
+  if (typeof data === 'string') return Buffer.alloc(0) // a control message ("Terminate")
   const m = Buffer.isBuffer(data) ? data : Buffer.from(data)
   if (m.length < 16) return Buffer.alloc(0)
-  return m.subarray(12 + m.readUInt32BE(4), m.readUInt32BE(0) - 4)
+  // An event-stream message starts with its own total length
+  if (m.readUInt32BE(0) === m.length && m.readUInt32BE(4) < m.length) return m.subarray(12 + m.readUInt32BE(4), m.readUInt32BE(0) - 4)
+  return m
 }
-/** A message from Transcribe, decoded. */
+/** A message from the recognizer, in Transcribe's shape (AssemblyAI turns are converted). */
 export const decode = (data) => {
+  if (typeof data === 'string') {
+    let m
+    try {
+      m = JSON.parse(data)
+    } catch {
+      return {}
+    }
+    if (m.type === 'Error') return { type: 'exception', name: String(m.error_code), body: { Message: m.error } }
+    if (m.type !== 'Turn') return {}
+    const items = (m.words ?? []).map((w) => ({ Type: 'pronunciation', Content: w.text, StartTime: w.start / 1000, EndTime: w.end / 1000, Confidence: w.confidence }))
+    return { type: 'event', body: { Transcript: { Results: [{ ResultId: String(m.turn_order), IsPartial: !m.end_of_turn, LanguageCode: m.language_code, Alternatives: [{ Transcript: m.transcript ?? '', Items: items }] }] } } }
+  }
   const b = Buffer.isBuffer(data) ? data : Buffer.from(data)
   return readMessage(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))
 }

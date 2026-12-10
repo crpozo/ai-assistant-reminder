@@ -123,9 +123,9 @@ function incomplete(text) {
 const PREFS_KEY = 'ceo-assistant:voice'
 const loadPrefs = () => {
   try {
-    return { speed: 'normal', voiceOn: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
+    return { voiceOn: true, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') }
   } catch {
-    return { speed: 'normal', voiceOn: true }
+    return { voiceOn: true }
   }
 }
 const ALERTED_KEY = 'ceo-assistant:alerted'
@@ -166,18 +166,11 @@ export default function AssistantPanel({ user, active = true }) {
   const transcriptEnd = useRef(null)
   const [shownWords, setShownWords] = useState(0)
   const [voiceOn, setVoiceOnState] = useState(() => loadPrefs().voiceOn)
-  const [speed, setSpeedState] = useState(() => loadPrefs().speed)
   const voiceRef = useRef(voiceOn)
-  const speedRef = useRef(speed)
-  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ voiceOn: voiceRef.current, speed: speedRef.current }))
+  const savePrefs = () => localStorage.setItem(PREFS_KEY, JSON.stringify({ voiceOn: voiceRef.current }))
   const setVoiceOn = useCallback((on) => {
     voiceRef.current = on
     setVoiceOnState(on)
-    savePrefs()
-  }, [])
-  const setSpeed = useCallback((sp) => {
-    speedRef.current = sp
-    setSpeedState(sp)
     savePrefs()
   }, [])
   // Quiet mode: keeps listening but only answers when called by name
@@ -218,7 +211,7 @@ export default function AssistantPanel({ user, active = true }) {
   dataRef.current = data
   const userRef = useRef(user)
   userRef.current = user
-  const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio } = useVoice()
+  const { levelRef, micState, startMic, stopMic, speak, stopSpeaking, unlockAudio, playAudio, playReply, warmVoice, voiceReady } = useVoice()
 
   const clearTimers = () => {
     timers.current.forEach(clearTimeout)
@@ -319,15 +312,10 @@ export default function AssistantPanel({ user, active = true }) {
       const lines = []
       for (const { name, input: i = {} } of actions) {
         if (name === 'voice_settings') {
-          if (i.speed) setSpeed(i.speed)
-          if (typeof i.textOnly === 'boolean') setVoiceOn(!i.textOnly)
-          lines.push(
-            typeof i.textOnly === 'boolean'
-              ? i.textOnly
-                ? 'Text only · answers on screen'
-                : 'Voice on'
-              : `Voice speed · ${i.speed}`
-          )
+          if (typeof i.textOnly === 'boolean') {
+            setVoiceOn(!i.textOnly)
+            lines.push(i.textOnly ? 'Text only · answers on screen' : 'Voice on')
+          }
         } else if (name === 'quiet_mode') {
           setQuietUntil(i.minutes ? Date.now() + i.minutes * 60_000 : Infinity)
           lines.push(`Quiet mode${i.minutes ? ` · ${i.minutes} min` : ''} · say “Pamina” to wake me`)
@@ -348,7 +336,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       addNotes(lines)
     },
-    [addNotes, sendDraft, setDraft, setQuietUntil, setSpeed, setVoiceOn]
+    [addNotes, sendDraft, setDraft, setQuietUntil, setVoiceOn]
   )
 
   // Act on the assistant's answer: apply its changes and say it
@@ -357,13 +345,15 @@ export default function AssistantPanel({ user, active = true }) {
       const notes = applyActions(res.actions, res.refs, dataRef.current)
       addNotes(notes)
       applyCallActions(res.actions)
-      if (voiceRef.current && res.audio) {
+      // Her voice: the MP3 the server made, or (when it was asked for text only) played as it is generated
+      const muted = res.actions?.some((a) => a.name === 'voice_settings' && a.input?.textOnly) // "text only" asked just now
+      if (voiceRef.current && !muted) {
         let duration = 0
         try {
           setMode('speaking')
-          duration = await playAudio(res.audio, { onEnd: finish })
+          duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(res.reply, res.lang, { onEnd: finish })
         } catch {
-          if (!controller.signal.aborted) speakLocally(res.reply) // recorded voice couldn't play
+          if (!controller.signal.aborted) speakLocally(res.reply) // her voice couldn't play
           return
         }
         if (!controller.signal.aborted) showCaption(res.reply, duration)
@@ -371,7 +361,7 @@ export default function AssistantPanel({ user, active = true }) {
         speakLocally(res.reply)
       }
     },
-    [addNotes, applyCallActions, finish, playAudio, setMode, showCaption, speakLocally]
+    [addNotes, applyCallActions, finish, playAudio, playReply, setMode, showCaption, speakLocally]
   )
 
   // The answer is in. It only counts if she has stayed quiet: if she went on talking after a pause, what
@@ -417,6 +407,7 @@ export default function AssistantPanel({ user, active = true }) {
       request.current = controller
       clearTimers()
       stopSpeaking()
+      if (voiceRef.current) warmVoice() // her voice connects while the answer is on its way
       barge.current = false
       // Keep listening while the answer is on its way: what she adds after a pause belongs to this same sentence
       const sp = speechRef.current
@@ -456,8 +447,8 @@ export default function AssistantPanel({ user, active = true }) {
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
           history,
           fallback,
-          speed: speedRef.current,
-          speak: voiceRef.current,
+          // With her voice already connected the reply comes as text and plays as it is generated
+          speak: voiceRef.current && !voiceReady(),
           signal: controller.signal,
         })
         if (controller.signal.aborted || pending.current !== p) return
@@ -468,7 +459,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       commitRef.current()
     },
-    [setMode, stopSpeaking]
+    [setMode, stopSpeaking, voiceReady, warmVoice]
   )
 
   // Hands-free conversation: while the mic is on it stays open (listen → answer → listen),
@@ -492,9 +483,11 @@ export default function AssistantPanel({ user, active = true }) {
     setMode('listening') // the same recognizer turn carries on with what you're saying
   }, [setMode, stopSpeaking])
 
-  const [engine, setEngine] = useState('aws') // 'aws' = Transcribe (English + Spanish), 'web' = browser (English)
+  const [engine, setEngine] = useState('aws') // 'aws' = AssemblyAI (English + Spanish), 'web' = browser (English)
   const engineRef = useRef(engine)
   const speechHandlers = {
+    // Names she keeps on the Dashboard: the recognizer is told to expect them
+    terms: () => dataRef.current.names ?? [],
     onLevel: (rms) => {
       if (modeRef.current === 'listening') levelRef.current = Math.min(1, 0.18 + Math.pow(rms * 9, 0.8))
     },
@@ -645,12 +638,20 @@ export default function AssistantPanel({ user, active = true }) {
       return
     }
     unlockAudio() // inside the tap, so replies can play on iPhone
-    speech.open?.() // the mic, also inside the tap
-    setNotice('')
+    if (voiceRef.current) warmVoice()
+    const ready = speech.open?.() // the mic, also inside the tap
     setMicOn(true)
-    if (modeRef.current === 'idle') listen()
-    else if (modeRef.current === 'speaking') startBarge()
-  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio])
+    if (modeRef.current === 'speaking') return void startBarge()
+    if (modeRef.current !== 'idle') return
+    // The phone takes a moment to open the mic: words said before it is open are lost, so it shows
+    // "listening" only once it really is
+    setNotice('Starting the microphone…')
+    Promise.resolve(ready).then((ok) => {
+      if (ok === false || !micOnRef.current) return // blocked: onError says why
+      setNotice('')
+      if (modeRef.current === 'idle') listen()
+    })
+  }, [listen, setMicOn, setMode, speech, startBarge, stopMic, unlockAudio, warmVoice])
 
   // Tap the orb while she speaks to cut her off and talk
   const tapOrb = useCallback(() => {

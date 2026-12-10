@@ -10,22 +10,13 @@ function getConfig() {
   return configPromise
 }
 
-/** A 5-minute signed WebSocket URL for live speech-to-text (Amazon Transcribe). */
-export async function getListenUrl(prefer = 'en-US') {
+/** A short-lived AssemblyAI streaming token: { token, model, expiresIn } (seconds). */
+export async function getListenToken() {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
-  const res = await fetch(`${apiUrl}/listen`, { method: 'POST', body: JSON.stringify({ prefer }) })
+  const res = await fetch(`${apiUrl}/listen`, { method: 'POST' })
   if (!res.ok) throw new Error(`Listen error ${res.status}`)
   return res.json()
-}
-
-/** One signed URL per language ({ 'es-US': url, 'en-US': url }), for transcribing both side by side. */
-export async function getListenUrls() {
-  const { apiUrl } = await getConfig()
-  if (!apiUrl) throw new Error('API URL not configured')
-  const res = await fetch(`${apiUrl}/listen`, { method: 'POST', body: JSON.stringify({ both: true }) })
-  if (!res.ok) throw new Error(`Listen error ${res.status}`)
-  return (await res.json()).urls
 }
 
 /** Send an email the user confirmed. Throws with a readable message if it can't be sent. */
@@ -61,14 +52,14 @@ export async function cancelReminderEmail(id) {
  * Ask the assistant. Returns { reply, source: 'model' | 'prepared', model, audio (base64 MP3) | null }.
  * `fallback` is spoken if the model is unavailable.
  */
-export async function askAssistant({ message, context, fallback, history = [], speed = 'normal', speak = true, signal }) {
+export async function askAssistant({ message, context, fallback, history = [], speak = true, signal }) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
   const send = () =>
     fetch(`${apiUrl}/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message, context, fallback, history, speed, speak, tz: timeZone() }),
+      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone() }),
       signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked

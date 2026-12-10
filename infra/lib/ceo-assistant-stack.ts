@@ -109,7 +109,6 @@ export class CeoAssistantStack extends cdk.Stack {
         AI_EXTERNAL_ID: props.ai.externalId,
         VOICE_ID: props.ai.voiceId,
         MODEL_ID: props.ai.modelId,
-        TRANSCRIBE_VIA: props.ai.transcribeVia ?? 'self',
         MAIL_FROM: props.mail?.from ?? '',
         MAIL_REPLY_TO: props.mail?.replyTo ?? '',
       },
@@ -120,16 +119,12 @@ export class CeoAssistantStack extends cdk.Stack {
       bundling: { minify: true, sourceMap: false, externalModules: ['@aws-sdk/*'] },
     })
     table.grantReadWriteData(apiFn)
-    // Read third-party API keys (Claude, voice) stored as SecureString parameters
+    // Read third-party API keys (speech-to-text) stored as SecureString parameters
     apiFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['ssm:GetParameter', 'ssm:GetParameters', 'ssm:GetParametersByPath'],
         resources: [`arn:aws:ssm:${this.region}:${this.account}:parameter${PARAM_PREFIX}*`],
       })
-    )
-    // Live speech-to-text: the browser streams to Transcribe with a URL this function signs
-    apiFn.addToRolePolicy(
-      new iam.PolicyStatement({ actions: ['transcribe:StartStreamTranscriptionWebSocket'], resources: ['*'] })
     )
     // Emails the user confirmed in the app (SES; in sandbox only verified addresses receive them)
     apiFn.addToRolePolicy(

@@ -111,6 +111,14 @@
   "es_email": {
    "voice": "es",
    "text": "Hola Pamina, necesito que crees un recordatorio para carlos arroba mindfultech punto e ce, para hoy a las seis y dieciocho."
+  },
+  "en_hello": {
+   "voice": "polly",
+   "text": "Hello."
+  },
+  "en_hear": {
+   "voice": "polly",
+   "text": "Can you hear me?"
   }
  }
 }

@@ -711,5 +711,29 @@
   "said": "Hola Pamina, necesito que crees un recordatorio para carlos arroba mindfultech punto ec para hoy a las seis y dieciocho.",
   "expect": [],
   "expectReply": "mindfultech"
+ },
+ {
+  "id": "hello_04",
+  "group": "Saludo y pregunta (pausa 0.4 s) · inglés",
+  "parts": [
+   "en_hello",
+   0.4,
+   "en_hear"
+  ],
+  "said": "Hello. [pausa 0.4 s] Can you hear me?",
+  "expect": [],
+  "heardMust": "hello"
+ },
+ {
+  "id": "hello_10",
+  "group": "Saludo y pregunta (pausa 1.0 s) · inglés",
+  "parts": [
+   "en_hello",
+   1.0,
+   "en_hear"
+  ],
+  "said": "Hello. [pausa 1.0 s] Can you hear me?",
+  "expect": [],
+  "heardMust": "hello"
  }
 ]

@@ -87,6 +87,12 @@ async function runCase(c) {
       window.__lab({ type: 'mic-open' })
       return s
     }
+    // When sound really starts playing (her voice: the whole reply, or each piece as it streams in)
+    const startSound = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...a) {
+      if (this.buffer?.length > 1000) window.__lab({ type: 'sound', ms: Math.round(this.buffer.duration * 1000) })
+      return startSound.apply(this, a)
+    }
     // What is on screen, every 100 ms, reported when it changes
     let last = ''
     setInterval(() => {
@@ -106,7 +112,7 @@ async function runCase(c) {
   // Speech recognition streams: the audio the app sent and the results that came back, per language
   const streams = []
   page.on('websocket', (ws) => {
-    const lang = /language-code=([\w-]+)|lang=([\w-]+)/.exec(ws.url())?.slice(1).find(Boolean) ?? 'auto'
+    const lang = /language-code=([\w-]+)|lang=([\w-]+)/.exec(ws.url())?.slice(1).find(Boolean) ?? (/assemblyai/.test(ws.url()) ? "live" : "auto")
     const s = { lang, opened: Date.now(), sent: [], results: [], closed: null }
     streams.push(s)
     mark('stream-open', { lang })
@@ -251,6 +257,8 @@ async function runCase(c) {
       turnEndMs: final ? final.sent - speechEnd : null, // …until the app decides she is done and asks the assistant
       replyMs: final?.received ? final.received - speechEnd : null, // …until the answer arrives
       voiceMs: spoke ? spoke.t - speechEnd : null, // …until the answer starts playing
+      soundMs: final?.received ? (log.find((e) => e.type === 'sound' && e.t >= final.received)?.t ?? NaN) - speechEnd || null : null, // …until her voice is really heard
+      replyToSoundMs: final?.received ? (log.find((e) => e.type === 'sound' && e.t >= final.received)?.t ?? NaN) - final.received || null : null,
       model: final?.ms?.model ?? null, polly: final?.ms?.voice ?? null,
     },
     pageNow, speechMs: info.speechTo * 1000 - info.speechFrom * 1000,
