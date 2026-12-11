@@ -7,7 +7,7 @@ import { calendarCategories } from '../data/categories.js'
 import useClock, { formatDate } from '../lib/useClock.js'
 import useUserData from '../lib/userData.js'
 import { signInWithGoogle } from '../lib/google.js'
-import { formatRelative, formatTime, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
+import { addDays, formatRelative, formatTime, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
 
 export default function Dashboard({ user }) {
   const now = useClock()
@@ -26,7 +26,15 @@ export default function Dashboard({ user }) {
 
   const upcoming = reminders.filter((r) => fromInputs(r.date, r.time) >= now)
   const nextReminder = upcoming[0]
-  const remindersToday = reminders.filter((r) => r.date === today).length
+  // The card counts what is still ahead: today's while any are left, then tomorrow's, then everything coming up
+  // (a reminder for tomorrow morning is not "1 today", and one that already went off no longer counts)
+  const aheadOn = (day) => upcoming.filter((r) => r.date === day).length
+  const tomorrow = toDateInput(addDays(now, 1))
+  const reminderCount = aheadOn(today)
+    ? { value: aheadOn(today), unit: 'today' }
+    : aheadOn(tomorrow)
+      ? { value: aheadOn(tomorrow), unit: 'tomorrow' }
+      : { value: upcoming.length, unit: upcoming.length ? 'upcoming' : 'today' }
 
   const stats = [
     {
@@ -59,8 +67,8 @@ export default function Dashboard({ user }) {
       id: 'reminders',
       label: 'Reminders',
       icon: 'bell',
-      value: String(remindersToday),
-      unit: 'today',
+      value: String(reminderCount.value),
+      unit: reminderCount.unit,
       highlight: nextReminder
         ? { text: formatRelative(fromInputs(nextReminder.date, nextReminder.time), now), tone: 'cyan' }
         : { text: 'None coming up', tone: 'slate' },
