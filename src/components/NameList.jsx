@@ -97,7 +97,12 @@ export default function NameList({ names = [], onAdd, onRemove, myEmail = '', on
           </button>
         </div>
         <p className="mt-1.5 text-sm text-tone-400">
-          {myPhone ? `“Text me a reminder…” goes to ${showPhone(myPhone)}.` : 'Save it once and just say “text me a reminder…”. Add a person’s number next to their name below to text them.'}
+          {myPhone ? `“Text me a reminder…” goes to ${showPhone(myPhone)}.` : 'Save it once and just say “text me a reminder…”.'}
+        </p>
+        <p className="mt-1.5 text-sm text-tone-500">
+          By saving your number you agree to receive the reminder text messages you ask Pamina for. Message and data rates may apply. Reply STOP to
+          any message to stop them, or HELP for help. To text someone else, add their number next to their name below, only if they agreed to receive
+          reminders by text.
         </p>
       </form>
       <p className="pb-3 text-sm text-tone-400">

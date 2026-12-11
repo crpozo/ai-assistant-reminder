@@ -119,6 +119,35 @@ assistant tells the user that text messages are not set up (nothing is promised 
 }
 ```
 
+### Step by step (AWS console of this account, region N. Virginia / us-east-1)
+
+1. **Permission.** IAM → Roles → `ceo-assistant-ai-access` → Add permissions → Create inline policy →
+   JSON → paste the statement above inside `"Statement": [ … ]` → name it `ReminderTextMessages`.
+2. **Number.** AWS End User Messaging → SMS → Phone numbers → Request originator → United States →
+   capability SMS → Toll-free → two-way off.
+3. **Registration** (same wizard, or Registrations → Create → US toll-free number registration),
+   associated with the number of step 2. Company name, address, tax ID, website and contact are the
+   business's own. Suggested answers for the rest:
+   - *Use case category:* Notifications (appointment reminders also fits).
+   - *Monthly volume:* the lowest band that covers real use (1,000 is plenty to start).
+   - *Use case details:* "Pamina is a personal assistant web app (heyreminders.com). A user asks the
+     assistant to remind them of something at a day and time and chooses to receive it by text
+     message. The app sends one short reminder text at that time to the user's own mobile number, or
+     to a person the user added who agreed to receive reminders. No marketing or promotional content."
+   - *Opt-in type:* Digital form (web form).
+   - *Opt-in description:* "The user types their mobile number in the 'Your phone' field of the app's
+     Dashboard. Under the field the app states: 'By saving your number you agree to receive the
+     reminder text messages you ask Pamina for. Message and data rates may apply. Reply STOP to any
+     message to stop them, or HELP for help.' No text is sent until the user asks the assistant for a
+     reminder by text and confirms the number read back to them."
+   - *Opt-in evidence:* a screenshot of that field on https://heyreminders.com/#/dashboard.
+   - *Message sample:* "Reminder from Pamina: Call the bank. Reply STOP to opt out."
+   - *Privacy policy and terms URLs:* required for new registrations; they must be pages published on
+     the website that mention text messages (what is sent, STOP/HELP, that numbers are not shared).
+4. **Out of the SMS sandbox.** While the account is in the sandbox it only texts verified numbers and
+   spends at most 1 USD a month: Support Center → Service limit increase → AWS End User Messaging SMS
+   → SMS Production Access, and Service Quotas → AWS End User Messaging → raise the monthly SMS spend.
+
 To check from outside: `GET /health?sms=1` on the API answers `"sms": { "ready": true }` when both
 are in place, or says which one is missing.
 
