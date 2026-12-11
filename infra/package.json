@@ -13,6 +13,7 @@
     "recover-config": "bash scripts/recover-config.sh"
   },
   "dependencies": {
+    "@aws-sdk/client-pinpoint-sms-voice-v2": "^3.1189.0",
     "aws-cdk-lib": "^2.278.0",
     "constructs": "^10.8.1"
   },

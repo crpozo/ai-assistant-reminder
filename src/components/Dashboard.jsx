@@ -125,7 +125,7 @@ export default function Dashboard({ user }) {
         <ReminderList reminders={reminders} onAdd={data.addReminder} onRemove={data.removeReminder} />
       </div>
 
-      <NameList names={data.names} onAdd={data.addName} onRemove={data.removeName} myEmail={data.myEmail} onSetMyEmail={data.setMyEmail} />
+      <NameList names={data.names} onAdd={data.addName} onRemove={data.removeName} myEmail={data.myEmail} onSetMyEmail={data.setMyEmail} myPhone={data.myPhone} onSetMyPhone={data.setMyPhone} />
     </section>
   )
 }

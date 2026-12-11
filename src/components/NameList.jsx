@@ -2,15 +2,26 @@ import { useState } from 'react'
 import GlassCard from './GlassCard.jsx'
 import { PlusIcon, UsersIcon, XIcon } from './Icons.jsx'
 import { inputClass, primaryBtn } from './forms.js'
+import { showPhone, toPhone } from '../lib/phone.js'
 
 // People, clients and companies she mentions, spelled her way: Pamina fixes them when speech recognition mishears them
-export default function NameList({ names = [], onAdd, onRemove, myEmail = '', onSetMyEmail }) {
+export default function NameList({ names = [], onAdd, onRemove, myEmail = '', onSetMyEmail, myPhone = '', onSetMyPhone }) {
   const [name, setName] = useState('')
   const [mine, setMine] = useState(myEmail)
   const mineValid = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(mine.trim())
   const saveMine = (e) => {
     e.preventDefault()
     if (mineValid || (!mine.trim() && myEmail)) onSetMyEmail?.(mine.trim())
+  }
+
+  const [phone, setPhone] = useState(() => showPhone(myPhone))
+  const phoneValid = Boolean(toPhone(phone))
+  const savePhone = (e) => {
+    e.preventDefault()
+    if (phoneValid || (!phone.trim() && myPhone)) {
+      onSetMyPhone?.(phone.trim())
+      setPhone(showPhone(toPhone(phone) ?? ''))
+    }
   }
 
   const submit = (e) => {
@@ -64,6 +75,29 @@ export default function NameList({ names = [], onAdd, onRemove, myEmail = '', on
         </div>
         <p className="mt-1.5 text-sm text-tone-400">
           {myEmail ? `“Email me a reminder…” goes to ${myEmail}.` : 'Save it once and just say “email me a reminder…”.'}
+        </p>
+      </form>
+      <form onSubmit={savePhone} className="pb-4">
+        <label htmlFor="my-phone" className="mb-1.5 block text-sm font-medium text-fg">
+          Your phone
+        </label>
+        <div className="flex gap-2">
+          <input
+            id="my-phone"
+            type="tel"
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder="+1 305 555 0123"
+            autoComplete="tel"
+            maxLength={24}
+            className={inputClass}
+          />
+          <button type="submit" disabled={phone.trim() ? !phoneValid || toPhone(phone) === myPhone : !myPhone} className={primaryBtn}>
+            {!phone.trim() && myPhone ? 'Clear' : 'Save'}
+          </button>
+        </div>
+        <p className="mt-1.5 text-sm text-tone-400">
+          {myPhone ? `“Text me a reminder…” goes to ${showPhone(myPhone)}.` : 'Save it once and just say “text me a reminder…”. Add a person’s number next to their name below to text them.'}
         </p>
       </form>
       <p className="pb-3 text-sm text-tone-400">

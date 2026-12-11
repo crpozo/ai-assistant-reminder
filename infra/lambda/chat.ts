@@ -10,6 +10,7 @@ import { type Action, check, EMAIL, knownAddresses, refsIn, REPEATS, repeatWords
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
+import { resolvePhone, smsReady, writtenPhone } from './sms'
 import { guestsOf, inviteGuests, isEvent } from './guests'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
@@ -105,6 +106,11 @@ When she says yes, call add_reminder again with the same fields and confirmed tr
 just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
 don't have their address, ask for it (and for what it should say, if she didn't tell you). Never say you can only remind her.
+Reminders by text message (SMS): only when she asks for a text ("por SMS", "por mensaje de texto", "mándame un mensaje de texto a las…", "text me at…",
+"text Carlos a reminder"), call add_reminder with phone (and no email): the number she said, in digits, or the person's name, or "me" for her own phone.
+It works like by email: it is NOT saved until she confirms. The tool gives you the number: read back the reminder, the day and time, and the number
+written in digits exactly as the tool gave it, and ask "¿Lo confirmo?" / "Should I set it?". When she says yes, call add_reminder again with the same
+fields and confirmed true. If the tool says text messages are not set up, tell her so in one sentence and offer the app or email instead.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 
@@ -286,7 +292,9 @@ async function askModel(
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
               inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message)
-            : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
+            : byText(call.name, call.input)
+              ? smsReminder(call.name ?? '', call.input, message, context, tz, spanishOut, replies[replies.length - 1])
+              : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )
     for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
@@ -571,8 +579,9 @@ const ALREADY =
  * "- [r1] Tomorrow 9:00 AM: Call mom (by email to x@y.z, id …)". `deleted`: refs this same request removes.
  */
 export function sameReminder(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
-  const input = (raw ?? {}) as { date?: unknown; email?: unknown; repeat?: unknown }
-  const email = typeof input.email === 'string' ? input.email.toLowerCase() : ''
+  const input = (raw ?? {}) as { date?: unknown; email?: unknown; phone?: unknown; repeat?: unknown }
+  // (one that goes by text message is told apart by its number)
+  const email = typeof input.email === 'string' ? input.email.toLowerCase() : typeof input.phone === 'string' ? `sms:${input.phone}` : ''
   return twins(raw, context, deleted).find((t) => {
     // One on the list that repeats already covers this day; a new one that repeats is not the same as one that comes once
     return t.to === email && (t.often === repeatWords(input.repeat, input.date) || (!!t.often && !input.repeat))
@@ -594,7 +603,8 @@ function twins(raw: unknown, context: string | undefined, deleted: string[]): { 
     const time = `${String((Number(m[2]) % 12) + (m[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${m[3]}`
     if (time !== input.time || !sameTitle(m[5], input.title)) continue
     const line = context.match(new RegExp(`^- \\[${m[1]}\\] .*$`, 'm'))?.[0] ?? ''
-    found.push({ ref: m[1], to: line.match(/\(by email to (\S+?)[,)]/)?.[1]?.toLowerCase() ?? '', often: line.match(/\(repeats ([^)]+)\)/)?.[1] ?? '' })
+    const text = line.match(/\(by text to (\+\d+)[,)]/)?.[1]
+    found.push({ ref: m[1], to: text ? `sms:${text}` : (line.match(/\(by email to (\S+?)[,)]/)?.[1]?.toLowerCase() ?? ''), often: line.match(/\(repeats ([^)]+)\)/)?.[1] ?? '' })
   }
   return found
 }
@@ -826,6 +836,87 @@ export async function emailReminder(
   } catch (err) {
     console.warn('Reminder email not scheduled', { name: (err as Error).name, message: (err as Error).message })
     return { error: 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }
+  }
+}
+
+/** Did the model ask for this reminder by text message? */
+const byText = (name: string | undefined, raw: unknown): boolean =>
+  name === 'add_reminder' && typeof (raw as { phone?: unknown } | undefined)?.phone === 'string' && Boolean((raw as { phone: string }).phone.trim())
+
+/**
+ * A reminder she wants by text message (SMS). Same care as by email: the number is read back to her and nothing
+ * is saved or scheduled before her yes. While text messages are not set up, she is told so: nothing is promised.
+ */
+export async function smsReminder(
+  name: string,
+  raw: unknown,
+  message: string,
+  context = '',
+  tz?: string,
+  spanish = languageOf(message) === 'es',
+  lastReply = '',
+  ready: () => Promise<{ ok: boolean }> = smsReady,
+  schedule: typeof scheduleReminderEmail = scheduleReminderEmail
+): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
+  const i = { ...((raw ?? {}) as Record<string, unknown>) }
+  if (!byText(name, raw)) return undefined
+  delete i.email
+  if (!(await ready()).ok) {
+    return {
+      error:
+        'Not saved: text messages are not set up yet (the phone number that sends them is still being approved). Tell her that in one short sentence and offer the reminder in the app or by email instead. Do not say it was saved.',
+    }
+  }
+  const zone = timeZone(tz)
+  const found = resolvePhone(i.phone, context, zone)
+  if (!found.phone) {
+    return {
+      error: found.mine
+        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Ask her for her number, digit by digit, with the area code (she can also save it under "Your phone" on the Dashboard). Do not ask anything else.'
+        : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code (or to add the person with their number to "Names and emails" on the Dashboard). Do not say any number you were not given.`,
+    }
+  }
+  if (found.mine) i.mine = true
+  else delete i.mine
+  // The day and time she will hear read back are the ones that get saved
+  if (typeof i.date === 'string' && typeof i.time === 'string') {
+    const action: Action = { name, input: { ...i } }
+    fixWeekday(action, message, context)
+    fixHalfDay(action, message, context)
+    fixPast(action, context)
+    Object.assign(i, { date: action.input.date, time: action.input.time })
+  }
+  const written = writtenPhone(found.phone)
+  // Her yes only counts as the answer to the read-back of this number
+  const no = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
+  const yes =
+    message.split(/\s+/).length <= 8 &&
+    /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message)
+  const readBack = /\?\s*$/.test(lastReply) && lastReply.replace(/\D/g, '').includes(found.phone.slice(-4))
+  // (a "no" in her answer never sends a text, whatever the model made of it)
+  if (!readBack || no || !(i.confirmed === true || yes)) {
+    return {
+      error: `Not saved yet: she must confirm first. The number is ${written}. Read back in one or two short sentences what you will text, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)}, ` : ''}the day and time, and the number written in digits exactly like this: ${written}. Then ask ${spanish ? '"¿Lo confirmo?"' : '"Should I set it?"'} When she says yes, call add_reminder again with the same fields, phone "${found.phone}" and confirmed true.`,
+    }
+  }
+  if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
+  if (!ANOTHER.test(message) && sameReminder({ ...i, phone: found.phone }, context)) return { error: ALREADY }
+  try {
+    const emailId = await schedule({
+      to: '',
+      phone: found.phone,
+      title: i.title.trim().slice(0, 140),
+      note: typeof i.note === 'string' ? i.note.trim().slice(0, 200) : undefined,
+      date: i.date,
+      time: i.time,
+      tz: zone,
+      spanish,
+      ...(REPEATS.includes(i.repeat as string) ? { repeat: i.repeat as string } : {}),
+    })
+    return { input: { ...i, phone: found.phone, emailId } }
+  } catch (err) {
+    console.warn('Reminder text not scheduled', { name: (err as Error).name, message: (err as Error).message })
+    return { error: 'The text message could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }
   }
 }
 

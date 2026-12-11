@@ -99,3 +99,26 @@ Pay per use only, with no fixed monthly charge.
 
 When the app account gets Bedrock access, delete the role `ceo-assistant-ai-access` in <AI_ACCOUNT_ID>.
 The backend switches to its own account with a one-line config change.
+
+## Text messages (SMS) for reminders
+
+Reminders by text message go out from this same account with AWS End User Messaging (region
+**us-east-1**), through the same role. Two things are needed here, and until both are in place the
+assistant tells the user that text messages are not set up (nothing is promised or lost):
+
+1. **A phone number that sends SMS**, in status *Active*, in us-east-1. For recipients in the United
+   States that is a toll-free number with its registration approved (or a 10DLC number).
+2. **This extra statement in the role's permissions policy:**
+
+```json
+{
+  "Sid": "ReminderTextMessages",
+  "Effect": "Allow",
+  "Action": ["sms-voice:SendTextMessage", "sms-voice:DescribePhoneNumbers"],
+  "Resource": "*"
+}
+```
+
+To check from outside: `GET /health?sms=1` on the API answers `"sms": { "ready": true }` when both
+are in place, or says which one is missing.
+

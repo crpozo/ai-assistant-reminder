@@ -2,9 +2,10 @@
 // Items get short refs ([e1] events, [t1] tasks, [r1] reminders, [m1] memories) so the model can point at them;
 // the refs map back to real ids only for this one request.
 import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, repeatLabel, repeatsOn, startOfDay, toDateInput, toTimeInput } from './date.js'
+import { showPhone } from './phone.js'
 
 
-export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '', google = null }) {
+export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '', myPhone = '', google = null }) {
   const refs = {}
   const today = toDateInput(now)
   const ref = (prefix, list) => list.map((item, i) => ((refs[`${prefix}${i + 1}`] = item.id), `[${prefix}${i + 1}]`))
@@ -35,7 +36,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     .slice(0, 20)
   const remRefs = ref('r', rems)
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
   )
 
   const mems = memories.slice(-30)
@@ -80,6 +81,8 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     /@/.test(me)
       ? `Her own email (for reminders or emails to herself): ${me}`
       : 'Her own email: not saved yet. The first time she wants an email to herself, ask for her address, or she can type it under "Your email" on the Dashboard.',
+    // Her own number, for "text me a reminder" (only said when she saved one)
+    ...(/^\+\d{8,15}$/.test(myPhone) ? [`Her own phone (for text messages to herself): ${myPhone}`] : []),
     // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them
     ...(names.length
       ? [
@@ -145,11 +148,11 @@ export function applyActions(actions = [], refs = {}, data) {
         data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
         notes.push(`Task added · ${i.title}`)
       } else if (name === 'add_reminder') {
-        const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : {}
+        const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : i.phone && i.emailId ? { phone: i.phone, emailId: i.emailId } : {}
         const repeat = isRepeat(i.repeat) ? { repeat: i.repeat } : {}
         data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail })
         notes.push(
-          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? ` · email to ${i.email}` : ''}`
+          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · email to ${i.email}` : ` · text to ${showPhone(i.phone)}`) : ''}`
         )
       } else if (name === 'complete_task') {
         const id = refs[i.ref]

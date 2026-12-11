@@ -4,12 +4,14 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import { cancelReminderEmail } from './api.js'
 import { fromInputs, isRepeat, nextRepeat } from './date.js'
+import { toPhone } from './phone.js'
 import useGoogle, { addGoogleEvent, dropEvent, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
 // myEmail: her own address, for reminders by email (there is no sign-in email yet)
-const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [], myEmail: '' }
+// myPhone: her own number (+13055550123), for reminders by text message
+const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [], myEmail: '', myPhone: '' }
 const key = (email) => `ceo-assistant:data:${(email || 'guest').toLowerCase()}`
 const listeners = new Set()
 const cache = new Map() // email -> parsed data (stable reference between changes)
@@ -122,6 +124,8 @@ export default function useUserData(email) {
 
   const setMyEmail = useCallback((address) => change((d) => ({ ...d, myEmail: (address ?? '').trim().toLowerCase() })), [change])
 
+  const setMyPhone = useCallback((phone) => change((d) => ({ ...d, myPhone: toPhone(phone) ?? '' })), [change])
+
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
   // Signed in with Google: the calendar is Google's, and her address is the one she signed in with
@@ -151,6 +155,7 @@ export default function useUserData(email) {
     addName,
     removeName,
     setMyEmail,
+    setMyPhone,
     clearAll,
   }
 }

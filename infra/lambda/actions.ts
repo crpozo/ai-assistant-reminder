@@ -64,7 +64,8 @@ export const TOOLS: Tool[] = [
   spec(
     'add_reminder',
     'Remind the user of something at a given day and time. When she wants it by email ("por correo", "send me an email"), ' +
-      'also give email: the reminder is then emailed at that time, after she confirms the address.',
+      'also give email: the reminder is then emailed at that time, after she confirms the address. When she wants it by text message ' +
+      '("por SMS", "por mensaje de texto", "text me", "text Carlos"), give phone instead: it is texted at that time, after she confirms the number.',
     {
       title: { type: 'string' },
       date: DATE,
@@ -83,13 +84,19 @@ export const TOOLS: Tool[] = [
           'Only when she wants the reminder by email: the address exactly as she said it (even garbled, like "ana arroba empresa punto e c"), ' +
           'or just the name of the person if she said a name ("a Carlos"). Never invent one.',
       },
+      phone: {
+        type: 'string',
+        description:
+          'Only when she wants the reminder by text message (SMS): the phone number she said, in digits ("3055550123"), ' +
+          'or the name of the person ("Carlos"), or "me" for her own phone. Never invent a number.',
+      },
       mine: {
         type: 'boolean',
         description: 'true when the email is her own address (she said "my email is…", "send it to me").',
       },
       confirmed: {
         type: 'boolean',
-        description: 'true only when calling it again after she said yes to your read-back of this emailed reminder.',
+        description: 'true only when calling it again after she said yes to your read-back of this emailed or texted reminder.',
       },
     },
     ['title', 'date', 'time']
@@ -342,13 +349,20 @@ export function check(
       if (!title || !isDate(i.date) || !isTime(i.time)) return { error: 'Ask the user what day and time to remind them.' }
       // email: already resolved to a checked address by the caller (see address.ts)
       const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
-      const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
+      // phone: by text message instead, already resolved to a whole number and confirmed (see sms.ts)
+      const phone = !email && typeof i.phone === 'string' && /^\+\d{8,15}$/.test(i.phone) ? i.phone : undefined
+      const emailId = (email || phone) && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
       const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
-      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...(emailId ? { email, emailId, ...(i.mine === true ? { mine: true } : {}) } : {}) }
+      const sent = emailId ? { ...(email ? { email } : { phone }), emailId, ...(i.mine === true ? { mine: true } : {}) } : {}
+      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
       return {
         action: { name, input },
-        note: emailId ? `Saved. The email will go to ${email} at that time.${again} Confirm it in one short sentence.` : repeat ? `Saved.${again}` : undefined,
+        note: emailId
+          ? `Saved. The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${again} Confirm it in one short sentence.`
+          : repeat
+            ? `Saved.${again}`
+            : undefined,
       }
     }
     case 'set_timer': {
