@@ -41,8 +41,10 @@ export const TOOLS: Tool[] = [
         type: 'array',
         items: { type: 'string' },
         description:
-          'Only when she wants people invited ("invita a Carlos y a Ana", "with Ana, send her the invite"): each person\'s name as she said it, ' +
-          'or the address words exactly as heard ("ana arroba empresa punto e c"). Never invent an address. Omit when she only mentions who the meeting is with.',
+          'The people she wants invited ("invita a Carlos y a Ana") and, when Google Calendar is connected, the person or people the meeting is with ' +
+          '("reunión con Renate", "meeting with Ana and Luis"): each person\'s name as she said it, or the address words exactly as heard ' +
+          '("ana arroba empresa punto e c"). Never invent an address. Omit for a team, a company or a group ("con marketing", "with the board"), ' +
+          'and when she says not to invite them.',
       },
       meet: { type: 'boolean', description: 'true when she wants a video call link ("con enlace de Meet", "a video call", "virtual").' },
       confirmed: { type: 'boolean', description: 'true only when calling it again after she said yes to your read-back of the guests.' },

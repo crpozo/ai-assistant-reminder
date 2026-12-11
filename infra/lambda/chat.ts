@@ -66,6 +66,11 @@ For today, an hour that already passed means the next time it comes: this evenin
 If she names today's weekday ("el jueves", on a Thursday) and that hour already passed, she means next week's: add it and say the date, don't ask.
 Never ask about a task's priority or due date, and never mention its priority: add it right away (medium unless it sounds urgent).
 To move an event, delete it and add it again at the new time.
+A meeting with somebody she names ("reunión con Renate mañana a las nueve", "a meeting with Ana and Luis"), when Google Calendar is connected: put
+them in add_event guests so they get the invitation. The tool finds the address she saved for that person or tells you to ask her for it; she confirms before
+anything is sent. If she doesn't want them invited, call add_event without guests.
+If she asks for a meeting and to be reminded of it ("…at 9 AM. Remind me.", "y recuérdamelo"), also call add_reminder with the meeting's title, day and
+start time, and confirm both in one sentence: never tell her you added no reminder.
 To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
 [r1] ref and add_reminder with the new day and time in the same turn: never just say the new time.
 Reminders can repeat: "todos los días a las siete", "every day at 7" is add_reminder with repeat daily; "de lunes a viernes", "every weekday" is weekdays;
@@ -278,7 +283,7 @@ async function askModel(
           ? sendReminderNow(context, tz, spanishOut)
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
-              inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)))
+              inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message)
             : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )

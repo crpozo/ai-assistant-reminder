@@ -23,12 +23,16 @@ export function isEvent(context: string, ref: string, title: string): boolean {
   return Boolean(t) && eventsIn(context).some((e) => e.ref === ref && (e.title === t || e.title.startsWith(`${t} `)))
 }
 
+// She asked for an invitation in so many words ("invita a Carlos", "send her the invite", "mándale la invitación")
+const INVITE = /invit|convoc/i
+
 /**
  * For add_event with guests. Returns the input with the guests as addresses once she confirmed,
  * an error for the model to act on (ask, read back), or undefined when there are no guests.
  * `lastReply`: what the assistant said just before; a confirmation only counts as the answer to a question.
  * `moving`: refs of the events deleted in this same answer. "Move it to five" is delete + add of the same
  * meeting: the people already invited to it stay invited without asking again.
+ * `message`: what she just said.
  */
 export async function inviteGuests(
   name: string,
@@ -36,7 +40,8 @@ export async function inviteGuests(
   context = '',
   spanish = false,
   lastReply = '',
-  moving: string[] = []
+  moving: string[] = [],
+  message = ''
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   if (name !== 'add_event') return undefined
   const i = (raw ?? {}) as Record<string, unknown>
@@ -49,6 +54,8 @@ export async function inviteGuests(
   const basics = check(name, rest, refsIn(context), context)
   if (!basics.action) return { error: basics.error ?? 'Failed' }
   if (!GOOGLE_ON.test(context)) {
+    // "Meeting with Renate" without Google: nobody can be invited, so it is just saved, as before
+    if (!INVITE.test(message)) return undefined
     return {
       error:
         'She is not signed in with Google, so invitations cannot be sent. Tell her that in one sentence, and that she can sign in with Google on the Dashboard; offer to put the meeting on her calendar without inviting anyone (then call add_event without guests).',
@@ -58,7 +65,7 @@ export async function inviteGuests(
   const unknown = asked.filter((_, n) => !found[n].sure || !found[n].address)
   if (unknown.length) {
     return {
-      error: `Not saved. There is no email address for: ${unknown.join(', ')}. Ask her in one short question for the address (said slowly, with "${spanish ? 'arroba' : 'at'}" and "${spanish ? 'punto' : 'dot'}"), or to add the person to "Names and emails" on the Dashboard. Do not say any address you were not given.`,
+      error: `Not saved. There is no email address for: ${unknown.join(', ')}. Ask her in one short question for the address (said slowly, with "${spanish ? 'arroba' : 'at'}" and "${spanish ? 'punto' : 'dot'}"), or to add the person to "Names and emails" on the Dashboard. Do not say any address you were not given. If she answers that she doesn't want to invite them ("no", "sin invitar", "just put it on my calendar"), call add_event again without guests.`,
     }
   }
   const guests = [...new Set(found.map((f) => (f.address as string).toLowerCase()))]
@@ -74,7 +81,7 @@ export async function inviteGuests(
     // People from her list are named; an address she dictated is said back so she can check it by ear
     const who = asked.map((g, n) => (/@|arroba|\bat\b/i.test(g) ? spokenAddress(guests[n] ?? '', spanish) : g)).join(', ')
     return {
-      error: `Not saved yet: inviting people sends them an email, so she must confirm first. Read back in one or two short sentences the meeting, its day and time, and who will be invited (${who})${i.meet === true ? ', and that it will have a Google Meet link' : ''}. Then ask if you should send the invitations. When she says yes, call ${moving.length ? `delete_item with ref ${moving[0]} and ` : ''}add_event again with the same fields, guests ${JSON.stringify(guests)} and confirmed true.${moving.length ? ' The meeting has NOT been moved yet: do not say it was.' : ''}`,
+      error: `Not saved yet: inviting people sends them an email, so she must confirm first. Read back in one or two short sentences the meeting, its day and time, and who will be invited (${who})${i.meet === true ? ', and that it will have a Google Meet link' : ''}. Then ask if you should send the invitations. When she says yes, call ${moving.length ? `delete_item with ref ${moving[0]} and ` : ''}add_event again with the same fields, guests ${JSON.stringify(guests)} and confirmed true. If she says not to invite them, call add_event again without guests.${moving.length ? ' The meeting has NOT been moved yet: do not say it was.' : ''}`,
     }
   }
   return { input: { ...i, guests } }
