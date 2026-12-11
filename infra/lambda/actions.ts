@@ -15,6 +15,16 @@ const spec = (name: string, description: string, properties: Record<string, any>
   toolSpec: { name, description, inputSchema: { json: { type: 'object', properties, required } } },
 })
 
+// Reminders that come again and again
+export const REPEATS = ['daily', 'weekdays', 'weekly']
+/** "every day", "Monday to Friday", "every Friday" (the weekday of its first day), as the app's list says it. */
+export function repeatWords(repeat: unknown, date: unknown): string {
+  if (repeat === 'daily') return 'every day'
+  if (repeat === 'weekdays') return 'Monday to Friday'
+  if (repeat !== 'weekly' || typeof date !== 'string') return ''
+  return `every ${new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`
+}
+
 export const TOOLS: Tool[] = [
   spec(
     'add_event',
@@ -58,6 +68,13 @@ export const TOOLS: Tool[] = [
       date: DATE,
       time: TIME,
       note: { type: 'string' },
+      repeat: {
+        type: 'string',
+        enum: ['daily', 'weekdays', 'weekly'],
+        description:
+          'Only when she wants it again and again: daily ("todos los días", "every day"), weekdays ("de lunes a viernes", "every weekday") or weekly ' +
+          '("cada lunes", "every Monday"). date is then the first day it comes (for weekly, the next such weekday). Leave it out for a reminder that comes once.',
+      },
       email: {
         type: 'string',
         description:
@@ -324,8 +341,13 @@ export function check(
       // email: already resolved to a checked address by the caller (see address.ts)
       const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
       const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
-      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(emailId ? { email, emailId, ...(i.mine === true ? { mine: true } : {}) } : {}) }
-      return { action: { name, input }, note: emailId ? `Saved. The email will go to ${email} at that time. Confirm it in one short sentence.` : undefined }
+      const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
+      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...(emailId ? { email, emailId, ...(i.mine === true ? { mine: true } : {}) } : {}) }
+      const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
+      return {
+        action: { name, input },
+        note: emailId ? `Saved. The email will go to ${email} at that time.${again} Confirm it in one short sentence.` : repeat ? `Saved.${again}` : undefined,
+      }
     }
     case 'set_timer': {
       const secs = Math.round((Number(i.minutes) || 0) * 60 + (Number(i.seconds) || 0))

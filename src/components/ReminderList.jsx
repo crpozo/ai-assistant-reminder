@@ -2,7 +2,7 @@ import { useState } from 'react'
 import GlassCard from './GlassCard.jsx'
 import { BellIcon, PlusIcon, XIcon } from './Icons.jsx'
 import { addLink, deleteBtn, ghostBtn, inputClass, primaryBtn } from './forms.js'
-import { formatDay, formatTime, fromInputs, toDateInput, toTimeInput } from '../lib/date.js'
+import { formatDay, formatTime, fromInputs, isRepeat, repeatLabel, toDateInput, toTimeInput } from '../lib/date.js'
 
 // Next full hour, as the default time for a new reminder
 const nextHour = () => {
@@ -16,11 +16,12 @@ function AddReminderForm({ onAdd, onClose }) {
   const [date, setDate] = useState(() => toDateInput(nextHour()))
   const [time, setTime] = useState(() => toTimeInput(nextHour()))
   const [detail, setDetail] = useState('')
+  const [repeat, setRepeat] = useState('')
 
   const submit = (e) => {
     e.preventDefault()
     if (!title.trim() || !date || !time) return
-    onAdd({ title: title.trim(), date, time, detail: detail.trim() })
+    onAdd({ title: title.trim(), date, time, detail: detail.trim(), ...(repeat ? { repeat } : {}) })
     setTitle('')
     setDetail('')
   }
@@ -38,6 +39,12 @@ function AddReminderForm({ onAdd, onClose }) {
       />
       <input type="date" value={date} onChange={(e) => setDate(e.target.value)} aria-label="Date" className={inputClass} />
       <input type="time" value={time} onChange={(e) => setTime(e.target.value)} aria-label="Time" className={inputClass} />
+      <select value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Repeat" className={`${inputClass} col-span-2`}>
+        <option value="">Doesn't repeat</option>
+        <option value="daily">Every day</option>
+        <option value="weekdays">Monday to Friday</option>
+        <option value="weekly">Every week</option>
+      </select>
       <input
         value={detail}
         onChange={(e) => setDetail(e.target.value)}
@@ -91,6 +98,7 @@ export default function ReminderList({ reminders, onAdd, onRemove }) {
                 <div className="min-w-0 flex-1">
                   <p className={`line-clamp-2 text-[15px] font-semibold ${past ? 'text-tone-400' : 'text-fg'}`}>{r.title}</p>
                   {r.detail && <p className="mt-0.5 text-sm text-tone-400">{r.detail}</p>}
+                  {isRepeat(r.repeat) && <p className="mt-0.5 text-sm text-tone-400">{repeatLabel(r.repeat, r.date)}</p>}
                   {r.email && <p className="mt-0.5 text-sm text-tone-400">Email to {r.email}</p>}
                 </div>
                 <button type="button" onClick={() => onRemove(r.id)} aria-label={`Delete ${r.title}`} className={deleteBtn}>

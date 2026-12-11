@@ -3,6 +3,7 @@
 // then the events are her Google Calendar (see google.js), the same on every device.
 import { useCallback, useSyncExternalStore } from 'react'
 import { cancelReminderEmail } from './api.js'
+import { fromInputs, isRepeat, nextRepeat } from './date.js'
 import useGoogle, { addGoogleEvent, dropEvent, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
@@ -71,7 +72,15 @@ export default function useUserData(email) {
   const removeTask = useCallback((id) => change((d) => ({ ...d, tasks: d.tasks.filter((t) => t.id !== id) })), [change])
 
   const addReminder = useCallback(
-    (r) => change((d) => ({ ...d, reminders: [...d.reminders, { id: newId(), ...r }].sort(byTime) })),
+    (r) => {
+      // One that repeats Monday to Friday never starts on a weekend
+      const first = isRepeat(r.repeat) ? { ...r, date: nextRepeat(r, new Date(fromInputs(r.date, r.time).getTime() - 1)) } : r
+      change((d) => ({ ...d, reminders: [...d.reminders, { id: newId(), ...first }].sort(byTime) }))
+    },
+    [change]
+  )
+  const updateReminder = useCallback(
+    (id, patch) => change((d) => ({ ...d, reminders: d.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)).sort(byTime) })),
     [change]
   )
   const removeReminder = useCallback(
@@ -135,6 +144,7 @@ export default function useUserData(email) {
     updateTask,
     removeTask,
     addReminder,
+    updateReminder,
     removeReminder,
     addMemory,
     removeMemory,

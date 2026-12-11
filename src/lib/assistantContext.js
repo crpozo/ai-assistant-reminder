@@ -1,7 +1,7 @@
 // What the assistant knows about the user's day, and how its actions change the dashboard.
 // Items get short refs ([e1] events, [t1] tasks, [r1] reminders, [m1] memories) so the model can point at them;
 // the refs map back to real ids only for this one request.
-import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isSameDay, startOfDay, toDateInput, toTimeInput } from './date.js'
+import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, repeatLabel, repeatsOn, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 
 export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '', google = null }) {
@@ -28,10 +28,14 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
       })`
   )
 
-  const rems = reminders.filter((r) => fromInputs(r.date, r.time) >= now).slice(0, 20)
+  // One that repeats is listed at its next time
+  const rems = reminders
+    .map((r) => (isRepeat(r.repeat) ? { ...r, date: nextRepeat(r, new Date(now.getTime() - 1)) } : r))
+    .filter((r) => fromInputs(r.date, r.time) >= now)
+    .slice(0, 20)
   const remRefs = ref('r', rems)
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
   )
 
   const mems = memories.slice(-30)
@@ -43,7 +47,15 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const onDay = {}
   const put = (date, line) => (onDay[date] ??= []).push(line)
   evs.forEach((e, i) => put(toDateInput(e.start), `${evRefs[i]} ${e.allDay ? 'all day' : `${clock(e.start)}–${clock(e.end)}`} ${e.title}`))
-  rems.forEach((r, i) => put(r.date, `reminder ${remRefs[i]} ${clock(fromInputs(r.date, r.time))} ${r.title}`))
+  rems.forEach((r, i) => {
+    const line = `reminder ${remRefs[i]} ${clock(fromInputs(r.date, r.time))} ${r.title}`
+    if (!isRepeat(r.repeat)) return put(r.date, line)
+    // every day it comes in the days listed below
+    for (let n = 0; n < 8; n++) {
+      const day = toDateInput(addDays(startOfDay(now), n))
+      if (repeatsOn(r, day)) put(day, line)
+    }
+  })
   const days = Array.from({ length: 8 }, (_, i) => {
     const d = addDays(startOfDay(now), i)
     const spelled = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
@@ -134,8 +146,11 @@ export function applyActions(actions = [], refs = {}, data) {
         notes.push(`Task added · ${i.title}`)
       } else if (name === 'add_reminder') {
         const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : {}
-        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...byEmail })
-        notes.push(`Reminder set · ${i.title}, ${formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? ` · email to ${i.email}` : ''}`)
+        const repeat = isRepeat(i.repeat) ? { repeat: i.repeat } : {}
+        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail })
+        notes.push(
+          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? ` · email to ${i.email}` : ''}`
+        )
       } else if (name === 'complete_task') {
         const id = refs[i.ref]
         const task = data.tasks.find((t) => t.id === id)

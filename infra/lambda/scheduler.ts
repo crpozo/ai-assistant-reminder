@@ -18,6 +18,32 @@ export interface EmailReminder {
   time: string // HH:MM, her local time
   tz: string // IANA time zone, e.g. America/Guayaquil
   spanish: boolean
+  repeat?: string // daily | weekdays | weekly: it goes out again and again, from `date` on
+}
+
+const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
+
+/** The moment (UTC) a day and time on her clock happen. */
+export function instantOf(date: string, time: string, tz: string): Date {
+  const guess = new Date(`${date}T${time}:00Z`)
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      .formatToParts(guess)
+      .map((x) => [x.type, Number(x.value)])
+  )
+  const shown = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) // her clock at `guess`
+  return new Date(guess.getTime() - (shown - guess.getTime()))
+}
+
+/** When it goes out: once ("at(…)"), or again and again (a cron expression on her clock, from its first day on). */
+export function scheduleOf(r: Pick<EmailReminder, 'date' | 'time' | 'tz' | 'repeat'>, now = new Date()): { expression: string; start?: Date } {
+  const [h, m] = r.time.split(':').map(Number)
+  const days =
+    r.repeat === 'daily' ? '* * ?' : r.repeat === 'weekdays' ? '? * MON-FRI' : r.repeat === 'weekly' ? `? * ${DAYS[new Date(`${r.date}T12:00:00Z`).getUTCDay()]}` : ''
+  if (!days) return { expression: `at(${r.date}T${r.time}:00)` }
+  // Not before its first day (a minute early, so that first time is included; never in the past)
+  const first = instantOf(r.date, r.time, r.tz).getTime() - 60_000
+  return { expression: `cron(${m} ${h} ${days} *)`, start: first > now.getTime() + 60_000 ? new Date(first) : undefined }
 }
 
 /** A time zone name AWS and the browser both understand, or New York (the client's) when it isn't one. */
@@ -39,13 +65,16 @@ export async function scheduleReminderEmail(r: EmailReminder): Promise<string> {
   const account = ROLE?.split(':')[4]
   if (!ROLE || !fn || !account) throw new Error('Reminder emails are not set up')
   const id = `pamina-${randomUUID()}`
+  const when = scheduleOf(r)
   await scheduler.send(
     new CreateScheduleCommand({
       Name: id,
-      ScheduleExpression: `at(${r.date}T${r.time}:00)`,
+      ScheduleExpression: when.expression,
       ScheduleExpressionTimezone: r.tz,
+      ...(when.start ? { StartDate: when.start } : {}),
       FlexibleTimeWindow: { Mode: 'OFF' },
-      ActionAfterCompletion: 'DELETE',
+      // one that repeats stays until she deletes the reminder
+      ActionAfterCompletion: r.repeat ? 'NONE' : 'DELETE',
       Target: {
         Arn: `arn:aws:lambda:${process.env.AWS_REGION}:${account}:function:${fn}`,
         RoleArn: ROLE,
@@ -77,8 +106,15 @@ export async function sendReminderEmail(r: EmailReminder): Promise<void> {
     timeZone: 'UTC',
   })
   const note = r.note ? `\n${r.note}\n` : ''
+  // One that repeats: how often and at what time (the day it was first set for says nothing about today)
+  const hour = new Date(`2000-01-01T${r.time}:00Z`).toLocaleTimeString(r.spanish ? 'es' : 'en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })
+  const day = new Date(`${r.date}T12:00:00Z`).toLocaleDateString(r.spanish ? 'es' : 'en-US', { weekday: 'long', timeZone: 'UTC' })
+  const often = r.spanish
+    ? { daily: 'todos los días', weekdays: 'de lunes a viernes', weekly: `cada ${day}` }[r.repeat ?? '']
+    : { daily: 'every day', weekdays: 'Monday to Friday', weekly: `every ${day}` }[r.repeat ?? '']
+  const set = often ? (r.spanish ? `Se repite ${often} a las ${hour}.` : `It repeats ${often} at ${hour}.`) : r.spanish ? `Programado para el ${when}.` : `Set for ${when}.`
   const body = r.spanish
-    ? `Hola,\n\nEste es tu recordatorio:\n\n${r.title}\n${note}\nProgramado para el ${when}.\n\nPamina`
-    : `Hi,\n\nThis is your reminder:\n\n${r.title}\n${note}\nSet for ${when}.\n\nPamina`
+    ? `Hola,\n\nEste es tu recordatorio:\n\n${r.title}\n${note}\n${set}\n\nPamina`
+    : `Hi,\n\nThis is your reminder:\n\n${r.title}\n${note}\n${set}\n\nPamina`
   await sendMail({ to: r.to, subject: `${r.spanish ? 'Recordatorio' : 'Reminder'}: ${r.title}`, body })
 }

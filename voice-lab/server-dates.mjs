@@ -5,8 +5,14 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 const src = readFileSync(process.argv[2] ?? new URL('../infra/lambda/chat.ts', import.meta.url), 'utf8')
 const part = src.slice(src.indexOf('const WEEKDAYS'), src.indexOf('// She asked to send an email straight away'))
-const js = stripTypeScriptTypes(part.replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder }'
-const { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder } = new Function(js)()
+// (how often a reminder repeats comes from actions.ts, and when its email goes out from scheduler.ts)
+const file = (name) => readFileSync(new URL(`../infra/lambda/${name}`, import.meta.url), 'utf8')
+const acts = file('actions.ts')
+const repeats = acts.slice(acts.indexOf('// Reminders that come again and again'), acts.indexOf('export const TOOLS'))
+const sched = file('scheduler.ts')
+const when = sched.slice(sched.indexOf('const DAYS ='), sched.indexOf('/** Schedules the email'))
+const js = stripTypeScriptTypes((repeats + part + when).replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder, madeRepeating, scheduleOf, instantOf }'
+const { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder, madeRepeating, scheduleOf, instantOf } = new Function(js)()
 const ctx = 'Current time: Wednesday (2026-12-09 10:00)'
 const run = (message, date, name = 'add_reminder') => { const a = { name, input: { date } }; fixWeekday(a, message, ctx); return a.input.date }
 const cases = [
@@ -151,4 +157,40 @@ const twins = [
   [{ title: 'pagar la luz', date: '2026-12-11', time: '15:00' }, [], undefined],
 ]
 for (const [input, gone, want] of twins) { const got = sameReminder(input, onList, gone); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'ya está →', got, `(esperado ${want})`, '|', JSON.stringify(input)) }
+
+// Reminders that repeat
+const often = `Current time: Thursday, December 10, 8:00 PM (2026-12-10 20:00).
+Reminders:
+- [r1] Tomorrow 7:00 AM: Sacar la basura (repeats every day)
+- [r2] Tomorrow 9:00 AM: Enviar el informe (repeats every Friday) (by email to carlos@mindfultech.ec, id pamina-11111111-2222-3333-4444-555555555555)
+- [r3] Tomorrow 3:00 PM: Llamar a mi mamá
+Days:
+- Friday, December 11 (tomorrow) = 2026-12-11: reminder [r1] 7:00 AM Sacar la basura; reminder [r2] 9:00 AM Enviar el informe; reminder [r3] 3:00 PM Llamar a mi mamá
+- Saturday, December 12 = 2026-12-12: reminder [r1] 7:00 AM Sacar la basura`
+const again = [
+  ['sameReminder', { title: 'Sacar la basura', date: '2026-12-11', time: '07:00', repeat: 'daily' }, 'r1'],
+  ['sameReminder', { title: 'Sacar la basura', date: '2026-12-12', time: '07:00' }, 'r1'], // the daily one already covers Saturday
+  ['sameReminder', { title: 'Sacar la basura', date: '2026-12-11', time: '07:00', repeat: 'weekdays' }, undefined], // another rhythm
+  ['sameReminder', { title: 'Enviar el informe', date: '2026-12-11', time: '09:00', repeat: 'weekly', email: 'carlos@mindfultech.ec' }, 'r2'],
+  ['sameReminder', { title: 'Llamar a mi mamá', date: '2026-12-11', time: '15:00', repeat: 'daily' }, undefined], // the one that comes once is not it…
+  ['madeRepeating', { title: 'Llamar a mi mamá', date: '2026-12-11', time: '15:00', repeat: 'daily' }, 'r3'], // …it gives way to it
+  ['madeRepeating', { title: 'Llamar a mi mamá', date: '2026-12-11', time: '15:00' }, undefined],
+  ['madeRepeating', { title: 'Sacar la basura', date: '2026-12-11', time: '07:00', repeat: 'weekdays' }, undefined],
+  ['madeRepeating', { title: 'Pagar la luz', date: '2026-12-11', time: '15:00', repeat: 'daily' }, undefined],
+]
+for (const [fn, input, want] of again) { const got = (fn === 'sameReminder' ? sameReminder : madeRepeating)(input, often, []); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', fn, '→', got, `(esperado ${want})`, '|', JSON.stringify(input)) }
+
+// When a reminder's email goes out
+const at = new Date('2026-12-10T12:00:00Z')
+const outs = [
+  [{ date: '2026-12-11', time: '07:00', tz: 'America/Guayaquil' }, 'at(2026-12-11T07:00:00)', undefined],
+  [{ date: '2026-12-11', time: '07:00', tz: 'America/Guayaquil', repeat: 'daily' }, 'cron(0 7 * * ? *)', '2026-12-11T11:59:00.000Z'],
+  [{ date: '2026-12-11', time: '19:30', tz: 'America/New_York', repeat: 'weekdays' }, 'cron(30 19 ? * MON-FRI *)', '2026-12-12T00:29:00.000Z'],
+  [{ date: '2026-12-14', time: '09:05', tz: 'Europe/Madrid', repeat: 'weekly' }, 'cron(5 9 ? * MON *)', '2026-12-14T08:04:00.000Z'],
+  [{ date: '2026-12-10', time: '07:00', tz: 'America/Guayaquil', repeat: 'daily' }, 'cron(0 7 * * ? *)', undefined], // its first time is now: no start date in the past
+]
+for (const [r, expression, start] of outs) { const got = scheduleOf(r, at); const good = got.expression === expression && got.start?.toISOString() === start; if (!good) bad++; console.log(good ? 'ok  ' : 'FAIL', 'correo →', got.expression, got.start?.toISOString() ?? '(sin fecha de inicio)', '|', JSON.stringify(r)) }
+const noon = instantOf('2026-07-01', '12:00', 'America/New_York').toISOString()
+if (noon !== '2026-07-01T16:00:00.000Z') bad++
+console.log(noon === '2026-07-01T16:00:00.000Z' ? 'ok  ' : 'FAIL', 'mediodía de verano en Nueva York →', noon)
 process.exit(bad ? 1 : 0)

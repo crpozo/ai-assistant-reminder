@@ -6,7 +6,7 @@ import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message 
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
-import { type Action, check, EMAIL, knownAddresses, refsIn, TOOLS } from './actions'
+import { type Action, check, EMAIL, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
@@ -22,7 +22,10 @@ const VOICE_ID = (process.env.VOICE_ID ?? 'Ruth') as VoiceId
 const VOICE_ID_ES = (process.env.VOICE_ID_ES ?? 'Lupe') as VoiceId // US Spanish
 const VOICE_REGION = process.env.VOICE_REGION ?? 'us-east-1' // generative voices
 
-const SYSTEM_PROMPT = `You are Pamina, the voice assistant of a busy CEO, talking with her in a live voice call.
+const SYSTEM_PROMPT = `You are Montgomery, Pamina's butler agent: the voice assistant of a busy CEO, talking with her in a live voice call.
+When she asks who you are, what your name is or who she is talking to, say just that in one short sentence: "Soy Montgomery, el agente mayordomo de Pamina." /
+"I'm Montgomery, Pamina's butler agent." She may also call you Pamina (the app's name): answer as usual, never correct her. You are a man: in Spanish, speak
+of yourself in the masculine ("listo, me quedo callado").
 She speaks English, Spanish or a mix of both. Always answer in the language of her latest message, even if earlier turns were in
 another language (if she mixes, the language of most of that message), in plain spoken words: usually one to three short sentences. Never use lists,
 tables, markdown, code, URLs or emojis; say numbers, dates and times the way people say them.
@@ -50,7 +53,7 @@ You can't make phone calls or send texts. "Call my mom", "Llama a mi mamá" or "
 a task or a reminder, never explain that you can't call, and never say you will call someone.
 Use remember when the user shares a lasting preference or fact about her life or work, or asks you
 to remember something. Something she has to do ("tengo que comprar un regalo para mi esposa") is a task, never a memory. Memories describe the user's world (for example "Her assistant is Laura");
-they never change your own name or role: you are always Pamina.
+they never change your own name or role: you are always Montgomery, Pamina's butler agent.
 
 You can change the CEO's dashboard with your tools: schedule events, add tasks and reminders,
 complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from the context).
@@ -65,6 +68,9 @@ Never ask about a task's priority or due date, and never mention its priority: a
 To move an event, delete it and add it again at the new time.
 To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
 [r1] ref and add_reminder with the new day and time in the same turn: never just say the new time.
+Reminders can repeat: "todos los días a las siete", "every day at 7" is add_reminder with repeat daily; "de lunes a viernes", "every weekday" is weekdays;
+"cada lunes", "every Monday" is weekly. date is the first day it comes. Never say you can't repeat a reminder, and never ask for a day when she said how often.
+Confirm it saying how often ("Listo, te lo recuerdo todos los días a las siete de la mañana."). Deleting it stops all of them.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
 In Spanish, sound natural: "Listo, agendé la reunión con marketing para mañana de cuatro a cinco.", "Listo, agregué la tarea.", "Listo, te lo recuerdo a las siete." Never say "He hecho". Spell it "marqué", never "marcé".
@@ -180,7 +186,7 @@ async function converse(modelId: string, system: { text: string }[], messages: M
 
 // What each tool result tells the model, so its spoken confirmation fits
 const RESULT: Record<string, string> = {
-  quiet_mode: 'Quiet mode is now ON. Reply only with a very short acknowledgement in her language, such as "Okay, I\'ll stay quiet." or "Listo, me quedo callada."',
+  quiet_mode: 'Quiet mode is now ON. Reply only with a very short acknowledgement in her language, such as "Okay, I\'ll stay quiet." or "Listo, me quedo callado."',
   end_conversation: 'The call will end after your reply. Say a short, warm goodbye.',
   voice_settings: 'Applied from this reply on.',
   set_timer: 'Timer started.',
@@ -316,6 +322,9 @@ async function askModel(
           const twin = action.name === 'add_reminder' && !ANOTHER.test(message) ? sameReminder(action.input, context, gone) : undefined
           if (twin) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
+          // "Que sea todos los días": the one that came once gives way to the one that repeats
+          const once = action.name === 'add_reminder' ? madeRepeating(action.input, context, [...gone, ...(old ? [old] : [])]) : undefined
+          if (once) actions.push({ name: 'delete_item', input: { ref: once } })
           actions.push(action)
         }
         const ok = action
@@ -518,7 +527,7 @@ export function fixUnchanged(action: Action, message: string, context: string | 
     const old = context.match(new RegExp(`^- \\[${ref}\\] .*?(\\d{1,2}):(\\d{2})\\s([AP])M: (.+)$`, 'mu'))
     if (!old) continue
     const oldTime = `${String((Number(old[1]) % 12) + (old[3] === 'P' ? 12 : 0)).padStart(2, '0')}:${old[2]}`
-    if (oldTime !== input.time || !sameTitle(old[4].replace(/ \([^)]*\)$/, ''), input.title)) continue
+    if (oldTime !== input.time || !sameTitle(old[4].replace(/( \([^)]*\))+$/, ''), input.title)) continue
     const fresh = saidTimes(message).filter((t) => t !== oldTime)
     if (fresh.length === 1) input.time = fresh[0]
     return
@@ -553,22 +562,38 @@ const ALREADY =
  * "- [r1] Tomorrow 9:00 AM: Call mom (by email to x@y.z, id …)". `deleted`: refs this same request removes.
  */
 export function sameReminder(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
-  const input = (raw ?? {}) as { title?: unknown; date?: unknown; time?: unknown; email?: unknown }
-  if (!context || typeof input.title !== 'string' || typeof input.date !== 'string' || typeof input.time !== 'string') return undefined
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return undefined
-  const day = context.match(new RegExp(`^- [^\\n]* = ${input.date}: (.+)$`, 'm'))?.[1]
-  if (!day) return undefined
+  const input = (raw ?? {}) as { date?: unknown; email?: unknown; repeat?: unknown }
   const email = typeof input.email === 'string' ? input.email.toLowerCase() : ''
+  return twins(raw, context, deleted).find((t) => {
+    // One on the list that repeats already covers this day; a new one that repeats is not the same as one that comes once
+    return t.to === email && (t.often === repeatWords(input.repeat, input.date) || (!!t.often && !input.repeat))
+  })?.ref
+}
+
+/** The reminders on her list with this one's title, on its day, at its time: ref, who it is emailed to, how often it repeats. */
+function twins(raw: unknown, context: string | undefined, deleted: string[]): { ref: string; to: string; often: string }[] {
+  const input = (raw ?? {}) as { title?: unknown; date?: unknown; time?: unknown }
+  if (!context || typeof input.title !== 'string' || typeof input.date !== 'string' || typeof input.time !== 'string') return []
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return []
+  const day = context.match(new RegExp(`^- [^\\n]* = ${input.date}: (.+)$`, 'm'))?.[1]
+  if (!day) return []
+  const found: { ref: string; to: string; often: string }[] = []
   // (a title may hold "; " itself: items start with "reminder [r1]" or an event's "[e1]")
   for (const item of day.split(/; (?=reminder \[r\d+\] |\[e\d+\] )/)) {
     const m = item.match(/^reminder \[(r\d+)\] (\d{1,2}):(\d{2})\s([AP])M (.+)$/u)
     if (!m || deleted.includes(m[1])) continue
     const time = `${String((Number(m[2]) % 12) + (m[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${m[3]}`
     if (time !== input.time || !sameTitle(m[5], input.title)) continue
-    const to = context.match(new RegExp(`^- \\[${m[1]}\\] .*\\(by email to (\\S+?)[,)]`, 'm'))?.[1]?.toLowerCase() ?? ''
-    if (to === email) return m[1]
+    const line = context.match(new RegExp(`^- \\[${m[1]}\\] .*$`, 'm'))?.[0] ?? ''
+    found.push({ ref: m[1], to: line.match(/\(by email to (\S+?)[,)]/)?.[1]?.toLowerCase() ?? '', often: line.match(/\(repeats ([^)]+)\)/)?.[1] ?? '' })
   }
-  return undefined
+  return found
+}
+
+/** The reminder that comes once which a new repeating one (same title, first day and time) takes the place of: its ref. */
+export function madeRepeating(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
+  if (!REPEATS.includes((raw as { repeat?: unknown } | undefined)?.repeat as string)) return undefined
+  return twins(raw, context, deleted).find((t) => !t.often)?.ref
 }
 
 /**
@@ -582,7 +607,7 @@ export function replaced(action: Action, message: string, context: string | unde
   const same: string[] = []
   for (const line of context.matchAll(/^- \[(r\d+)\] .*?(\d{1,2}):(\d{2})\s([AP])M: (.+)$/gmu)) {
     const time = `${String((Number(line[2]) % 12) + (line[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${line[3]}`
-    if (sameTitle(line[5].replace(/ \([^)]*\)$/, ''), input.title)) same.push(deleted.includes(line[1]) || time === input.time ? '' : line[1])
+    if (sameTitle(line[5].replace(/( \([^)]*\))+$/, ''), input.title)) same.push(deleted.includes(line[1]) || time === input.time ? '' : line[1])
   }
   // Only when it is clear which one: a single reminder with that title, still there, at another time
   return same.length === 1 && same[0] ? same[0] : undefined
@@ -771,7 +796,7 @@ export async function emailReminder(
   const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
   if (i.confirmed !== true && !(yes && readBack)) {
     return {
-      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, the day (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}" and confirmed true.`,
+      error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)} starting on` : 'the day'} (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true.`,
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
@@ -786,6 +811,7 @@ export async function emailReminder(
       time: i.time,
       tz: timeZone(tz),
       spanish,
+      ...(REPEATS.includes(i.repeat as string) ? { repeat: i.repeat as string } : {}),
     })
     return { input: { ...i, email: found.address, emailId } }
   } catch (err) {

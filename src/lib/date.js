@@ -69,3 +69,33 @@ export function formatDay(date, now = new Date()) {
   if (diff === -1) return 'Yesterday'
   return fmt({ month: 'short', day: 'numeric' }).format(day)
 }
+
+// Reminders that repeat: every day, Monday to Friday, or every week on the weekday of their date
+export const REPEATS = ['daily', 'weekdays', 'weekly']
+export const isRepeat = (repeat) => REPEATS.includes(repeat)
+
+/** "Every day", "Monday to Friday", "Every Friday" ('' when it doesn't repeat). */
+export function repeatLabel(repeat, date) {
+  if (repeat === 'daily') return 'Every day'
+  if (repeat === 'weekdays') return 'Monday to Friday'
+  if (repeat === 'weekly') return `Every ${fmt({ weekday: 'long' }).format(fromInputs(date))}`
+  return ''
+}
+
+const onRepeatDay = (repeat, d) => repeat !== 'weekdays' || (d.getDay() >= 1 && d.getDay() <= 5)
+
+/** The day ("YYYY-MM-DD") a repeating reminder comes next, after `after` (its own day while that is still ahead). */
+export function nextRepeat(r, after = new Date()) {
+  let at = fromInputs(r.date, r.time)
+  const step = r.repeat === 'weekly' ? 7 : 1
+  for (let n = 0; n < 4000 && (at <= after || !onRepeatDay(r.repeat, at)); n++) at = addDays(at, step)
+  return toDateInput(at)
+}
+
+/** Whether a repeating reminder comes on that day ("YYYY-MM-DD"), from its own day on. */
+export function repeatsOn(r, day) {
+  if (!isRepeat(r.repeat) || day < r.date) return false
+  const d = fromInputs(day)
+  if (r.repeat === 'weekly') return d.getDay() === fromInputs(r.date).getDay()
+  return onRepeatDay(r.repeat, d)
+}

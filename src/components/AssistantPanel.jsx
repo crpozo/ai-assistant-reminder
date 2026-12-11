@@ -4,7 +4,7 @@ import EmailDraft from './EmailDraft.jsx'
 import { CheckIcon, MicIcon, MicOffIcon, SpeakerIcon, SpeakerOffIcon } from './Icons.jsx'
 import { firstName, greeting } from '../lib/user.js'
 import useClock from '../lib/useClock.js'
-import { formatTime as clock, formatDay, fromInputs, isSameDay, toDateInput } from '../lib/date.js'
+import { formatDay, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, toDateInput } from '../lib/date.js'
 import { applyActions, buildContext } from '../lib/assistantContext.js'
 import { fixNames } from '../lib/names.js'
 import useVoice from '../lib/useVoice.js'
@@ -723,10 +723,13 @@ export default function AssistantPanel({ user, active = true }) {
       const t = Date.now()
       for (const r of dataRef.current.reminders ?? []) {
         const at = fromInputs(r.date, r.time).getTime()
-        if (at <= t && at > t - 5 * 60_000 && !alerted.has(r.id)) {
-          alerted.add(r.id)
+        const key = isRepeat(r.repeat) ? `${r.id}:${r.date}` : r.id // one that repeats rings again each time
+        if (at <= t && at > t - 5 * 60_000 && !alerted.has(key)) {
+          alerted.add(key)
           announce(`Reminder · ${r.title}`, `Reminder: ${r.title}.`)
         }
+        // ...and once its time has come it moves on to the next one
+        if (isRepeat(r.repeat) && at <= t) dataRef.current.updateReminder?.(r.id, { date: nextRepeat(r, new Date(t)) })
       }
       localStorage.setItem(ALERTED_KEY, JSON.stringify([...alerted].slice(-200)))
     }
