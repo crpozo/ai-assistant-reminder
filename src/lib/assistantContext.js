@@ -4,7 +4,7 @@
 import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isSameDay, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 
-export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '' }) {
+export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '', google = null }) {
   const refs = {}
   const today = toDateInput(now)
   const ref = (prefix, list) => list.map((item, i) => ((refs[`${prefix}${i + 1}`] = item.id), `[${prefix}${i + 1}]`))
@@ -16,7 +16,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     (e, i) =>
       `- ${evRefs[i]} ${isSameDay(e.start, now) ? 'Today' : formatLongDate(e.start)}, ${
         e.allDay ? 'all day' : `${clock(e.start)}–${clock(e.end)}`
-      }: ${e.title}${e.location ? ` (${e.location})` : ''}`
+      }: ${e.title}${e.location ? ` (${e.location})` : ''}${e.guests?.length ? ` · guests: ${e.guests.slice(0, 5).join(', ')}${e.guests.length > 5 ? ` and ${e.guests.length - 5} more` : ''}` : ''}${e.meet ? ' · has a Google Meet link' : ''}`
   )
 
   const open = tasks.filter((t) => !t.done).slice(0, 30)
@@ -77,6 +77,10 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
             .join('\n')}`,
         ]
       : []),
+    // Signed in with Google: the events below are her Google Calendar, and guests and video links work
+    google?.profile
+      ? `Google Calendar: connected${google.profile.email ? ` as ${google.profile.email}` : ''}. The events below are her Google Calendar. You can invite guests (add_event guests) and add a Google Meet link (add_event meet).`
+      : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard.',
     'Only the items below exist. If a list is empty, say so plainly.',
     `All events:\n${eventLines.join('\n') || '- none'}`,
     `Open tasks:\n${taskLines.join('\n') || '- none'}`,
@@ -100,7 +104,8 @@ export function applyActions(actions = [], refs = {}, data) {
         // Already written to her Google Calendar by the server: show it and read the calendar again
         if (name === 'add_event') {
           const at = i.allDay ? '' : ` ${clock(fromInputs(i.date, i.start))}`
-          notes.push(`${i.moved ? 'Calendar updated' : 'Added to Google Calendar'} · ${i.title}, ${formatDay(i.date)}${at}`)
+          const extras = `${i.guests?.length ? ` · invited ${i.guests.join(', ')}` : ''}${i.meet ? ' · Google Meet link' : ''}`
+          notes.push(`${i.moved ? 'Calendar updated' : 'Added to Google Calendar'} · ${i.title}, ${formatDay(i.date)}${at}${extras}`)
         } else {
           const id = refs[i.ref]
           const item = data.events.find((x) => x.id === id)

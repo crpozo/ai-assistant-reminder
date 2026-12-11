@@ -40,6 +40,14 @@ export default function EventDetail({ event, source, now, isNext, empty, onDelet
             {event.location}
           </li>
         )}
+        {event.guests?.length > 0 && <li className="break-words text-tone-400">Guests: {event.guests.join(', ')}</li>}
+        {typeof event.meet === 'string' && (
+          <li>
+            <a href={event.meet} target="_blank" rel="noreferrer" className="font-semibold text-accent hover:underline">
+              Join with Google Meet
+            </a>
+          </li>
+        )}
       </ul>
 
       <div className="mt-5">

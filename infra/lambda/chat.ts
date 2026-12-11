@@ -10,6 +10,7 @@ import { type Action, check, EMAIL, knownAddresses, refsIn, TOOLS } from './acti
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
+import { guestsOf, inviteGuests, isEvent } from './guests'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
 const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
@@ -230,6 +231,7 @@ async function askModel(
   const addresses: string[] = address?.address ? [address.address] : []
   let corrected = false
   let tried = false // a tool was called (even one that was refused: an address to confirm)
+  let waiting = '' // title of a meeting whose guests she still has to confirm
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
   const asked = /\?\s*$/.test(message.trim())
 
@@ -262,16 +264,26 @@ async function askModel(
       calls.map((call) =>
         call.name === 'send_email' && !refs.has('d1')
           ? sendReminderNow(context, tz, spanishOut)
-          : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
+          : call.name === 'add_event'
+            ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
+              inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)))
+            : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '))
       )
     )
     for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
+    // A move (delete + add) whose new meeting waits for her yes: the old one stays where it is meanwhile
+    calls.forEach((c, n) => {
+      if (c.name === 'add_event') waiting = mail[n] && 'error' in (mail[n] as object) ? String((c.input as { title?: unknown } | undefined)?.title ?? '') : ''
+    })
     messages.push({
       role: 'user',
       content: calls.map((call, n): ContentBlock => {
         const held = mail[n]
         if (held && 'error' in held) {
           return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: held.error } }] } }
+        }
+        if (waiting && call.name === 'delete_item' && isEvent(context ?? '', String((call.input as { ref?: unknown } | undefined)?.ref ?? ''), waiting)) {
+          return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: 'Not deleted: the meeting stays as it is until the new one is saved.' } }] } }
         }
         if (held && 'done' in held) {
           actions.push(held.done)
@@ -315,7 +327,11 @@ async function askModel(
     })
   }
   // Kept calling tools: confirm generically
-  return { reply: actions.length ? 'Done, your dashboard is updated.' : "Sorry, I couldn't do that.", actions, addresses }
+  return {
+    reply: actions.length ? (spanishOut ? 'Listo, ya quedó actualizado.' : 'Done, your dashboard is updated.') : spanishOut ? 'Lo siento, no pude hacerlo.' : "Sorry, I couldn't do that.",
+    actions,
+    addresses,
+  }
 }
 
 const ADDRESS = /[a-z0-9._%+-]*[a-z0-9]@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi
@@ -614,7 +630,7 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   const lang = languageOf(reply)
   // On screen an address is written (ana@empresa.ec); her voice says it ("ana arroba empresa punto e c")
   const used = actions.flatMap((a) => [a.input.to, a.input.email]).filter((v): v is string => typeof v === 'string' && EMAIL.test(v))
-  reply = writtenAddresses(reply, [...addresses, ...used, ...knownAddresses(context ?? '')])
+  reply = writtenAddresses(reply, [...addresses, ...used, ...guestsOf(actions), ...knownAddresses(context ?? '')])
   const say = spokenAddresses(reply, lang === 'es')
   let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null

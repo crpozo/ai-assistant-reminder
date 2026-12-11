@@ -18,7 +18,7 @@ const spec = (name: string, description: string, properties: Record<string, any>
 export const TOOLS: Tool[] = [
   spec(
     'add_event',
-    'Put a meeting or event on the calendar.',
+    'Put a meeting or event on the calendar. With guests, they are invited by email (Google Calendar sends the invitation) after she confirms your read-back.',
     {
       title: { type: 'string' },
       date: DATE,
@@ -27,6 +27,15 @@ export const TOOLS: Tool[] = [
       all_day: { type: 'boolean' },
       calendar: { type: 'string', enum: ['work', 'board', 'personal', 'travel'], description: 'Default work.' },
       location: { type: 'string' },
+      guests: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Only when she wants people invited ("invita a Carlos y a Ana", "with Ana, send her the invite"): each person\'s name as she said it, ' +
+          'or the address words exactly as heard ("ana arroba empresa punto e c"). Never invent an address. Omit when she only mentions who the meeting is with.',
+      },
+      meet: { type: 'boolean', description: 'true when she wants a video call link ("con enlace de Meet", "a video call", "virtual").' },
+      confirmed: { type: 'boolean', description: 'true only when calling it again after she said yes to your read-back of the guests.' },
     },
     ['title', 'date']
   ),
@@ -277,11 +286,32 @@ export function check(
         end = `${String(Math.min(h + 1, 23)).padStart(2, '0')}:${String(h + 1 > 23 ? 59 : m).padStart(2, '0')}`
       }
       const calendar = ['work', 'board', 'personal', 'travel'].includes(i.calendar as string) ? i.calendar : 'work'
+      // Guests arrive here already worked out to addresses and confirmed by her (see guests.ts)
+      const guests = Array.isArray(i.guests) ? [...new Set(i.guests.filter((g): g is string => typeof g === 'string' && EMAIL.test(g)).map((g) => g.toLowerCase()))].slice(0, 20) : []
+      // Invitations and video links are Google's: only when she is signed in with Google
+      const google = /^Google Calendar: connected/m.test(context)
+      const meet = i.meet === true && google
+      const said = [
+        guests.length && google ? `Google emails the invitation to ${guests.join(', ')}: say who was invited, by name.` : '',
+        meet ? 'It has a Google Meet link: say so.' : '',
+        i.meet === true && !google ? 'No video link was added: she is not signed in with Google. Say so in a few words.' : '',
+      ].filter(Boolean)
       return {
         action: {
           name,
-          input: { title, date: i.date, start: allDay ? null : i.start, end: allDay ? null : end, allDay, calendar, location: text(i.location) || undefined },
+          input: {
+            title,
+            date: i.date,
+            start: allDay ? null : i.start,
+            end: allDay ? null : end,
+            allDay,
+            calendar,
+            location: text(i.location) || undefined,
+            ...(guests.length && google ? { guests } : {}),
+            ...(meet ? { meet } : {}),
+          },
         },
+        note: said.length ? `Saved. ${said.join(' ')}` : undefined,
       }
     }
     case 'add_task': {

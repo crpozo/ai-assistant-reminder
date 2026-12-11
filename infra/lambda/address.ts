@@ -40,7 +40,8 @@ function aliases(context: string): { address: string; names: string[] }[] {
   for (const address of herAddresses(context)) out.set(address, new Set([letters(address.split('@')[0])]))
   for (const line of context.split('\n')) {
     const found = line.match(/[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/i)
-    if (!found) continue
+    // A calendar event's line lists its guests: its words (the meeting's title, the other guests) are nobody's name
+    if (!found || /^- \[e\d+\]/.test(line)) continue
     const address = found[0].toLowerCase()
     const words = line
       .replace(found[0], ' ')

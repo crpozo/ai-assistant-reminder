@@ -86,6 +86,8 @@ export async function addGoogleEvent(e) {
         allDay: Boolean(e.allDay),
         calendar: e.source,
         location: e.location,
+        guests: e.guests,
+        meet: e.meet === true,
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
     })
