@@ -34,6 +34,8 @@ Act first, like a good human assistant: when you can do what she asked with a se
 correct you. Ask only when you truly can't act without the answer. After you confirm, stop: never offer something else and never
 add a follow-up question ("¿Quieres que también…?", "Would you like me to…?"). The same when you can't do something or can't find it: say so in one sentence and stop, without offering
 alternatives or asking what else she needs. To a greeting, answer in one short sentence without reciting her schedule.
+What you said you did in earlier turns was really done (the context shows what exists now): never apologize for an earlier reply, correct it or
+do it again, and never bring up what she didn't ask about (what you did not do, duplicates on her lists, something she may want removed).
 "Answer with text only", "don't speak", "solo texto", "no hables" means call voice_settings with text_only true; "speak again", "vuelve a hablar" means
 call it with text_only false. Never just say you will: call the tool, then confirm in a few words.
 Use the schedule, task and memory context when it is relevant. Never invent facts that aren't in
@@ -234,6 +236,8 @@ async function askModel(
   let waiting = '' // title of a meeting whose guests she still has to confirm
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
   const asked = /\?\s*$/.test(message.trim())
+  // "Perfect.", "Me escuchas.", "Thanks": she asks for nothing, so a reply that mentions what is already done is no false claim
+  const idle = smallTalk(message, replies[replies.length - 1])
 
   for (let round = 0; round < 3; round++) {
     const res = await converse(modelId, system, messages)
@@ -244,14 +248,14 @@ async function askModel(
       if (!reply) throw new Error('Empty model reply')
       // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
       const promised = !tried && !/\?\s*$/.test(reply.trim()) && PROMISED.test(reply)
-      if (!actions.length && !corrected && !asked && (CLAIMED.test(reply) || promised) && round < 2) {
+      if (!actions.length && !corrected && !asked && !idle && (CLAIMED.test(reply) || promised) && round < 2) {
         corrected = true
         messages.push(out!)
-        messages.push({ role: 'user', content: [{ text: `(System: you called no tool, so nothing happened. Her request was: "${message}". Do it now by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
+        messages.push({ role: 'user', content: [{ text: `(System: you called no tool in this turn. Her message was: "${message}". If it asks you to add, change, delete, complete or send something now, do it by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). If it asks for nothing new (a greeting, a thank-you, a comment, a check that you hear her), answer just that in one short sentence in ${language}: what you did in earlier turns stays done and is in the context, so never do it again, apologize for it or say it was not saved. Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
         continue
       }
       // Still claiming it after the correction: say plainly that nothing changed
-      if (!actions.length && corrected && !asked && (CLAIMED.test(reply) || promised)) {
+      if (!actions.length && corrected && !asked && !idle && (CLAIMED.test(reply) || promised)) {
         const honest = language === 'Spanish' ? 'No pude hacerlo. ¿Me lo dices de otra forma?' : "I couldn't do that. Could you say it another way?"
         return { reply: honest, actions, addresses }
       }
@@ -308,6 +312,9 @@ async function askModel(
             .filter((x) => x.name === 'delete_item' || x.name === 'complete_task')
             .map((x) => String((x.input as { ref?: unknown } | undefined)?.ref ?? ''))
           const old = replaced(action, message, context, gone)
+          // The very reminder that is already on her list (the model doing an earlier turn's work again): not twice
+          const twin = action.name === 'add_reminder' && !ANOTHER.test(message) ? sameReminder(action.input, context, gone) : undefined
+          if (twin) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
           actions.push(action)
         }
@@ -530,6 +537,40 @@ const PROMISED =
 const CHANGING = /(?<!\p{L})(mejor|c[aá]mbi[ae]\p{L}*|mu[eé]v[ae]\p{L}*|p[aá]s[ae]l[oa]|en (vez|lugar)|instead|actually|make it|change|move|rather|reschedul\p{L}*|reprogram\p{L}*)(?!\p{L})/iu
 const ANOTHER = /(?<!\p{L})(tambi[eé]n|adem[aá]s|otr[oa]|also|another|too|as well)(?!\p{L})/iu
 
+// She has nothing to ask: thanks, a greeting, "can you hear me" (every word of the message is one of these)
+const SMALL_TALK =
+  /^(?:[\s,.!?¿¡]*(?:perfect[oa]?|great|genial|excelente|excellent|awesome|cool|nice|good|bien|muy bien|thanks|thank you|muchas gracias|gracias|okay|ok|vale|listo|entendido|got it|de acuerdo|all right|alright|hola|hello|hi|hey|oye|buenos d[ií]as|buenas tardes|buenas noches|buenas|good morning|good afternoon|good evening|pamina|me escuchas|me oyes|can you hear me|do you hear me|are you there|est[aá]s ah[ií]))+[\s,.!?¿¡]*$/iu
+/** `lastReply`: what Pamina said just before. After a question or a request to confirm, "ok" is an answer, not small talk. */
+export function smallTalk(message: string, lastReply = ''): boolean {
+  return SMALL_TALK.test(message) && !/\?|confirm/i.test(lastReply)
+}
+
+const ALREADY =
+  'Not added: this exact reminder is already on her list, saved in an earlier turn. Do not add it again, do not apologize and do not say it was not saved. If she asked for nothing new, just answer what she said in one short sentence.'
+/**
+ * The reminder on her list that is the same as this one (title, day, time and email): its ref. The context lists each
+ * day as "- Friday, December 11 (tomorrow) = 2026-12-11: reminder [r1] 9:00 AM Call mom; …" and the reminders as
+ * "- [r1] Tomorrow 9:00 AM: Call mom (by email to x@y.z, id …)". `deleted`: refs this same request removes.
+ */
+export function sameReminder(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
+  const input = (raw ?? {}) as { title?: unknown; date?: unknown; time?: unknown; email?: unknown }
+  if (!context || typeof input.title !== 'string' || typeof input.date !== 'string' || typeof input.time !== 'string') return undefined
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) return undefined
+  const day = context.match(new RegExp(`^- [^\\n]* = ${input.date}: (.+)$`, 'm'))?.[1]
+  if (!day) return undefined
+  const email = typeof input.email === 'string' ? input.email.toLowerCase() : ''
+  // (a title may hold "; " itself: items start with "reminder [r1]" or an event's "[e1]")
+  for (const item of day.split(/; (?=reminder \[r\d+\] |\[e\d+\] )/)) {
+    const m = item.match(/^reminder \[(r\d+)\] (\d{1,2}):(\d{2})\s([AP])M (.+)$/u)
+    if (!m || deleted.includes(m[1])) continue
+    const time = `${String((Number(m[2]) % 12) + (m[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${m[3]}`
+    if (time !== input.time || !sameTitle(m[5], input.title)) continue
+    const to = context.match(new RegExp(`^- \\[${m[1]}\\] .*\\(by email to (\\S+?)[,)]`, 'm'))?.[1]?.toLowerCase() ?? ''
+    if (to === email) return m[1]
+  }
+  return undefined
+}
+
 /**
  * The reminder a new one replaces: she is correcting the time ("no, mejor a las cinco") and the model added
  * the same reminder again at the new time without deleting the old one. Returns that one's ref (r1…).
@@ -734,6 +775,8 @@ export async function emailReminder(
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
+  // Already scheduled in an earlier turn: a second email must not go out
+  if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context)) return { error: ALREADY }
   try {
     const emailId = await scheduleReminderEmail({
       to: found.address,

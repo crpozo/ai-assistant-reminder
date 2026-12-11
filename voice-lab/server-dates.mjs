@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 const src = readFileSync(process.argv[2] ?? new URL('../infra/lambda/chat.ts', import.meta.url), 'utf8')
 const part = src.slice(src.indexOf('const WEEKDAYS'), src.indexOf('// She asked to send an email straight away'))
-const js = stripTypeScriptTypes(part.replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED }'
-const { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED } = new Function(js)()
+const js = stripTypeScriptTypes(part.replace(/export /g, '')) + '\nreturn { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder }'
+const { fixWeekday, fixUnchanged, saidTimes, replaced, PROMISED, CLAIMED, smallTalk, sameReminder } = new Function(js)()
 const ctx = 'Current time: Wednesday (2026-12-09 10:00)'
 const run = (message, date, name = 'add_reminder') => { const a = { name, input: { date } }; fixWeekday(a, message, ctx); return a.input.date }
 const cases = [
@@ -118,4 +118,37 @@ const said = [
   ['Recuerdo que tu asistente es Laura.', false],
 ]
 for (const [reply, want] of said) { const got = PROMISED.test(reply) || CLAIMED.test(reply); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'promete/afirma →', got, '|', reply) }
+
+// She asks for nothing: no correction of the reply, whatever it mentions
+const talk = [
+  ['Me escuchas.', '', true], ['Perfect.', 'Done, the email reminder is set for tomorrow at 9 AM.', true], ['Gracias, Pamina.', '', true],
+  ['Ok, perfecto, gracias.', 'Listo, te lo recuerdo a las siete.', true], ['Hola Pamina, ¿me escuchas?', '', true], ['Can you hear me', '', true],
+  ['Yes.', 'Should I set it?', false], ['Ok.', 'Should I set it?', false], ['Perfecto.', 'Dime si lo confirmo.', false], ['Listo.', '¿Lo confirmo?', false],
+  ['No, mejor a las cinco.', 'Listo, te lo recuerdo a las tres.', false], ['Bórralo.', 'Listo.', false], ['Perfect, and remind me at five too.', 'Done.', false],
+  ['Gracias, cámbialo a las cinco.', 'Listo.', false], ['Sí.', 'Listo.', false],
+]
+for (const [m, last, want] of talk) { const got = smallTalk(m, last); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'no pide nada →', got, '|', m, '| tras:', last || '(nada)') }
+
+// The same reminder twice
+const onList = `Current time: Thursday, December 10, 8:00 PM (2026-12-10 20:00).
+Reminders:
+- [r1] Tomorrow 9:00 AM: Let's start the day (by email to carlos@mindfultech.ec, id pamina-11111111-2222-3333-4444-555555555555)
+- [r2] Tomorrow 3:00 PM: Llamar a mi mamá
+Days:
+- Thursday, December 10 (today) = 2026-12-10: nothing scheduled
+- Friday, December 11 (tomorrow) = 2026-12-11: reminder [r1] 9:00 AM Let's start the day; reminder [r2] 3:00 PM Llamar a mi mamá
+- Saturday, December 12 = 2026-12-12: nothing scheduled`
+const twins = [
+  [{ title: "Let's start the day", date: '2026-12-11', time: '09:00', email: 'carlos@mindfultech.ec' }, [], 'r1'],
+  [{ title: "Let's start the day.", date: '2026-12-11', time: '09:00', email: 'Carlos@Mindfultech.ec' }, [], 'r1'],
+  [{ title: "Let's start the day", date: '2026-12-11', time: '09:00' }, [], undefined], // in the app only: not the emailed one
+  [{ title: "Let's start the day", date: '2026-12-11', time: '09:00', email: 'ana@empresa.com' }, [], undefined],
+  [{ title: "Let's start the day", date: '2026-12-12', time: '09:00', email: 'carlos@mindfultech.ec' }, [], undefined],
+  [{ title: "Let's start the day", date: '2026-12-11', time: '10:00', email: 'carlos@mindfultech.ec' }, [], undefined],
+  [{ title: 'llamar a mi mamá', date: '2026-12-11', time: '15:00' }, [], 'r2'],
+  [{ title: 'llamar a mi mamá', date: '2026-12-11', time: '15:00' }, ['r2'], undefined], // deleted and added again in the same request
+  [{ title: 'llamar a mi mamá', date: '2026-12-11', time: '17:00' }, [], undefined],
+  [{ title: 'pagar la luz', date: '2026-12-11', time: '15:00' }, [], undefined],
+]
+for (const [input, gone, want] of twins) { const got = sameReminder(input, onList, gone); if (got !== want) bad++; console.log(got === want ? 'ok  ' : 'FAIL', 'ya está →', got, `(esperado ${want})`, '|', JSON.stringify(input)) }
 process.exit(bad ? 1 : 0)
