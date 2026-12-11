@@ -102,7 +102,14 @@ export default function NameList({ names = [], onAdd, onRemove, myEmail = '', on
         <p className="mt-1.5 text-sm text-tone-500">
           By saving your number you agree to receive the reminder text messages you ask Pamina for. Message and data rates may apply. Reply STOP to
           any message to stop them, or HELP for help. To text someone else, add their number next to their name below, only if they agreed to receive
-          reminders by text.
+          reminders by text.{' '}
+          <a href="/terms/" className="underline hover:text-fg">
+            Terms
+          </a>{' '}
+          ·{' '}
+          <a href="/privacy/" className="underline hover:text-fg">
+            Privacy Policy
+          </a>
         </p>
       </form>
       <p className="pb-3 text-sm text-tone-400">
