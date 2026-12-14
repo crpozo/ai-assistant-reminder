@@ -367,6 +367,30 @@ interface NewEvent {
   location?: unknown
   guests?: unknown // addresses to invite: Google emails them the invitation
   meet?: unknown // true: with a Google Meet link
+  repeat?: unknown // 'daily' | 'weekdays' | 'weekly': a reminder that repeats is a repeating event
+}
+
+const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY' }
+/** Google makes the first day an occurrence, so Monday to Friday never starts on a weekend. */
+export function firstDay(date: string, repeat: unknown): string {
+  if (repeat !== 'weekdays') return date
+  const day = new Date(`${date}T00:00:00Z`).getUTCDay()
+  return day === 6 ? dayAfter(dayAfter(date)) : day === 0 ? dayAfter(date) : date
+}
+/** What Google is sent for a new event. */
+export function eventBody(i: NewEvent, tz: string) {
+  const guests = guestList(i.guests)
+  const rule = RULES[i.repeat as string]
+  return {
+    summary: i.title,
+    location: typeof i.location === 'string' && i.location ? i.location : undefined,
+    ...when({ ...i, date: firstDay(i.date, i.repeat) }, tz),
+    ...(rule ? { recurrence: [rule] } : {}),
+    ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),
+    ...(i.meet === true ? meetRoom() : {}),
+    // Which of her dashboard calendars it belongs to (Work, Board…) rides along with the event
+    extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work' } },
+  }
 }
 
 const guestList = (v: unknown) => (Array.isArray(v) ? v.filter((g): g is string => typeof g === 'string' && /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(g)) : [])
@@ -376,19 +400,7 @@ const meetRoom = () => ({ conferenceData: { createRequest: { requestId: randomUU
 const NOTIFY = 'sendUpdates=all&conferenceDataVersion=1'
 
 export async function insertEvent(userId: string, i: NewEvent, tz: string): Promise<CalendarEvent> {
-  const guests = guestList(i.guests)
-  const created = await calendar<GoogleEvent>(userId, `?${NOTIFY}`, {
-    method: 'POST',
-    body: {
-      summary: i.title,
-      location: typeof i.location === 'string' && i.location ? i.location : undefined,
-      ...when(i, tz),
-      ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),
-      ...(i.meet === true ? meetRoom() : {}),
-      // Which of her dashboard calendars it belongs to (Work, Board…) rides along with the event
-      extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work' } },
-    },
-  })
+  const created = await calendar<GoogleEvent>(userId, `?${NOTIFY}`, { method: 'POST', body: eventBody(i, tz) })
   return toEvent(created) as CalendarEvent
 }
 
@@ -487,7 +499,7 @@ export async function syncCalendar(
       ),
       ...adds.map((a) =>
         insertEvent(userId, a.input as unknown as NewEvent, tz)
-          .then(() => out.set(a, { name: a.name, input: { ...a.input, synced: true } }))
+          .then((made) => out.set(a, { name: a.name, input: { ...a.input, synced: true, ...(made?.id ? { eventId: made.id } : {}) } }))
           .catch((err) => fail(err, a))
       ),
     ])

@@ -6,7 +6,7 @@ import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message 
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
-import { type Action, check, EMAIL, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS } from './actions'
+import { type Action, check, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
@@ -692,9 +692,24 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   }
   // Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead
   if (model && calendar) {
+    // Signed in with Google: a reminder she asks for is also an event on her Google Calendar
+    const own = actions.some((a) => a.name === 'add_event' || (a.name === 'delete_item' && /^e/.test(String(a.input.ref))))
+    actions = reminderEvents(actions, context ?? '')
     const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
     actions = done.actions
-    if (done.failed) {
+    if (done.failed && !own) {
+      // Only the calendar copy of a reminder failed: the reminder itself is saved, so she hears both
+      const spanish = languageOf(reply) === 'es'
+      reply = `${reply.replace(/[^.!?]*\b(Google Calendar|calendario)\b[^.!?]*[.!?]\s*/gi, '').trim()} ${
+        done.failed === 'reconnect'
+          ? spanish
+            ? 'Para ponerlo también en tu calendario necesito que vuelvas a iniciar sesión con Google en la aplicación.'
+            : 'To put it on your calendar too, please sign in with Google again in the app.'
+          : spanish
+            ? 'No pude ponerlo en tu calendario de Google.'
+            : "I couldn't put it on your Google Calendar."
+      }`.trim()
+    } else if (done.failed) {
       const spanish = languageOf(reply) === 'es'
       reply =
         done.failed === 'reconnect'
@@ -847,6 +862,27 @@ const byText = (name: string | undefined, raw: unknown): boolean =>
  * A reminder she wants by text message (SMS). Same care as by email: the number is read back to her and nothing
  * is saved or scheduled before her yes. While text messages are not set up, she is told so: nothing is promised.
  */
+/**
+ * A reminder for herself is also an event on her Google Calendar: half an hour at the reminder's time,
+ * repeating when the reminder repeats. Not when the same turn already puts a meeting at that time.
+ */
+export function reminderEvents(actions: Action[], context = ''): Action[] {
+  const events = actions.filter((a) => a.name === 'add_event')
+  const extra: Action[] = []
+  for (const a of actions) {
+    const i = a.input
+    if (a.name !== 'add_reminder' || typeof i.date !== 'string' || typeof i.time !== 'string' || !forHerself(i, context)) continue
+    if ([...events, ...extra].some((e) => e.input.date === i.date && e.input.start === i.time)) continue
+    const mins = Math.min(Number(i.time.slice(0, 2)) * 60 + Number(i.time.slice(3)) + 30, 23 * 60 + 59)
+    const end = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
+    extra.push({
+      name: 'add_event',
+      input: { title: i.title, date: i.date, start: i.time, end, allDay: false, calendar: 'personal', reminder: true, ...(i.repeat ? { repeat: i.repeat } : {}) },
+    })
+  }
+  return extra.length ? [...actions, ...extra] : actions
+}
+
 export async function smsReminder(
   name: string,
   raw: unknown,

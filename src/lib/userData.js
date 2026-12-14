@@ -88,11 +88,13 @@ export default function useUserData(email) {
   const removeReminder = useCallback(
     (id) => {
       // One that was going to be emailed: the email is cancelled too
-      const emailId = read(email).reminders.find((r) => r.id === id)?.emailId
-      if (emailId) cancelReminderEmail(emailId).catch(() => {})
+      const old = read(email).reminders.find((r) => r.id === id)
+      if (old?.emailId) cancelReminderEmail(old.emailId).catch(() => {})
+      // One that is also on her Google Calendar: that event goes too
+      if (old?.eventId && google.profile) removeGoogleEvent(old.eventId)
       change((d) => ({ ...d, reminders: d.reminders.filter((r) => r.id !== id) }))
     },
-    [change, email]
+    [change, email, google.profile]
   )
 
   const addEvent = useCallback(

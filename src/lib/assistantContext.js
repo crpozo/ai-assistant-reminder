@@ -94,8 +94,8 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
       : []),
     // Signed in with Google: the events below are her Google Calendar, and guests and video links work
     google?.profile
-      ? `Google Calendar: connected${google.profile.email ? ` as ${google.profile.email}` : ''}. The events below are her Google Calendar. You can invite guests (add_event guests) and add a Google Meet link (add_event meet).`
-      : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard.',
+      ? `Google Calendar: connected${google.profile.email ? ` as ${google.profile.email}` : ''}. The events below are her Google Calendar. You can invite guests (add_event guests) and add a Google Meet link (add_event meet). A reminder she asks for is also put on her Google Calendar by itself: never call add_event for it, and if she asks, yes, it is on her calendar.`
+      : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard. Reminders are only on her reminder list: if she asks whether one is on her Google Calendar, say no, and that once she signs in with Google on the Dashboard her reminders will go there too.',
     'Only the items below exist. If a list is empty, say so plainly.',
     `All events:\n${eventLines.join('\n') || '- none'}`,
     `Open tasks:\n${taskLines.join('\n') || '- none'}`,
@@ -118,6 +118,11 @@ export function applyActions(actions = [], refs = {}, data) {
       if (i.synced && (name === 'add_event' || name === 'delete_item')) {
         // Already written to her Google Calendar by the server: show it and read the calendar again
         if (name === 'add_event') {
+          // The calendar copy of a reminder: its line says so next to "Reminder set"
+          if (i.reminder) {
+            data.refreshEvents?.()
+            continue
+          }
           const at = i.allDay ? '' : ` ${clock(fromInputs(i.date, i.start))}`
           const extras = `${i.guests?.length ? ` · invited ${i.guests.join(', ')}` : ''}${i.meet ? ' · Google Meet link' : ''}`
           notes.push(`${i.moved ? 'Calendar updated' : 'Added to Google Calendar'} · ${i.title}, ${formatDay(i.date)}${at}${extras}`)
@@ -150,9 +155,12 @@ export function applyActions(actions = [], refs = {}, data) {
       } else if (name === 'add_reminder') {
         const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : i.phone && i.emailId ? { phone: i.phone, emailId: i.emailId } : {}
         const repeat = isRepeat(i.repeat) ? { repeat: i.repeat } : {}
-        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail })
+        // Also written to her Google Calendar by the server: deleting the reminder deletes that event
+        const copy = actions.find((a) => a.name === 'add_event' && a.input?.reminder && a.input.synced && a.input.title === i.title && a.input.date === i.date && a.input.start === i.time)
+        const onCalendar = copy?.input.eventId ? { eventId: copy.input.eventId } : {}
+        data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail, ...onCalendar })
         notes.push(
-          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · email to ${i.email}` : ` · text to ${showPhone(i.phone)}`) : ''}`
+          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · email to ${i.email}` : ` · text to ${showPhone(i.phone)}`) : ''}${copy ? ' · on Google Calendar' : ''}`
         )
       } else if (name === 'complete_task') {
         const id = refs[i.ref]

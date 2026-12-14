@@ -291,6 +291,13 @@ export function spokenEmail(raw: string, context = ''): string {
  * Returns the cleaned action, or an error the model can relay to the user.
  * `drafted`: an email was drafted earlier in this same request (it must be confirmed first).
  */
+/** A reminder for her, not one that is emailed or texted to somebody else. */
+export function forHerself(i: Record<string, unknown>, context = ''): boolean {
+  if (typeof i.email === 'string' && i.email) return i.mine === true
+  if (typeof i.phone === 'string' && i.phone) return context.includes(`Her own phone (for text messages to herself): ${i.phone}`)
+  return true
+}
+
 export function check(
   name: string,
   raw: unknown,
@@ -356,13 +363,19 @@ export function check(
       const sent = emailId ? { ...(email ? { email } : { phone }), emailId, ...(i.mine === true ? { mine: true } : {}) } : {}
       const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
+      // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
+      const hers = forHerself(input, context)
+      const google = /^Google Calendar: connected/m.test(context)
+      const cal = !hers
+        ? ''
+        : google
+          ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'
+          : ' Google Calendar is not connected, so it is only on her reminder list. Unless you already told her so earlier in this conversation, add one short sentence: if she signs in with Google on the Dashboard, her reminders will also go on her Google Calendar.'
       return {
         action: { name, input },
         note: emailId
-          ? `Saved. The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${again} Confirm it in one short sentence.`
-          : repeat
-            ? `Saved.${again}`
-            : undefined,
+          ? `Saved. The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${again}${cal} Confirm it in one short sentence.`
+          : `Saved.${again}${cal}`,
       }
     }
     case 'set_timer': {
