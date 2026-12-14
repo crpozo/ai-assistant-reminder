@@ -698,17 +698,7 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
     const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
     actions = done.actions
     if (done.failed && !own) {
-      // Only the calendar copy of a reminder failed: the reminder itself is saved, so she hears both
-      const spanish = languageOf(reply) === 'es'
-      reply = `${reply.replace(/[^.!?]*\b(Google Calendar|calendario)\b[^.!?]*[.!?]\s*/gi, '').trim()} ${
-        done.failed === 'reconnect'
-          ? spanish
-            ? 'Para ponerlo también en tu calendario necesito que vuelvas a iniciar sesión con Google en la aplicación.'
-            : 'To put it on your calendar too, please sign in with Google again in the app.'
-          : spanish
-            ? 'No pude ponerlo en tu calendario de Google.'
-            : "I couldn't put it on your Google Calendar."
-      }`.trim()
+      reply = notOnCalendar(reply, done.failed)
     } else if (done.failed) {
       const spanish = languageOf(reply) === 'es'
       reply =
@@ -720,6 +710,10 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
             ? 'No pude guardar eso en tu calendario de Google. Inténtalo otra vez en un momento.'
             : "I couldn't save that to your Google Calendar. Please try again in a moment."
     }
+  }
+  // The app says Google is connected but her session is gone: the reminder is saved, its calendar copy is not
+  if (model && !calendar && /^Google Calendar: connected/m.test(context ?? '') && actions.some((a) => a.name === 'add_reminder' && forHerself(a.input, context ?? ''))) {
+    reply = notOnCalendar(reply, 'reconnect')
   }
   const t1 = Date.now()
 
@@ -881,6 +875,24 @@ export function reminderEvents(actions: Action[], context = ''): Action[] {
     })
   }
   return extra.length ? [...actions, ...extra] : actions
+}
+
+/** Only the calendar copy of a reminder failed: the reminder itself is saved, so she hears both. */
+export function notOnCalendar(reply: string, failed: 'reconnect' | 'google'): string {
+  const spanish = languageOf(reply) === 'es'
+  const kept = reply
+    .replace(/,?\s+(y|and)\s+(tambi[eé]n\s+)?(lo\s+puse|it(['’]s| is))[^.!?]*\b(Google|calendario|calendar)\b[^.!?]*(?=[.!?])/gi, '')
+    .replace(/[^.!?]*\b(Google Calendar|calendario|calendar)\b[^.!?]*[.!?]\s*/gi, '')
+    .trim()
+  const why =
+    failed === 'reconnect'
+      ? spanish
+        ? 'Para ponerlo también en tu calendario necesito que vuelvas a iniciar sesión con Google en la aplicación.'
+        : 'To put it on your calendar too, please sign in with Google again in the app.'
+      : spanish
+        ? 'No pude ponerlo en tu calendario de Google.'
+        : "I couldn't put it on your Google Calendar."
+  return `${kept} ${why}`.trim()
 }
 
 export async function smsReminder(
