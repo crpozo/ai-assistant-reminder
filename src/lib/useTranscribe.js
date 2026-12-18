@@ -211,6 +211,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     const lang = bestLang(t)
     const near = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
     const spoke = near || t.faint
+    // As loud as her own voice has been (an echo of the assistant's voice, after echo cancellation, is far quieter)
+    const loud = Boolean(eng.current.herLevel) && (t.peak ?? 0) >= Math.max(eng.current.speechLevel * TURN_SHARE, eng.current.herLevel * 0.5)
     const heard = spoke ? textOf(t, lang) : ''
     if (heard) {
       const e = eng.current
@@ -225,7 +227,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
         quietFor: quietFor(t), unsettled: [...t.unsettled], texts: Object.fromEntries(LANGS.map((l) => [l, textOf(t, l)])), tookMs: Date.now() - t.started,
       })
     }
-    cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt })
+    cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt, loud })
   }, [])
 
   // ---------- AssemblyAI connection

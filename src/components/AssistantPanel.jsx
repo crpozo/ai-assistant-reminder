@@ -13,7 +13,7 @@ import useTranscribe from '../lib/useTranscribe.js'
 import { diagOn, download as downloadDiag, note as diagNote } from '../lib/voiceDiag.js'
 import useUserData, { moveToGoogle } from '../lib/userData.js'
 import { settleSignIn } from '../lib/google.js'
-import { askAssistant, sendEmail } from '../lib/api.js'
+import { askAssistant, commitAnswer, sendEmail } from '../lib/api.js'
 
 const BRIEFING = 'Brief me on today'
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -78,10 +78,14 @@ const STOP = /^[¡!]?(?:(?:no|pamina|oye|hey|ok|okay)[\s,.!]+)*(stop|wait|hold o
 const FILLERS = new Set(['what', 'huh', 'ah', 'oh', 'uh', 'um', 'umm', 'hmm', 'mm', 'mhm', 'eh', 'em', 'ay', 'ha', 'the', 'a', 'and', 'i', 'y', 'e', 'o'])
 const realWords = (t) => wordsOf(t).filter((w) => !FILLERS.has(w))
 const worthAnswering = (t) => realWords(t).length > 0
-// Acknowledgements ("sí", "ok", "ajá") are how people listen, not a request to stop her
-const BACKCHANNEL = new Set(['sí', 'si', 'ok', 'okay', 'yes', 'yeah', 'yep', 'ajá', 'aja', 'aha', 'ya', 'claro', 'right', 'sure', 'bueno', 'vale', 'perfecto', 'exacto', 'no'])
-// Enough of your own words to cut her off: two different words that aren't just acknowledgements
-const interrupts = (t) => new Set(realWords(t).filter((w) => !BACKCHANNEL.has(w))).size >= 2
+// Starting to talk is enough to cut her off: any word of your own. A lone tiny word ("sí", "ya", "no") is what
+// speech recognition invents from a breath, so that one needs a second word (or to be a stop word).
+// (a word that is, or starts like, one she is saying is her own voice coming back through the mic, misheard)
+const interrupts = (t, reply = '') => {
+  const said = wordsOf(reply)
+  const words = realWords(t).filter((w) => !said.some((s) => s === w || (w.length >= 4 && s.slice(0, 4) === w.slice(0, 4))))
+  return words.length >= 2 || words.some((w) => w.length >= 4)
+}
 // Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
 const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
 
@@ -380,6 +384,24 @@ export default function AssistantPanel({ user, active = true }) {
   // Act on the assistant's answer: apply its changes and say it
   const answer = useCallback(
     async (res, controller) => {
+      if (res.commit) {
+        // Only now, with the answer about to be said, does the server write what it implies (her Google Calendar,
+        // emails and texts): an answer she talked over was dropped before this and left nothing behind
+        try {
+          const done = await commitAnswer({ commit: res.commit, reply: res.reply, actions: res.actions, eventIds: res.eventIds })
+          res = { ...res, actions: done.actions, ...(done.reply ? { reply: done.reply, say: undefined, audio: null } : {}) }
+        } catch (err) {
+          if (controller.signal.aborted) return
+          const es = res.lang === 'es'
+          setNotice(err?.gone ? 'Connection problem · nothing was changed' : 'Connection problem · check if it was saved')
+          speakLocally(
+            err?.gone
+              ? es ? 'Tardé demasiado y no se guardó nada. Por favor, dilo otra vez.' : 'That took too long, so nothing was saved. Please say that again.'
+              : es ? 'No pude conectarme. Puede que no se haya guardado: revísalo, por favor.' : "I couldn't connect. It may not have been saved: please check."
+          )
+          return
+        }
+      }
       const notes = applyActions(res.actions, res.refs, dataRef.current)
       addNotes(notes)
       applyCallActions(res.actions)
@@ -387,6 +409,7 @@ export default function AssistantPanel({ user, active = true }) {
       const muted = res.actions?.some((a) => a.name === 'voice_settings' && a.input?.textOnly) // "text only" asked just now
       // An email address is written on screen (ana@empresa.ec) and said word by word ("ana arroba empresa punto e c")
       const said = res.say || res.reply
+      if (controller.signal.aborted) return // she asked something else meanwhile: done, but not said over her
       if (voiceRef.current && !muted) {
         let duration = 0
         try {
@@ -402,7 +425,7 @@ export default function AssistantPanel({ user, active = true }) {
         speakLocally(res.reply, said)
       }
     },
-    [addNotes, applyCallActions, finish, playAudio, playReply, setMode, showCaption, speakLocally]
+    [addNotes, applyCallActions, finish, playAudio, playReply, setMode, setNotice, showCaption, speakLocally]
   )
 
   // The answer is in. It only counts if she has stayed quiet: if she went on talking after a pause, what
@@ -483,19 +506,20 @@ export default function AssistantPanel({ user, active = true }) {
       pending.current = p
 
       try {
+        // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
+        const eventIds = dataRef.current.google?.profile ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined
         const res = await askAssistant({
           message: text.slice(0, 2000),
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 24900),
           history,
           fallback,
-          // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
-          eventIds: dataRef.current.google?.profile ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined,
+          eventIds,
           // With her voice already connected the reply comes as text and plays as it is generated
           speak: voiceRef.current && !voiceReady(),
           signal: controller.signal,
         })
         if (controller.signal.aborted || pending.current !== p) return
-        p.res = { ...res, refs: ctx.refs }
+        p.res = { ...res, refs: ctx.refs, eventIds }
       } catch (err) {
         if (controller.signal.aborted || err?.name === 'AbortError' || pending.current !== p) return
         p.err = err
@@ -567,10 +591,10 @@ export default function AssistantPanel({ user, active = true }) {
       if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
       const reply = speaking.current.said
       const yours = stripEcho(heard, reply)
-      // Two of your own words (or "stop") are enough to cut her off
+      // Starting to talk is enough to cut her off: no special word needed
       // "Stop" / "Para" counts in whichever language heard it
       const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()))
-      if (stopWord || (!ownWords(heard, reply) && interrupts(yours))) interrupt()
+      if (stopWord || (!ownWords(heard, reply) && interrupts(yours, reply))) interrupt()
     },
     onFinal: (heard, other = '', meta = {}) => {
       stopMic()
@@ -605,7 +629,7 @@ export default function AssistantPanel({ user, active = true }) {
       if (wasBarge && modeRef.current === 'speaking') {
         // The recognizer timed out while she was still talking
         const yours = stripEcho(heard, reply)
-        if (heard && !ownWords(heard, reply) && (interrupts(yours) || STOP.test(yours.trim()))) {
+        if (heard && !ownWords(heard, reply) && (interrupts(yours, reply) || STOP.test(yours.trim()))) {
           interrupt()
           if (!STOP.test(yours.trim())) respond(yours, meta)
           else listenRef.current()
@@ -614,7 +638,11 @@ export default function AssistantPanel({ user, active = true }) {
         }
         return
       }
-      const text = reply ? stripEcho(heard, reply) : heard
+      const stripped = reply ? stripEcho(heard, reply) : heard
+      // Her quick answer with a word of the question ("¿Lo confirmo?" "Confirmo") is no echo: said after the
+      // assistant finished, and as loud as her own voice
+      const answered = reply && !speaking.current.said && !worthAnswering(stripped) && meta.loud && meta.heardAt > cutAt.current + 400
+      const text = answered ? heard : stripped
       if (quietRef.current) {
         if (text && WAKE.test(text)) {
           setQuietUntil(null)

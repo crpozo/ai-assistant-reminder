@@ -104,7 +104,8 @@ export async function askAssistant({ message, context, fallback, history = [], s
       method: 'POST',
       headers: { 'content-type': 'application/json', ...authHeader() },
       // eventIds: which Google Calendar event each [e1] ref in the context is, so the server can change it
-      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone(), eventIds }),
+      // hold: nothing is written until this answer is committed (she may still be talking, and it is dropped then)
+      body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone(), eventIds, hold: true }),
       signal: limit.signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked
@@ -131,4 +132,28 @@ export async function askAssistant({ message, context, fallback, history = [], s
     clearTimeout(timer)
     signal?.removeEventListener('abort', abort)
   }
+}
+
+/**
+ * The answer is about to be said: the server now does what it left waiting (her Google Calendar, emails and
+ * texts to schedule or send). Returns { actions, reply? }: `reply` only when she must hear something else.
+ * Throws with `gone` when the answer waited too long and nothing was done.
+ */
+export async function commitAnswer({ commit, reply, actions, eventIds }) {
+  const { apiUrl } = await getConfig()
+  const send = () =>
+    fetch(`${apiUrl}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeader() },
+      body: JSON.stringify({ commit, reply, actions, eventIds, tz: timeZone() }),
+      signal: AbortSignal.timeout?.(20000),
+    })
+  // Asking twice is safe: the server does it once and answers the same
+  let res = await send().catch(() => null)
+  if (!res || [429, 500, 502, 503, 504].includes(res.status)) {
+    await new Promise((r) => setTimeout(r, 700))
+    res = await send()
+  }
+  if (!res.ok) throw Object.assign(new Error(`Assistant error ${res.status}`), { gone: res.status === 410 })
+  return res.json()
 }

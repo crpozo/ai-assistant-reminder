@@ -1,7 +1,7 @@
 // The user's own tasks, reminders and calendar events. Starts empty.
-// Saved in this browser only, except the calendar once she signs in with Google:
-// then the events are her Google Calendar (see google.js), the same on every device.
-import { useCallback, useSyncExternalStore } from 'react'
+// Saved in this browser; once she signs in with Google it is the same on every device: the events are her
+// Google Calendar (see google.js) and the rest is kept on the server under her account (see "The same on every device").
+import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import { toPhone } from './phone.js'
@@ -45,6 +45,128 @@ function write(email, data) {
     // storage full or blocked: keep it in memory for this visit
   }
   listeners.forEach((l) => l())
+  if (!applying) saveSoon(email)
+}
+
+// ---------- The same on every device ----------
+// Signed in with Google, her tasks, reminders, names, notes and own address and number are also one document on
+// the server. Each device remembers the version it last agreed with (`synced`): what changed here since then is
+// merged into what the server has now, so two devices changing different things lose nothing.
+const syncedKey = (email) => `ceo-assistant:synced:${(email || 'guest').toLowerCase()}`
+const LISTS = ['tasks', 'reminders', 'memories']
+const SHARED = { tasks: [], reminders: [], memories: [], names: [], myEmail: '', myPhone: '' }
+const shared = (d) => Object.fromEntries(Object.keys(SHARED).map((k) => [k, d?.[k] ?? SHARED[k]]))
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/** What this device changed since `base`, applied to what the server has now (`theirs`). */
+export function merge(base, mine, theirs) {
+  const out = { ...theirs }
+  for (const k of LISTS) {
+    const before = new Map(base[k].map((x) => [x.id, JSON.stringify(x)]))
+    const here = new Map(mine[k].map((x) => [x.id, x]))
+    const kept = theirs[k]
+      .filter((x) => !before.has(x.id) || here.has(x.id)) // deleted here: gone
+      .map((x) => (here.has(x.id) && JSON.stringify(here.get(x.id)) !== before.get(x.id) ? here.get(x.id) : x)) // changed here
+    const ids = new Set(theirs[k].map((x) => x.id))
+    const added = mine[k].filter((x) => !before.has(x.id) && !ids.has(x.id))
+    out[k] = k === 'reminders' ? [...kept, ...added].sort(byTime) : k === 'tasks' ? [...added, ...kept] : [...kept, ...added]
+  }
+  const lower = (list) => new Set(list.map((n) => n.toLowerCase()))
+  const [before, here, there] = [lower(base.names), lower(mine.names), lower(theirs.names)]
+  out.names = [
+    ...theirs.names.filter((n) => !before.has(n.toLowerCase()) || here.has(n.toLowerCase())),
+    ...mine.names.filter((n) => !before.has(n.toLowerCase()) && !there.has(n.toLowerCase())),
+  ]
+  for (const k of ['myEmail', 'myPhone']) out[k] = mine[k] !== base[k] ? mine[k] : theirs[k]
+  return out
+}
+
+let applying = false // a change that came from the server is being written here
+let syncing = null
+let again = false
+const timers = new Map()
+function saveSoon(email) {
+  if (!googleNow().profile) return
+  clearTimeout(timers.get(email))
+  timers.set(email, setTimeout(() => sync(email), 800))
+}
+
+/** Bring this device and the server to the same data (signed in with Google only). */
+export function sync(email) {
+  const who = googleNow().profile?.email
+  if (!who) return Promise.resolve()
+  if (syncing) {
+    again = true
+    return syncing
+  }
+  syncing = (async () => {
+    try {
+      let known = null
+      try {
+        known = JSON.parse(localStorage.getItem(syncedKey(email)))
+      } catch {
+        // unreadable: as if this device had never agreed with the server
+      }
+      // (another account was signed in here before: nothing of that one is the base)
+      if (known?.who !== who) known = { who, version: -1, data: SHARED }
+      const base = shared(known.data)
+      let remote = await googleFetch('/data')
+      for (let tries = 0; tries < 4; tries++) {
+        const mine = shared(read(email))
+        const theirs = remote.data ? shared(remote.data) : base
+        const merged = remote.version === known.version ? mine : merge(base, mine, theirs)
+        let version = remote.version
+        if (!remote.data || !same(merged, theirs)) {
+          try {
+            ;({ version } = await googleFetch('/data', { method: 'POST', body: { data: merged, base: remote.version } }))
+          } catch (err) {
+            if (err.status !== 409) throw err
+            // Another device saved meanwhile: merge with what it saved
+            remote = await googleFetch('/data')
+            continue
+          }
+        }
+        // What changed here while this was on its way stays, and goes up next
+        const now = shared(read(email))
+        const final = same(now, mine) ? merged : merge(mine, now, merged)
+        if (!same(final, now)) {
+          applying = true
+          try {
+            write(email, { ...read(email), ...final })
+          } finally {
+            applying = false
+          }
+        }
+        try {
+          localStorage.setItem(syncedKey(email), JSON.stringify({ who, version, data: merged }))
+        } catch {
+          // storage blocked: it is merged again next time
+        }
+        if (!same(final, merged)) again = true
+        return
+      }
+    } catch {
+      // offline, or her session ended: this device keeps working and tries again shortly
+    }
+  })().finally(() => {
+    syncing = null
+    if (again) {
+      again = false
+      saveSoon(email)
+    }
+  })
+  return syncing
+}
+
+const watched = new Set()
+/** Keep it up to date: on opening, on coming back to the app, and every 20 seconds while it is on screen. */
+function watch(email) {
+  if (watched.has(email) || typeof window === 'undefined') return
+  watched.add(email)
+  const visible = () => document.visibilityState === 'visible' && sync(email)
+  setInterval(visible, 20_000)
+  document.addEventListener('visibilitychange', visible)
+  window.addEventListener('online', visible)
 }
 
 const subscribe = (l) => {
@@ -131,6 +253,13 @@ export function moveToGoogle(email, { withReminders = false } = {}) {
 export default function useUserData(email) {
   const data = useSyncExternalStore(subscribe, () => read(email))
   const google = useGoogle()
+  // Signed in: her data is brought over from the server, and kept up to date from here on
+  const who = google.profile?.email
+  useEffect(() => {
+    if (!who) return
+    watch(email)
+    sync(email)
+  }, [email, who])
 
   const change = useCallback((fn) => write(email, fn(read(email))), [email])
 

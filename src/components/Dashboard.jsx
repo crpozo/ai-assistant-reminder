@@ -93,7 +93,7 @@ export default function Dashboard({ user }) {
         ))}
       </div>
 
-      {/* Google Calendar: signed in, connected; otherwise the calendar lives in this browser only */}
+      {/* Signed in with Google: her calendar is Google's and the rest is the same on every device; otherwise all of it lives in this browser only */}
       <p role="status" className="-mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-tone-400">
         {google.profile ? (
           <span>
@@ -102,9 +102,9 @@ export default function Dashboard({ user }) {
           </span>
         ) : (
           <>
-            <span>Your calendar is saved on this device only.</span>
+            <span>Everything is saved on this device only.</span>
             <button type="button" onClick={signInWithGoogle} className="font-semibold text-accent hover:underline">
-              Sign in with Google to use your Google Calendar
+              Sign in with Google to have it on your phone and your computer, with your Google Calendar
             </button>
           </>
         )}
