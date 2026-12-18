@@ -10,8 +10,45 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
   const weeks = addDays(first, 35).getMonth() === cursor.getMonth() ? 6 : addDays(first, 28).getMonth() === cursor.getMonth() ? 5 : 4
   const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(first, i))
 
+  // On a phone the grid's cells are too narrow for a title: the month is a list of its days that have something
+  const busy = days
+    .filter((d) => d.getMonth() === cursor.getMonth())
+    .map((d) => ({
+      d,
+      list: events
+        .filter((e) => isSameDay(e.start, d) && sources[e.source])
+        .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start),
+    }))
+    .filter((x) => x.list.length)
+
   return (
-    <div className="overflow-hidden rounded-xl border border-fg/[0.06]">
+    <>
+    <ul className="divide-y divide-fg/[0.06] overflow-hidden rounded-xl border border-fg/[0.06] sm:hidden">
+      {busy.length === 0 && <li className="px-3 py-6 text-center text-sm text-tone-500">Nothing this month</li>}
+      {busy.map(({ d, list }) => (
+        <li key={+d} className="flex gap-3 px-3 py-2">
+          <div className={`flex h-10 w-10 shrink-0 flex-col items-center justify-center rounded-lg text-xs leading-tight ${isSameDay(d, now) ? 'bg-cyan-400 font-semibold text-ink-950' : 'bg-sunken text-tone-300'}`}>
+            <span>{WEEKDAYS[(d.getDay() + 6) % 7]}</span>
+            <span className="text-sm font-semibold">{d.getDate()}</span>
+          </div>
+          <div className="min-w-0 flex-1 space-y-0.5">
+            {list.map((e) => (
+              <button
+                key={e.id}
+                type="button"
+                onClick={() => onSelect(e.id)}
+                className={`flex w-full items-center gap-2 rounded px-1 py-0.5 text-left text-sm text-tone-200 ${selectedId === e.id ? 'bg-fg/[0.08]' : ''}`}
+              >
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SOURCE_STYLES[sources[e.source].color].dot}`} />
+                <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                <span className="shrink-0 tabular-nums text-tone-500">{e.allDay ? 'All day' : formatTime(e.start)}</span>
+              </button>
+            ))}
+          </div>
+        </li>
+      ))}
+    </ul>
+    <div className="hidden overflow-hidden rounded-xl border border-fg/[0.06] sm:block">
       <div className="grid grid-cols-7 border-b border-fg/[0.06] bg-sunken">
         {WEEKDAYS.map((d) => (
           <div key={d} className="py-2 text-center tabular-nums text-xs text-tone-500">
@@ -74,5 +111,6 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
         })}
       </div>
     </div>
+    </>
   )
 }
