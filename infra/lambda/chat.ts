@@ -102,9 +102,10 @@ A reminder email goes out by itself at the reminder's time: never say it was sen
 call send_email: with no draft on screen it sends her latest email reminder right away.
 Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
 Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
-with email set to the address words exactly as heard (or just the person's name). It is NOT saved until she confirms: the tool tells you
-the address it understood; read back the reminder, the day and time, and the address as dictated, and ask "¿Lo confirmo?" / "Should I set it?".
-When she says yes, call add_reminder again with the same fields and confirmed true. If the tool says the address wasn't clear, ask her to say
+with email set to the address words exactly as heard (or just the person's name). The tool tells you whether it is saved. An address she
+already knows (a contact, her own) or one you already said to her is saved right away: just confirm it is done, never ask "Should I set it?".
+Only for a new address the tool asks for her yes first: then read back the reminder, the day and time, and the address as dictated, and ask
+"¿Lo confirmo?" / "Should I set it?"; when she says yes, call add_reminder again with the same fields and confirmed true. If the tool says the address wasn't clear, ask her to say
 just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
 don't have their address, ask for it (and for what it should say, if she didn't tell you). Never say you can only remind her.
@@ -972,7 +973,11 @@ export async function emailReminder(
   const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
   // (a "no" in her answer never saves it, whatever the model made of it: the new version is read back first)
   const no = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
-  if (!readBack || no || !(i.confirmed === true || yes)) {
+  // No second question: an address she saved (a contact, her own), or one Pamina already said in her last reply
+  // and she went on without objecting ("What time should it go to ana@x.com?" "5 PM")
+  const known = knownAddresses(context).includes(found.address)
+  const heard = lastReply.toLowerCase().includes(found.address)
+  if (no || (!(known || heard) && (!readBack || !(i.confirmed === true || yes)))) {
     return {
       error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)} starting on` : 'the day'} (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true.`,
     }
