@@ -166,6 +166,7 @@ export function loadTalk(email, now = Date.now()) {
 function saveTalk(email, messages) {
   try {
     if (messages.length) localStorage.setItem(talkKey(email), JSON.stringify({ at: Date.now(), messages: messages.slice(-40) }))
+    else localStorage.removeItem(talkKey(email))
   } catch {
     // storage full or blocked: the conversation lives for this visit only
   }
@@ -330,6 +331,14 @@ export default function AssistantPanel({ user, active = true }) {
   const addNotes = useCallback((lines) => {
     if (!lines.length) return
     setMessages((m) => [...m, ...lines.map((n, i) => ({ id: `n${Date.now()}-${i}-${Math.random()}`, role: 'note', text: n }))].slice(-40))
+  }, [])
+
+  // Clear chat: the transcript goes; the model no longer sees those turns either
+  const clearChat = useCallback(() => {
+    clearTimers()
+    setRevealId(null)
+    setShownWords(Infinity)
+    setMessages([])
   }, [])
 
   // Signed in with Google: what she made on this device before goes to her Google Calendar
@@ -1029,7 +1038,17 @@ export default function AssistantPanel({ user, active = true }) {
         </button>
         <span className={`mt-1.5 text-xs font-semibold uppercase tracking-wide ${micOn ? 'text-accent' : 'text-rose-500'}`}>{micOn ? 'Mic on' : 'Mic off'}</span>
 
-        <div className="mt-2 flex w-full justify-end">
+        <div className="mt-2 flex w-full items-center justify-between">
+          {/* Clear the conversation on screen (what she saved stays: reminders, events, tasks) */}
+          <button
+            type="button"
+            onClick={clearChat}
+            disabled={!messages.length}
+            aria-label="Clear chat"
+            className={`h-12 rounded-full border border-fg/10 bg-card px-4 text-sm font-medium text-tone-300 shadow-card transition-ui active:scale-95 hover:text-fg ${messages.length ? '' : 'invisible'}`}
+          >
+            Clear chat
+          </button>
           <button
             type="button"
             onClick={toggleSpeaker}
