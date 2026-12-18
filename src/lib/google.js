@@ -12,7 +12,8 @@ const ERRORS = {
 }
 
 // profile: { email, name } when signed in · events: her Google Calendar · loaded: the first read came back
-let state = { profile: profileOf(loadGoogleSession()), events: [], loaded: false, error: '' }
+// fresh: she signed in just now, in this visit (what she made before goes to her calendar, see moveToGoogle)
+let state = { profile: profileOf(loadGoogleSession()), events: [], loaded: false, error: '', fresh: false }
 const listeners = new Set()
 const set = (patch) => {
   state = { ...state, ...patch }
@@ -108,6 +109,11 @@ export async function removeGoogleEvent(id) {
   }
 }
 
+/** Her Google state right now, outside React. */
+export const googleNow = () => state
+/** What she made before signing in has been carried over. */
+export const settleSignIn = () => state.fresh && set({ fresh: false })
+
 /** Take an event off the screen that the server already deleted in Google. */
 export const dropEvent = (id) => set({ events: state.events.filter((e) => e.id !== id) })
 
@@ -126,7 +132,7 @@ async function finishSignIn() {
   try {
     const session = await googleFetch('/google/session', { method: 'POST', body: { code } })
     saveGoogleSession(session)
-    set({ profile: profileOf(session), error: '' })
+    set({ profile: profileOf(session), error: '', fresh: true })
   } catch {
     set({ error: ERRORS.failed })
   }

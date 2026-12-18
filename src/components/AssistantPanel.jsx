@@ -11,7 +11,8 @@ import useVoice from '../lib/useVoice.js'
 import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
 import { diagOn, download as downloadDiag, note as diagNote } from '../lib/voiceDiag.js'
-import useUserData from '../lib/userData.js'
+import useUserData, { moveToGoogle } from '../lib/userData.js'
+import { settleSignIn } from '../lib/google.js'
 import { askAssistant, sendEmail } from '../lib/api.js'
 
 const BRIEFING = 'Brief me on today'
@@ -129,6 +130,25 @@ const loadPrefs = () => {
   }
 }
 const ALERTED_KEY = 'ceo-assistant:alerted'
+// The conversation survives leaving the page for a moment (signing in with Google, a reload): half an hour
+const TALK_MS = 30 * 60_000
+const talkKey = (email) => `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`
+export function loadTalk(email, now = Date.now()) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(talkKey(email)) ?? 'null')
+    if (!saved || !(now - saved.at < TALK_MS) || !Array.isArray(saved.messages)) return []
+    return saved.messages.filter((m) => m && typeof m.text === 'string' && ['user', 'assistant', 'note'].includes(m.role)).slice(-40)
+  } catch {
+    return []
+  }
+}
+function saveTalk(email, messages) {
+  try {
+    if (messages.length) localStorage.setItem(talkKey(email), JSON.stringify({ at: Date.now(), messages: messages.slice(-40) }))
+  } catch {
+    // storage full or blocked: the conversation lives for this visit only
+  }
+}
 
 // The email draft on screen, as context for the model (ref [d1])
 function draftContext(d) {
@@ -159,9 +179,10 @@ export default function AssistantPanel({ user, active = true }) {
   const cutReply = useRef('') // answer that was just interrupted, to filter its echo
   const cutAt = useRef(0) // ...and when it stopped
   const startBargeRef = useRef(() => {})
-  const [messages, setMessages] = useState([]) // live transcript: { id, role: 'user' | 'assistant', text }
+  const [messages, setMessages] = useState(() => loadTalk(user?.email)) // live transcript: { id, role: 'user' | 'assistant', text }
   const messagesRef = useRef(messages)
   messagesRef.current = messages
+  useEffect(() => saveTalk(user?.email, messages), [messages, user?.email])
   const [revealId, setRevealId] = useState(null) // assistant message being revealed word by word
   const transcriptEnd = useRef(null)
   const [shownWords, setShownWords] = useState(0)
@@ -287,6 +308,16 @@ export default function AssistantPanel({ user, active = true }) {
     if (!lines.length) return
     setMessages((m) => [...m, ...lines.map((n, i) => ({ id: `n${Date.now()}-${i}-${Math.random()}`, role: 'note', text: n }))].slice(-40))
   }, [])
+
+  // Signed in with Google: what she made on this device before goes to her Google Calendar
+  const googleOn = Boolean(data.google?.profile && data.google.loaded)
+  useEffect(() => {
+    if (!googleOn) return
+    moveToGoogle(userRef.current?.email, { withReminders: data.google.fresh }).then((notes) => {
+      settleSignIn()
+      addNotes(notes)
+    })
+  }, [googleOn, addNotes])
 
   // Send the draft on screen (from the Send button, or when she says "send it")
   const sendDraft = useCallback(async () => {
@@ -936,12 +967,13 @@ export default function AssistantPanel({ user, active = true }) {
             micOn
               ? listening
                 ? 'border-cyan-300 bg-cyan-400 text-ink-950 shadow-[0_0_30px_rgba(34,211,238,0.6)]'
-                : 'border-cyan-400/60 bg-card text-accent shadow-card'
-              : 'border-fg/10 bg-card text-tone-300 shadow-card hover:border-cyan-400/50'
+                : 'border-cyan-300 bg-cyan-400 text-ink-950 shadow-card'
+              : 'border-rose-400/50 bg-rose-500/10 text-rose-500 shadow-card hover:border-rose-400'
           }`}
         >
           {micOn ? <MicIcon width={24} height={24} /> : <MicOffIcon width={24} height={24} />}
         </button>
+        <span className={`mt-1.5 text-xs font-semibold uppercase tracking-wide ${micOn ? 'text-accent' : 'text-rose-500'}`}>{micOn ? 'Mic on' : 'Mic off'}</span>
 
         <div className="mt-2 flex w-full justify-end">
           <button

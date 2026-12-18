@@ -2,10 +2,10 @@
 // Saved in this browser only, except the calendar once she signs in with Google:
 // then the events are her Google Calendar (see google.js), the same on every device.
 import { useCallback, useSyncExternalStore } from 'react'
-import { cancelReminderEmail } from './api.js'
-import { fromInputs, isRepeat, nextRepeat } from './date.js'
+import { cancelReminderEmail, googleFetch } from './api.js'
+import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import { toPhone } from './phone.js'
-import useGoogle, { addGoogleEvent, dropEvent, refreshEvents, removeGoogleEvent } from './google.js'
+import useGoogle, { addGoogleEvent, dropEvent, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -55,6 +55,77 @@ const subscribe = (l) => {
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()))
 const byStart = (a, b) => a.start - b.start
 const byTime = (a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`)
+
+/**
+ * What goes to her Google Calendar once she is signed in: the events still ahead that she made on this device
+ * (they are not shown any more: the calendar is Google's) and, right after signing in, her own reminders still ahead.
+ * `same` is the Google event that is already that one, so nothing is added twice.
+ */
+export function toCarryOver(now, data, googleEvents, { withReminders = false, me = '' } = {}) {
+  const same = (title, start) => googleEvents.find((g) => g.title === title && g.start.getTime() === start.getTime())
+  const events = data.events
+    .filter((e) => (e.allDay ? e.start >= startOfDay(now) : e.end >= now))
+    .map((e) => ({
+      local: e,
+      same: same(e.title, e.start),
+      body: {
+        title: e.title,
+        date: toDateInput(e.start),
+        start: e.allDay ? undefined : toTimeInput(e.start),
+        end: e.allDay ? undefined : toTimeInput(e.end),
+        allDay: Boolean(e.allDay),
+        calendar: e.source,
+        location: e.location,
+      },
+    }))
+  const reminders = !withReminders
+    ? []
+    : data.reminders
+        .filter((r) => !r.eventId && (!r.email || r.email === me))
+        .map((r) => (isRepeat(r.repeat) ? { ...r, date: nextRepeat(r, new Date(now.getTime() - 1)) } : r))
+        .filter((r) => fromInputs(r.date, r.time) >= now)
+        .map((r) => {
+          const start = fromInputs(r.date, r.time)
+          const end = new Date(Math.min(start.getTime() + 30 * 60_000, fromInputs(r.date, '23:59').getTime()))
+          return {
+            local: r,
+            same: same(r.title, start),
+            body: { title: r.title, date: r.date, start: r.time, end: toTimeInput(end), allDay: false, calendar: 'personal', ...(isRepeat(r.repeat) ? { repeat: r.repeat } : {}) },
+          }
+        })
+  return { events, reminders }
+}
+
+let moving = null
+/** Carry them over (see toCarryOver). Returns one line per thing added, for the transcript. */
+export function moveToGoogle(email, { withReminders = false } = {}) {
+  moving ??= (async () => {
+    const notes = []
+    const g = googleNow()
+    if (!g.profile || !g.loaded) return notes
+    const data = read(email)
+    const { events, reminders } = toCarryOver(new Date(), data, g.events, { withReminders, me: data.myEmail || g.profile.email })
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    try {
+      for (const { local, same, body } of events) {
+        if (!same) await googleFetch('/calendar/events', { method: 'POST', body: { ...body, tz } })
+        write(email, { ...read(email), events: read(email).events.filter((e) => e.id !== local.id) })
+        if (!same) notes.push(`Added to Google Calendar · ${local.title}, ${formatDay(body.date)}${local.allDay ? '' : ` ${formatTime(local.start)}`}`)
+      }
+      for (const { local, same, body } of reminders) {
+        const id = same?.id ?? (await googleFetch('/calendar/events', { method: 'POST', body: { ...body, tz } })).event?.id
+        if (!id) continue
+        write(email, { ...read(email), reminders: read(email).reminders.map((r) => (r.id === local.id ? { ...r, eventId: id } : r)) })
+        if (!same) notes.push(`Added to Google Calendar · ${local.title}, ${formatDay(body.date)} ${formatTime(fromInputs(body.date, body.start))}`)
+      }
+    } catch {
+      // Google refused or the connection dropped: what is left stays here and goes next time
+    }
+    if (notes.length) await refreshEvents()
+    return notes
+  })().finally(() => (moving = null))
+  return moving
+}
 
 /** The user's data plus add / update / remove helpers for each list. */
 export default function useUserData(email) {
