@@ -198,7 +198,8 @@ export class CeoAssistantStack extends cdk.Stack {
     stage.defaultRouteSettings = { throttlingBurstLimit: 20, throttlingRateLimit: 10 }
     // /chat is public for the demo and calls paid models: keep it tight
     stage.routeSettings = {
-      'POST /chat': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
+      // (one answer is two calls: asking, then committing it once it is about to be said)
+      'POST /chat': { ThrottlingBurstLimit: 10, ThrottlingRateLimit: 2 },
       'POST /listen': { ThrottlingBurstLimit: 5, ThrottlingRateLimit: 1 },
       'POST /email': { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 0.2 },
       'DELETE /reminder-email/{id}': { ThrottlingBurstLimit: 2, ThrottlingRateLimit: 0.5 },

@@ -167,12 +167,33 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
       if (typeof body.commit === 'string') {
         if (!/^[0-9a-f-]{36}$/.test(body.commit)) throw new BadRequest('Bad commit id')
         const key = { pk: `TURN#${body.commit}`, sk: 'TURN' }
-        const turn = (await db.send(new GetCommand({ TableName: TABLE, Key: key }))).Item
+        const read = async () => (await db.send(new GetCommand({ TableName: TABLE, Key: key, ConsistentRead: true }))).Item
+        const turn = await read()
         if (!turn || (turn.ttl as number) < Date.now() / 1000) return json(410, { error: 'That answer is no longer waiting' })
-        // (asked twice, after a dropped connection: the same result, nothing done again)
+        // Asked twice (a dropped connection, a slow answer): it is done once, and both get the same result
         if (turn.result) return json(200, JSON.parse(turn.result as string))
+        try {
+          await db.send(
+            new UpdateCommand({
+              TableName: TABLE,
+              Key: key,
+              UpdateExpression: 'SET claimed = :now',
+              ConditionExpression: 'attribute_exists(pk) AND attribute_not_exists(claimed)',
+              ExpressionAttributeValues: { ':now': Date.now() },
+            })
+          )
+        } catch (err) {
+          if ((err as Error).name !== 'ConditionalCheckFailedException') throw err
+          // The first request is still at it: wait for what it comes to
+          for (let i = 0; i < 16; i++) {
+            await new Promise((r) => setTimeout(r, 500))
+            const done = (await read())?.result
+            if (done) return json(200, JSON.parse(done as string))
+          }
+          return json(409, { error: 'That answer is still being saved' })
+        }
         const result = await commitTurn(optionalString(body.reply, 'reply', 4000) ?? '', actionList(body.actions), JSON.parse(turn.held as string) as Held, calendar)
-        await db.send(new PutCommand({ TableName: TABLE, Item: { ...turn, result: JSON.stringify(result) } }))
+        await db.send(new UpdateCommand({ TableName: TABLE, Key: key, UpdateExpression: 'SET #r = :r', ExpressionAttributeNames: { '#r': 'result' }, ExpressionAttributeValues: { ':r': JSON.stringify(result) } }))
         return json(200, result)
       }
 

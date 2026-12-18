@@ -727,7 +727,8 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
       if (later) later = []
     }
   }
-  const jobs = later ?? []
+  // (a schedule whose reminder was refused after all, by a later check, is not created)
+  const jobs = (later ?? []).filter((j) => j.kind !== 'schedule' || actions.some((a) => a.input.emailId === j.id))
   later = undefined
   let held: Held | undefined
   if (!model) {
@@ -825,9 +826,12 @@ export async function commitTurn(reply: string, actions: Action[], held: Held, c
   if (failed.size) {
     // The reminder that was going to be emailed or texted is not saved at all: she hears that it failed
     actions = actions.filter((a) => !failed.has(String(a.input.emailId ?? '')) && !(a.name === 'delete_item' && failed.has(String(a.input.ref ?? ''))))
-    return { actions: actions.filter((a) => a.name !== 'add_event' || a.input.synced === true), reply: spanish ? 'No pude programarlo. Inténtalo otra vez en un momento.' : "I couldn't schedule that. Please try again in a moment." }
+    // ...and nothing of this answer touches her calendar: a meeting being moved stays where it was
+    const calendarChange = (a: Action) => a.input.synced !== true && (a.name === 'add_event' || (a.name === 'delete_item' && /^e\d+$/.test(String(a.input.ref ?? ''))))
+    return { actions: actions.filter((a) => !calendarChange(a)), reply: spanish ? 'No pude programarlo. Inténtalo otra vez en un momento.' : "I couldn't schedule that. Please try again in a moment." }
   }
-  if (!calendar) return { actions }
+  // Her Google session ended meanwhile: the calendar copy of a reminder is not made (the app would show it as a meeting)
+  if (!calendar) return { actions: actions.filter((a) => !(a.name === 'add_event' && a.input.reminder === true)) }
   const done = await writeCalendar(reply, actions, held.own, calendar)
   return { actions: done.actions, ...(done.failed ? { reply: done.reply } : {}) }
 }
