@@ -535,7 +535,7 @@ function body(event: APIGatewayProxyEventV2): Record<string, unknown> {
 /** The Google routes of the API; undefined when the route is not one of them. */
 export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2 | undefined> {
   const route = event.routeKey
-  if (!/^(GET|POST|DELETE) \/(google|me|calendar)\b/.test(route)) return undefined
+  if (!/^(GET|POST|DELETE) \/(google|me|calendar|data)\b/.test(route)) return undefined
   try {
     if (route === 'GET /google/start') return await start(event)
     if (route === 'GET /google/callback') return await callback(event)
@@ -548,6 +548,33 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
       const p = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'GOOGLE' } }))
       if (!p.Item) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
       return json(200, { email: p.Item.email, name: p.Item.name })
+    }
+    // Her tasks, reminders, names and notes: one document per person, the same on every device.
+    // A save names the version it started from; if another device saved meanwhile, it gets that one back to merge.
+    if (route === 'GET /data') {
+      const d = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'DATA' } }))
+      return json(200, { data: d.Item ? JSON.parse(d.Item.data as string) : null, version: (d.Item?.version as number) ?? 0 })
+    }
+    if (route === 'POST /data') {
+      const b = body(event)
+      const base = typeof b.base === 'number' && Number.isInteger(b.base) && b.base >= 0 ? b.base : -1
+      const data = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? JSON.stringify(b.data) : ''
+      if (base < 0 || !data || data.length > 300_000) return json(400, { error: 'Bad data' })
+      try {
+        await db.send(
+          new PutCommand({
+            TableName: TABLE,
+            Item: { pk: `USER#${user.userId}`, sk: 'DATA', data, version: base + 1, updatedAt: new Date().toISOString() },
+            ConditionExpression: base ? 'version = :base' : 'attribute_not_exists(pk)',
+            ...(base ? { ExpressionAttributeValues: { ':base': base } } : {}),
+          })
+        )
+        return json(200, { version: base + 1 })
+      } catch (err) {
+        if ((err as Error).name !== 'ConditionalCheckFailedException') throw err
+        const d = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'DATA' }, ConsistentRead: true }))
+        return json(409, { data: d.Item ? JSON.parse(d.Item.data as string) : null, version: (d.Item?.version as number) ?? 0 })
+      }
     }
     if (route === 'GET /calendar/events') {
       const q = event.queryStringParameters ?? {}

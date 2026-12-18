@@ -2,7 +2,7 @@
 // same Lambda at the reminder's time (in her time zone) to send the email with SES. The schedule deletes
 // itself after it runs; deleting the reminder in the app deletes it too.
 import { randomUUID } from 'node:crypto'
-import { CreateScheduleCommand, DeleteScheduleCommand, ResourceNotFoundException, SchedulerClient } from '@aws-sdk/client-scheduler'
+import { ConflictException, CreateScheduleCommand, DeleteScheduleCommand, ResourceNotFoundException, SchedulerClient } from '@aws-sdk/client-scheduler'
 import { sendMail } from './mail'
 import { reminderText, sendSms } from './sms'
 
@@ -61,14 +61,17 @@ export function timeZone(tz: unknown): string {
   return 'America/New_York'
 }
 
+/** An id for a schedule that is created later (see chat.ts: an answer is only acted on once the app says it). */
+export const reminderId = () => `pamina-${randomUUID()}`
+
 /** Schedules the email; returns the schedule's id (kept with the reminder so deleting it cancels the email). */
-export async function scheduleReminderEmail(r: EmailReminder): Promise<string> {
+export async function scheduleReminderEmail(r: EmailReminder, id = reminderId()): Promise<string> {
   const fn = process.env.AWS_LAMBDA_FUNCTION_NAME
   const account = ROLE?.split(':')[4]
   if (!ROLE || !fn || !account) throw new Error('Reminder emails are not set up')
-  const id = `pamina-${randomUUID()}`
   const when = scheduleOf(r)
-  await scheduler.send(
+  await scheduler
+    .send(
     new CreateScheduleCommand({
       Name: id,
       ScheduleExpression: when.expression,
@@ -84,7 +87,10 @@ export async function scheduleReminderEmail(r: EmailReminder): Promise<string> {
         RetryPolicy: { MaximumRetryAttempts: 3, MaximumEventAgeInSeconds: 3600 },
       },
     })
-  )
+    )
+    .catch((err) => {
+      if (!(err instanceof ConflictException)) throw err // this very schedule exists already: asked twice
+    })
   return id
 }
 

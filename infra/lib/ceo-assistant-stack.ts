@@ -224,6 +224,8 @@ export class CeoAssistantStack extends cdk.Stack {
     httpApi.addRoutes({ path: '/google/session', methods: [apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/google/signout', methods: [apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/me', methods: [apigw.HttpMethod.GET], integration })
+    // Her tasks, reminders, names and notes, the same on every device (kept per Google account)
+    httpApi.addRoutes({ path: '/data', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/calendar/events', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/calendar/events/{id}', methods: [apigw.HttpMethod.DELETE], integration })
     httpApi.addRoutes({ path: '/tasks', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration, authorizer })

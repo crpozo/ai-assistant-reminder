@@ -9,7 +9,7 @@ import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
-import { cancelReminderEmail, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
+import { cancelReminderEmail, type EmailReminder, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 import { resolvePhone, smsReady, writtenPhone } from './sms'
 import { guestsOf, inviteGuests, isEvent } from './guests'
 
@@ -156,6 +156,27 @@ export interface ChatInput {
   tz?: string // her time zone (IANA), for reminders sent by email
   /** Signed in with Google: writes the calendar changes to her Google Calendar (see google.ts). */
   calendar?: (actions: Action[]) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
+  /**
+   * The app asks while she may still be talking, and drops the answer if she goes on. With `hold` nothing is
+   * written yet (her calendar, emails and texts to schedule or send): what is left to do comes back in `held`,
+   * and is done by commitTurn once the app is about to say the answer. So an answer she talked over leaves no trace.
+   */
+  hold?: boolean
+}
+
+/** Work an answer leaves for when the app says it. */
+export type Job = { kind: 'schedule'; id: string; reminder: EmailReminder } | { kind: 'send'; reminder: EmailReminder; cancel: string; ref: string }
+export interface Held {
+  jobs: Job[]
+  own: boolean // she asked for a calendar change herself (not just the calendar copy of a reminder)
+}
+// Set while a held answer is worked out (a function instance serves one request at a time)
+let later: Job[] | undefined
+async function schedule(r: EmailReminder): Promise<string> {
+  if (!later) return scheduleReminderEmail(r)
+  const id = reminderId()
+  later.push({ kind: 'schedule', id, reminder: r })
+  return id
 }
 
 // Bedrock wants turns that start with the user and alternate: merge and trim to fit
@@ -176,6 +197,7 @@ export interface ChatOutput {
   source: 'model' | 'prepared'
   model?: string
   actions: Action[] // dashboard changes for the app to apply
+  held?: Held // still to be done (see ChatInput.hold)
   voice: string
   lang: 'en' | 'es' // language of the reply
   audio: string | null // base64 MP3
@@ -680,7 +702,7 @@ async function speak(text: string, voice: VoiceId = VOICE_ID): Promise<string> {
   return Buffer.from(bytes).toString('base64')
 }
 
-export async function chat({ message, context, fallback, history, tz, speak: withVoice = true, calendar }: ChatInput): Promise<ChatOutput> {
+export async function chat({ message, context, fallback, history, tz, speak: withVoice = true, calendar, hold = false }: ChatInput): Promise<ChatOutput> {
   const t0 = Date.now()
   let reply: string
   let source: ChatOutput['source'] = 'model'
@@ -691,6 +713,7 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   reply = ''
   for (const id of [...new Set([MODEL_ID, BACKUP_MODEL_ID])]) {
     try {
+      later = hold ? [] : undefined
       ;({ reply, actions, addresses } = await askModel(id, message, context, history, tz))
       // A plain goodbye always ends the call, even if the model only said goodbye
       if (GOODBYE.test(message.trim()) && !actions.some((a) => a.name === 'end_conversation')) {
@@ -701,8 +724,12 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
     } catch (err) {
       console.warn('Model unavailable', { model: id, name: (err as Error).name, message: (err as Error).message })
       note = (err as Error).name
+      if (later) later = []
     }
   }
+  const jobs = later ?? []
+  later = undefined
+  let held: Held | undefined
   if (!model) {
     reply = fallback || "I'm having trouble reaching my model right now. Please try again in a moment."
     source = 'prepared'
@@ -712,22 +739,14 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
     // Signed in with Google: a reminder she asks for is also an event on her Google Calendar
     const own = actions.some((a) => a.name === 'add_event' || (a.name === 'delete_item' && /^e/.test(String(a.input.ref))))
     actions = reminderEvents(actions, context ?? '')
-    const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
-    actions = done.actions
-    if (done.failed && !own) {
-      reply = notOnCalendar(reply, done.failed)
-    } else if (done.failed) {
-      const spanish = languageOf(reply) === 'es'
-      reply =
-        done.failed === 'reconnect'
-          ? spanish
-            ? 'No pude cambiar tu calendario: necesito que vuelvas a iniciar sesión con Google en la aplicación.'
-            : "I couldn't change your calendar: please sign in with Google again in the app."
-          : spanish
-            ? 'No pude guardar eso en tu calendario de Google. Inténtalo otra vez en un momento.'
-            : "I couldn't save that to your Google Calendar. Please try again in a moment."
+    const changes = actions.some((a) => (a.name === 'add_event' && a.input.synced !== true) || (a.name === 'delete_item' && /^e/.test(String(a.input.ref))))
+    if (hold) {
+      if (changes) held = { jobs, own }
+    } else {
+      ;({ reply, actions } = await writeCalendar(reply, actions, own, calendar))
     }
   }
+  if (hold && jobs.length) held ??= { jobs, own: false }
   // The app says Google is connected but her session is gone: the reminder is saved, its calendar copy is not
   if (model && !calendar && /^Google Calendar: connected/m.test(context ?? '') && actions.some((a) => a.name === 'add_reminder' && forHerself(a.input, context ?? ''))) {
     reply = notOnCalendar(reply, 'reconnect')
@@ -761,7 +780,56 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   } catch (err) {
     console.error('Polly failed', { name: (err as Error).name, message: (err as Error).message })
   }
-  return { reply, ...(say !== reply ? { say } : {}), source, model, actions, voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+  return { reply, ...(say !== reply ? { say } : {}), source, model, actions, ...(held ? { held } : {}), voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
+}
+
+/** Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead. */
+async function writeCalendar(reply: string, actions: Action[], own: boolean, calendar: NonNullable<ChatInput['calendar']>): Promise<{ reply: string; actions: Action[]; failed: boolean }> {
+  const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
+  if (!done.failed) return { reply, actions: done.actions, failed: false }
+  if (!own) return { reply: notOnCalendar(reply, done.failed), actions: done.actions, failed: true }
+  const spanish = languageOf(reply) === 'es'
+  return {
+    actions: done.actions,
+    failed: true,
+    reply:
+      done.failed === 'reconnect'
+        ? spanish
+          ? 'No pude cambiar tu calendario: necesito que vuelvas a iniciar sesión con Google en la aplicación.'
+          : "I couldn't change your calendar: please sign in with Google again in the app."
+        : spanish
+          ? 'No pude guardar eso en tu calendario de Google. Inténtalo otra vez en un momento.'
+          : "I couldn't save that to your Google Calendar. Please try again in a moment.",
+  }
+}
+
+/**
+ * The app is about to say a held answer: do what it left (see ChatInput.hold). `reply` comes back only when
+ * she must hear something else, because part of it could not be done.
+ */
+export async function commitTurn(reply: string, actions: Action[], held: Held, calendar?: ChatInput['calendar']): Promise<{ actions: Action[]; reply?: string }> {
+  const spanish = languageOf(reply) === 'es'
+  const failed = new Set<string>() // schedule ids and refs of what could not be done
+  for (const job of held.jobs) {
+    try {
+      if (job.kind === 'schedule') await scheduleReminderEmail(job.reminder, job.id)
+      else {
+        await sendReminderEmail(job.reminder)
+        await cancelReminderEmail(job.cancel).catch(() => {})
+      }
+    } catch (err) {
+      console.warn('Held job failed', { kind: job.kind, name: (err as Error).name, message: (err as Error).message })
+      failed.add(job.kind === 'schedule' ? job.id : job.ref)
+    }
+  }
+  if (failed.size) {
+    // The reminder that was going to be emailed or texted is not saved at all: she hears that it failed
+    actions = actions.filter((a) => !failed.has(String(a.input.emailId ?? '')) && !(a.name === 'delete_item' && failed.has(String(a.input.ref ?? ''))))
+    return { actions: actions.filter((a) => a.name !== 'add_event' || a.input.synced === true), reply: spanish ? 'No pude programarlo. Inténtalo otra vez en un momento.' : "I couldn't schedule that. Please try again in a moment." }
+  }
+  if (!calendar) return { actions }
+  const done = await writeCalendar(reply, actions, held.own, calendar)
+  return { actions: done.actions, ...(done.failed ? { reply: done.reply } : {}) }
 }
 
 const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)\b/i
@@ -882,7 +950,7 @@ export async function emailReminder(
   // Already scheduled in an earlier turn: a second email must not go out
   if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context)) return { error: ALREADY }
   try {
-    const emailId = await scheduleReminderEmail({
+    const emailId = await schedule({
       to: found.address,
       title: i.title.trim().slice(0, 140),
       note: typeof i.note === 'string' ? i.note.trim().slice(0, 200) : undefined,
@@ -955,7 +1023,7 @@ export async function smsReminder(
   spanish = languageOf(message) === 'es',
   lastReply = '',
   ready: () => Promise<{ ok: boolean }> = smsReady,
-  schedule: typeof scheduleReminderEmail = scheduleReminderEmail
+  scheduleIt: (r: EmailReminder) => Promise<string> = schedule
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (!byText(name, raw)) return undefined
@@ -1007,7 +1075,7 @@ export async function smsReminder(
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
   if (!ANOTHER.test(message) && sameReminder({ ...i, phone: found.phone }, context)) return { error: ALREADY }
   try {
-    const emailId = await schedule({
+    const emailId = await scheduleIt({
       to: '',
       phone: found.phone,
       title: i.title.trim().slice(0, 140),
@@ -1039,12 +1107,18 @@ export async function sendReminderNow(context = '', tz?: string, spanish = false
       .formatToParts(new Date())
       .map((p) => [p.type, p.value])
   )
-  try {
-    await sendReminderEmail({ to, title, date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}`, tz: zone, spanish })
-  } catch {
-    return { error: 'The email could not be sent right now. Tell her it failed; the reminder still goes out at its time.' }
+  const reminder = { to, title, date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}`, tz: zone, spanish }
+  if (later) {
+    // Sent once the app says this answer (see ChatInput.hold)
+    later.push({ kind: 'send', reminder, cancel: id, ref })
+  } else {
+    try {
+      await sendReminderEmail(reminder)
+    } catch {
+      return { error: 'The email could not be sent right now. Tell her it failed; the reminder still goes out at its time.' }
+    }
+    await cancelReminderEmail(id).catch(() => {})
   }
-  await cancelReminderEmail(id).catch(() => {})
   return { done: { name: 'delete_item', input: { ref } }, note: `Sent just now to ${to}, and that reminder is off her list. Tell her it was sent.` }
 }
 

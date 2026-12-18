@@ -5,12 +5,14 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import {
   DeleteCommand,
   DynamoDBDocumentClient,
+  GetCommand,
   PutCommand,
   QueryCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb'
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 } from 'aws-lambda'
-import { chat } from './chat'
+import { chat, commitTurn, type Held } from './chat'
+import type { Action } from './actions'
 import { streamingToken } from './assembly'
 import { googleRoute, signedIn, syncCalendar } from './google'
 import { MailError, sendMail } from './mail'
@@ -54,6 +56,15 @@ function parseBody(raw: string | undefined, isBase64?: boolean): Record<string, 
     // fall through
   }
   throw new BadRequest('Body must be a JSON object')
+}
+
+// The actions of an answer, as the app sends them back when it commits it
+function actionList(value: unknown): Action[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((a) => a && typeof a === 'object' && typeof a.name === 'string' && a.input && typeof a.input === 'object' && !Array.isArray(a.input))
+    .slice(0, 40)
+    .map((a) => ({ name: a.name, input: a.input }) as Action)
 }
 
 // Recent conversation for /chat: up to 12 turns of up to 600 characters each (an address can be dictated over several)
@@ -142,8 +153,6 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
   if (route === 'POST /chat') {
     try {
       const body = parseBody(event.body, event.isBase64Encoded)
-      const message = optionalString(body.message, 'message', 2000)
-      if (!message) throw new BadRequest('message is required')
       // Signed in with Google: calendar changes are written to her Google Calendar before she hears "done"
       const user = await signedIn(event).catch(() => undefined)
       const tz = optionalString(body.tz, 'tz', 64)
@@ -152,18 +161,38 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           .filter(([ref, id]) => /^e\d{1,3}$/.test(ref) && typeof id === 'string' && /^[\w-]{1,1024}$/.test(id))
           .slice(0, 100)
       ) as Record<string, string>
-      return json(
-        200,
-        await chat({
-          message,
-          context: optionalString(body.context, 'context', 25000),
-          fallback: optionalString(body.fallback, 'fallback', 600),
-          history: turns(body.history),
-          tz,
-          speak: body.speak !== false,
-          calendar: user ? (actions) => syncCalendar(user.userId, actions, eventIds, tz) : undefined,
-        })
-      )
+      const calendar = user ? (actions: Action[]) => syncCalendar(user.userId, actions, eventIds, tz) : undefined
+
+      // The app is about to say an answer it asked for with `hold`: do now what that answer left to do
+      if (typeof body.commit === 'string') {
+        if (!/^[0-9a-f-]{36}$/.test(body.commit)) throw new BadRequest('Bad commit id')
+        const key = { pk: `TURN#${body.commit}`, sk: 'TURN' }
+        const turn = (await db.send(new GetCommand({ TableName: TABLE, Key: key }))).Item
+        if (!turn || (turn.ttl as number) < Date.now() / 1000) return json(410, { error: 'That answer is no longer waiting' })
+        // (asked twice, after a dropped connection: the same result, nothing done again)
+        if (turn.result) return json(200, JSON.parse(turn.result as string))
+        const result = await commitTurn(optionalString(body.reply, 'reply', 4000) ?? '', actionList(body.actions), JSON.parse(turn.held as string) as Held, calendar)
+        await db.send(new PutCommand({ TableName: TABLE, Item: { ...turn, result: JSON.stringify(result) } }))
+        return json(200, result)
+      }
+
+      const message = optionalString(body.message, 'message', 2000)
+      if (!message) throw new BadRequest('message is required')
+      const { held, ...answer } = await chat({
+        message,
+        context: optionalString(body.context, 'context', 25000),
+        fallback: optionalString(body.fallback, 'fallback', 600),
+        history: turns(body.history),
+        tz,
+        speak: body.speak !== false,
+        calendar,
+        hold: body.hold === true,
+      })
+      if (!held) return json(200, answer)
+      // What this answer still has to do waits here (a quarter of an hour) for the app to say it
+      const commit = randomUUID()
+      await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `TURN#${commit}`, sk: 'TURN', held: JSON.stringify(held), ttl: Math.floor(Date.now() / 1000) + 900 } }))
+      return json(200, { ...answer, commit })
     } catch (err) {
       if (err instanceof BadRequest) return json(400, { error: err.message })
       console.error('Chat failed', { err })
