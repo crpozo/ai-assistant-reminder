@@ -226,9 +226,13 @@ async function domainFrom(after: string, context: string): Promise<string | unde
  * turns: her recent messages, oldest first, the latest last. replies: Pamina's recent replies (an address she
  * already read back counts). Undefined when the conversation isn't about an address.
  */
+const STARTS_OVER =
+  /(?<!\p{L})(reminder|recordatorio|remind|recu[eé]rd\p{L}*|recordar\p{L}*|av[ií]s\p{L}*)(?!\p{L})|(?<!\p{L})(e-?mail|correo|address|direcci[oó]n)\s+(is|es)(?!\p{L})/iu
 export async function guessAddress(turns: string[], context = '', replies: string[] = []): Promise<Resolved | undefined> {
-  const recent = turns.slice(-6) // the name can come a few messages before the domain
-  const latest = recent[recent.length - 1] ?? ''
+  const latest = turns[turns.length - 1] ?? ''
+  // A new reminder or "his email is…" starts over: an address dictated or read back earlier was somebody else's
+  const fresh = STARTS_OVER.test(latest)
+  const recent = fresh ? [latest] : turns.slice(-6) // the name can come a few messages before the domain
   if (!MAIL_TALK.test([...recent.slice(-4), ...replies.slice(-2)].join(' '))) return undefined
   const dictating = !!segment(latest)
   // Only while the address is the subject: dictating it, talking about it, or saying yes to it
@@ -254,7 +258,7 @@ export async function guessAddress(turns: string[], context = '', replies: strin
   }
   // Not dictating now ("yes, that's the email"): the address she already heard read back
   if (!dictating) {
-    for (const reply of replies.slice(-3).reverse()) {
+    for (const reply of fresh ? [] : replies.slice(-3).reverse()) {
       const s = segment(reply, true)
       const r = s && (await resolveAddress(s.whole, context))
       if (r?.sure) return { ...r, heard: latest }

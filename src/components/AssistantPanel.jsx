@@ -131,7 +131,10 @@ const NOT_THE_TASK = new Set(
   monday tuesday wednesday thursday friday saturday sunday
   am pm morning afternoon evening night noche tarde madrugada dia día day semana week`.split(/\s+/)
 )
+// She is in the middle of dictating an address ("his email is cr"): wait for the rest
+const MID_ADDRESS = /(?<!\p{L})(e-?mail|correo|address|direcci[oó]n)\s+(is|es)(\s+\S{1,3})?[\s.,…]*$/iu
 function incomplete(text) {
+  if (MID_ADDRESS.test(text)) return true
   if (!REMIND.test(text)) return false
   if (!text.match(WHEN)) return true
   const rest = wordsOf(text.replace(REMIND, ' ').replace(WHEN, ' ')).filter((w) => w.length > 2 && !NOT_THE_TASK.has(w) && !/^\d+$/.test(w))
