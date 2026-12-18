@@ -348,6 +348,7 @@ async function askModel(
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
+        if (action && calls.filter((c) => c.name === 'add_event' || c.name === 'add_reminder').length === 1) fixTomorrow(action, message, context)
         if (action) {
           const gone = [...actions.map((x) => x.input), ...calls.filter((c) => c.name === 'delete_item' || c.name === 'complete_task').map((c) => c.input)]
           fixUnchanged(action, message, context, gone.map((x) => String((x as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^r\d+$/.test(r)))
@@ -484,6 +485,22 @@ const HALF_DAY =
 const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
 const EARLY =
   /(?<!\p{L})(despi[eé]rt\p{L}*|lev[aá]nt\p{L}*|desayun\p{L}*|vuelo|aeropuerto|pastillas?|medicinas?|medicamentos?|gimnasio|gym|wake\p{L}*|get up|breakfast|flight|airport|pills?|medicine|meds|workout)(?!\p{L})/iu
+/**
+ * "Mañana" / "tomorrow" is the day after today, whatever date the model wrote. Only when it is the one day she
+ * names and the one thing she asks for (in "mañana la reunión, y recuérdame comprar pan" the bread is for today).
+ */
+export function fixTomorrow(action: Action, message: string, context?: string): void {
+  if (action.name !== 'add_event' && action.name !== 'add_reminder') return
+  const input = action.input as { date?: string }
+  const today = context?.match(/\((\d{4}-\d{2}-\d{2}) \d{2}:\d{2}\)/)?.[1]
+  if (!today || input.date !== today) return
+  const days = OTHER_DAYS.filter(([re]) => re.test(message)).map(([, d]) => d)
+  if (days.length !== 1 || days[0] !== 1 || MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message))) return
+  const next = new Date(`${today}T12:00:00Z`)
+  next.setUTCDate(next.getUTCDate() + 1)
+  input.date = next.toISOString().slice(0, 10)
+}
+
 export function fixHalfDay(action: Action, message: string, context?: string, moved = false): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
@@ -515,12 +532,20 @@ export function fixHalfDay(action: Action, message: string, context?: string, mo
       input.end = at(Number(input.end.slice(0, 2)) + 12).slice(0, 3) + input.end.slice(3)
     }
   }
-  // Only this evening is still ahead
-  if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
+  // Waking up, breakfast, a flight, a pill, the gym: the early hour is what she means
+  const early = EARLY.test(message)
+  // Only this evening is still ahead...
+  if (now && input.date === now[1] && am <= now[2] && pm > now[2]) {
+    if (!early) return toPm()
+    // ...but nobody is woken up at six in the evening: it is the next morning
+    const next = new Date(`${now[1]}T12:00:00Z`)
+    next.setUTCDate(next.getUTCDate() + 1)
+    input.date = next.toISOString().slice(0, 10)
+    input[key] = am
+    return
+  }
   // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
   const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
-  // Waking up, breakfast, a flight, a pill, the gym: the early hour the model saved is what she means
-  const early = EARLY.test(message)
   if (now && !named && !moved && !early && h < 12 && am <= now[2] && pm > now[2]) {
     const next = new Date(`${now[1]}T12:00:00Z`)
     next.setUTCDate(next.getUTCDate() + 1)
