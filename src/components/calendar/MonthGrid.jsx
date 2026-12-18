@@ -2,11 +2,13 @@ import { addDays, formatTime, isSameDay, startOfMonth, startOfWeek } from '../..
 import { SOURCE_STYLES } from './sourceStyles.js'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-const MAX_PER_DAY = 3
+const MAX_PER_DAY = 4
 
 export default function MonthGrid({ cursor, events, sources, selectedId, onSelect, onOpenDay, now }) {
   const first = startOfWeek(startOfMonth(cursor))
-  const days = Array.from({ length: 42 }, (_, i) => addDays(first, i))
+  // Only the weeks this month touches (five most months), so the whole month fits without scrolling
+  const weeks = addDays(first, 35).getMonth() === cursor.getMonth() ? 6 : addDays(first, 28).getMonth() === cursor.getMonth() ? 5 : 4
+  const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(first, i))
 
   return (
     <div className="overflow-hidden rounded-xl border border-fg/[0.06]">
@@ -61,8 +63,8 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
                     } ${inMonth ? 'text-tone-300' : 'text-tone-500'}`}
                   >
                     <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${SOURCE_STYLES[sources[e.source].color].dot}`} />
-                    {!e.allDay && <span className="hidden tabular-nums text-tone-500 xl:inline">{formatTime(e.start)}</span>}
-                    <span className="truncate">{e.title}</span>
+                    <span className="min-w-0 flex-1 truncate">{e.title}</span>
+                    {!e.allDay && <span className="hidden shrink-0 tabular-nums text-tone-500 lg:inline">{formatTime(e.start)}</span>}
                   </button>
                 ))}
                 {extra > 0 && <p className="px-1 text-xs font-medium text-accent">+{extra} more</p>}
