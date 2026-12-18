@@ -1,14 +1,32 @@
+import { useLayoutEffect, useRef, useState } from 'react'
 import { addDays, formatTime, isSameDay, startOfMonth, startOfWeek } from '../../lib/date.js'
 import { SOURCE_STYLES } from './sourceStyles.js'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-const MAX_PER_DAY = 4
+const LINE = 21 // px one event takes in a day's cell
 
 export default function MonthGrid({ cursor, events, sources, selectedId, onSelect, onOpenDay, now }) {
   const first = startOfWeek(startOfMonth(cursor))
   // Only the weeks this month touches (five most months), so the whole month fits without scrolling
   const weeks = addDays(first, 35).getMonth() === cursor.getMonth() ? 6 : addDays(first, 28).getMonth() === cursor.getMonth() ? 5 : 4
   const days = Array.from({ length: weeks * 7 }, (_, i) => addDays(first, i))
+
+  // The whole month fits the window: the grid is as tall as the room left under it, and each day shows as many
+  // events as fit (then "+2 more")
+  const grid = useRef(null)
+  const [height, setHeight] = useState(null)
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = grid.current
+      if (!el || !el.offsetParent) return setHeight(null) // hidden on a phone (the list is shown instead)
+      const top = el.getBoundingClientRect().top + window.scrollY
+      setHeight(Math.max(weeks * 64, window.innerHeight - top - 44))
+    }
+    fit()
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [weeks])
+  const MAX_PER_DAY = height ? Math.max(1, Math.floor((height / weeks - 40) / LINE)) : 4
 
   // On a phone the grid's cells are too narrow for a title: the month is a list of its days that have something
   const busy = days
@@ -57,14 +75,16 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
         ))}
       </div>
 
-      <div className="grid grid-cols-7">
+      <div ref={grid} className="grid grid-cols-7" style={height ? { height, gridTemplateRows: `repeat(${weeks}, minmax(0, 1fr))` } : undefined}>
         {days.map((d, i) => {
           const inMonth = d.getMonth() === cursor.getMonth()
           const today = isSameDay(d, now)
           const dayEvents = events
             .filter((e) => isSameDay(e.start, d) && sources[e.source])
             .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start)
-          const extra = dayEvents.length - MAX_PER_DAY
+          // The last line is "+N more" when they don't all fit
+          const shown = dayEvents.length > MAX_PER_DAY ? Math.max(0, MAX_PER_DAY - 1) : dayEvents.length
+          const extra = dayEvents.length - shown
 
           return (
             <div
@@ -75,7 +95,7 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
               onClick={() => onOpenDay(d)}
               onKeyDown={(e) => e.key === 'Enter' && onOpenDay(d)}
               aria-label={`Open ${d.toDateString()}`}
-              className={`min-h-28 cursor-pointer p-1.5 transition-ui hover:bg-fg/[0.03] ${
+              className={`${height ? 'min-h-0 overflow-hidden' : 'min-h-28'} cursor-pointer p-1.5 transition-ui hover:bg-fg/[0.03] ${
                 i % 7 ? 'border-l border-fg/[0.06]' : ''
               } ${i >= 7 ? 'border-t border-fg/[0.06]' : ''} ${inMonth ? '' : 'bg-sunken/60'}`}
             >
@@ -87,7 +107,7 @@ export default function MonthGrid({ cursor, events, sources, selectedId, onSelec
                 {d.getDate()}
               </span>
               <div className="space-y-0.5">
-                {dayEvents.slice(0, MAX_PER_DAY).map((e) => (
+                {dayEvents.slice(0, shown).map((e) => (
                   <button
                     key={e.id}
                     type="button"
