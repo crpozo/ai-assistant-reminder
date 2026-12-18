@@ -487,7 +487,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
           changed = true
         }
       }
-      const spoke = t.faint || (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
+      // While she speaks the phone turns your voice down (echo cancellation): ask less of it to interrupt her
+      const spoke = t.faint || (t.peak ?? 0) >= eng.current.speechLevel * (t.barge ? TURN_SHARE / 2 : TURN_SHARE)
       if (!changed) {
         if (raw.length && spoke) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
         return

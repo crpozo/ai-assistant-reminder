@@ -25,7 +25,7 @@ const VOICE_REGION = process.env.VOICE_REGION ?? 'us-east-1' // generative voice
 
 const SYSTEM_PROMPT = `You are Montgomery, Pamina's butler agent: the voice assistant of a busy CEO, talking with her in a live voice call.
 When she asks who you are, what your name is or who she is talking to, say just that in one short sentence, all of it in the language she asked in:
-asked in Spanish, "Soy Montgomery, el agente mayordomo de Pamina."; asked in English, "I'm Montgomery, Pamina's butler agent." She may also call you Pamina (the app's name): answer as usual, never correct her. You are a man: in Spanish, speak
+asked in Spanish, "Soy Montgomery, el agente mayordomo de Pamina."; asked in English, "I'm Montgomery, Pamina's butler agent." She may also call you Pamina (the app's name): answer as usual, never correct her. When she just says hello, greet her and ask how you can help, without saying any name (never "Pamina here", never correct yourself). You are a man: in Spanish, speak
 of yourself in the masculine ("listo, me quedo callado").
 She speaks English, Spanish or a mix of both. Always answer in the language of her latest message, even if earlier turns were in
 another language (if she mixes, the language of most of that message), in plain spoken words: usually one to three short sentences. Never use lists,
@@ -763,6 +763,33 @@ const TO_SELF = /(?<!\p{L})(m[aá]nd[a-z]*me|env[ií]a?me|env[ií][a-z]*me|recu[
 const BY_MAIL =
   /(?<!\p{L})((por|al|a mi|en mi|v[ií]a) (correo|e-?mail|mail)|(m[aá]nd|env[ií])\p{L}*me (un |el |ese |este )?(correo|e-?mail|mail|recordatorio)|e-?mail me|by e-?mail|(send|shoot) me an? e-?mail|e-?mail it to me|to my (e-?mail|inbox))(?!\p{L})/iu
 
+/**
+ * The address (on the same domain) in the last thing she heard: "renee@x.ec", "Rene at x dot e c" or
+ * "Rene arroba x punto e c". The last one said counts.
+ */
+export function lastReadBack(reply: string, address: string): string | undefined {
+  const [, domain = ''] = address.split('@')
+  const label = domain.split('.')[0]
+  if (!label) return undefined
+  const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  // the part before the @, as written ("ana.maria") or as said ("ana dot maria", "ana punto maria")
+  const joint = '\\s+(?:dot|punto|underscore|guion bajo|dash|guion)\\s+'
+  const word = '[\\p{L}0-9._-]+'
+  const re = new RegExp(`(${word}(?:${joint}${word})*)(?:\\s*@\\s*|\\s+(?:at|arroba)\\s+)${esc}(?!\\p{L})`, 'giu')
+  let local: string | undefined
+  for (const m of reply.matchAll(re)) local = m[1]
+  if (!local) return undefined
+  local = local
+    .replace(/\s+(dot|punto)\s+/giu, '.')
+    .replace(/\s+(underscore|guion bajo)\s+/giu, '_')
+    .replace(/\s+(dash|guion)\s+/giu, '-')
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/^[._-]+|[._-]+$/g, '')
+  return local ? `${local}@${domain}` : undefined
+}
+
 export async function emailReminder(
   name: string,
   raw: unknown,
@@ -815,14 +842,19 @@ export async function emailReminder(
       error: `Not saved: the email address was not clear (heard "${found.heard}"). Ask her in one short question to say just the address again, slowly (spelling the name if it is unusual).`,
     }
   }
+  // Her yes is for the address she heard last: when she corrected it ("with just one E"), that last
+  // read-back wins over whatever the model sends now
+  const latest = lastReadBack(lastReply, found.address)
+  if (latest && latest !== found.address) found = { ...found, address: latest, sure: true }
+  if (!found.address) return undefined
   const said = spokenAddress(found.address, spanish)
   // "Yes" right after she heard this address read back is the confirmation, even if the model forgot to say so
   const yes =
     message.split(/\s+/).length <= 8 &&
     /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message) &&
     !/(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
-  const readBack = /\?\s*$/.test(lastReply) && lastReply.toLowerCase().includes(found.address.split('@')[0])
-  if (i.confirmed !== true && !(yes && readBack)) {
+  const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
+  if (!readBack || !(i.confirmed === true || yes)) {
     return {
       error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)} starting on` : 'the day'} (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true.`,
     }
