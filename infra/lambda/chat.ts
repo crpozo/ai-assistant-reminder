@@ -1078,8 +1078,8 @@ export async function smsReminder(
   if (!found.phone) {
     return {
       error: found.mine
-        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence to save it once under "Your phone" on the Dashboard, and that then you can text her reminders. Offer the reminder in the app or by email meanwhile.'
-        : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code (or to add the person with their number to "Names and emails" on the Dashboard). Do not say any number you were not given.`,
+        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence that text messages are not set up for her yet, and offer the reminder in the app or by email instead.'
+        : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code. Do not say any number you were not given.`,
     }
   }
   // Text messages go only to her own number, the one she agreed to receive them on under "Your phone"

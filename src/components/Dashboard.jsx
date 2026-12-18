@@ -1,4 +1,3 @@
-import NameList from './NameList.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useUserData from '../lib/userData.js'
@@ -28,16 +27,6 @@ export default function Dashboard({ user }) {
       {/* Calendar */}
       <CalendarCard events={events} sources={calendarCategories} onAdd={data.addEvent} onDelete={data.removeEvent} />
 
-      {/* Her email and phone (the text-message consent lives here) and the names she uses: out of the way until opened */}
-      <details className="group">
-        <summary className="cursor-pointer list-none text-sm font-medium text-tone-400 hover:text-fg [&::-webkit-details-marker]:hidden">
-          <span className="group-open:hidden">Settings ›</span>
-          <span className="hidden group-open:inline">Settings ⌄</span>
-        </summary>
-        <div className="mt-4">
-          <NameList names={data.names} onAdd={data.addName} onRemove={data.removeName} myEmail={data.myEmail} onSetMyEmail={data.setMyEmail} myPhone={data.myPhone} onSetMyPhone={data.setMyPhone} />
-        </div>
-      </details>
     </section>
   )
 }

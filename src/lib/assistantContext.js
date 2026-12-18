@@ -80,7 +80,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     // The address she signed in with: "email me" needs no dictation
     /@/.test(me)
       ? `Her own email (for reminders or emails to herself): ${me}`
-      : 'Her own email: not saved yet. The first time she wants an email to herself, ask for her address, or she can type it under "Your email" on the Dashboard.',
+      : 'Her own email: not saved yet. The first time she wants an email to herself, ask for her address.',
     // Her own number, for "text me a reminder" (only said when she saved one)
     ...(/^\+\d{8,15}$/.test(myPhone) ? [`Her own phone (for text messages to herself): ${myPhone}`] : []),
     // Names she types on the dashboard: speech recognition can't spell names it never heard, the model can fix them
