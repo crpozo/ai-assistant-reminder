@@ -368,8 +368,8 @@ export function check(
       const hers = forHerself(input, context)
       const google = /^Google Calendar: connected/m.test(context)
       const cal = !hers
-        ? google && email
-          ? ` It is also put on her Google Calendar at that time with ${email} invited, so Google sends that person the calendar invitation: say so in a few words ("y le llegó la invitación a su calendario", "and they get the calendar invitation too").`
+        ? email
+          ? ` ${email} also gets an email now with a link that puts it on their own calendar${google ? ', and it is on her Google Calendar too' : ''}: say so in a few words ("y le mandé un enlace para ponerlo en su calendario", "and I sent them a link to add it to their calendar"). No invitation is sent.`
           : ''
         : google
           ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'

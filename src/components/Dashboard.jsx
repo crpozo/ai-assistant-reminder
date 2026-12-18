@@ -1,3 +1,4 @@
+import ContactList from './ContactList.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useUserData from '../lib/userData.js'
@@ -26,6 +27,9 @@ export default function Dashboard({ user }) {
 
       {/* Calendar */}
       <CalendarCard events={events} sources={calendarCategories} onAdd={data.addEvent} onDelete={data.removeEvent} />
+
+      {/* Contacts: people she sends reminders to, under the calendar and closed until opened */}
+      <ContactList names={data.names} onAdd={data.addName} onRemove={data.removeName} />
 
     </section>
   )

@@ -21,6 +21,7 @@ export interface EmailReminder {
   tz: string // IANA time zone, e.g. America/Guayaquil
   spanish: boolean
   repeat?: string // daily | weekdays | weekly: it goes out again and again, from `date` on
+  link?: boolean // for somebody else: when it is set they get an email with a link that puts it on their own calendar
 }
 
 const DAYS = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT']
@@ -70,6 +71,7 @@ export async function scheduleReminderEmail(r: EmailReminder, id = reminderId())
   const account = ROLE?.split(':')[4]
   if (!ROLE || !fn || !account) throw new Error('Reminder emails are not set up')
   const when = scheduleOf(r)
+  let made = true
   await scheduler
     .send(
     new CreateScheduleCommand({
@@ -90,7 +92,10 @@ export async function scheduleReminderEmail(r: EmailReminder, id = reminderId())
     )
     .catch((err) => {
       if (!(err instanceof ConflictException)) throw err // this very schedule exists already: asked twice
+      made = false
     })
+  // Somebody else's reminder: they hear about it now, with a link that puts it on their own calendar
+  if (made && r.link && r.to) await sendCalendarLink(r).catch((err) => console.warn('Calendar link not sent', { name: (err as Error).name, message: (err as Error).message }))
   return id
 }
 
@@ -103,12 +108,26 @@ export async function cancelReminderEmail(id: string): Promise<void> {
   }
 }
 
-/** Called by the schedule at the reminder's time. */
-export async function sendReminderEmail(r: EmailReminder): Promise<void> {
-  if (r.phone) {
-    await sendSms(r.phone, reminderText(r))
-    return
-  }
+const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY' }
+/**
+ * A link that opens Google Calendar with the reminder filled in (half an hour, repeating if it repeats): the person
+ * presses Save and it is on their own calendar. An invitation from an address they don't know is not added by Google.
+ */
+export function calendarLink(r: Pick<EmailReminder, 'title' | 'note' | 'date' | 'time' | 'tz' | 'repeat'>): string {
+  // Monday to Friday never starts on a weekend
+  const dow = new Date(`${r.date}T00:00:00Z`).getUTCDay()
+  const skip = r.repeat === 'weekdays' ? (dow === 6 ? 2 : dow === 0 ? 1 : 0) : 0
+  const day = new Date(Date.parse(`${r.date}T00:00:00Z`) + skip * 86_400_000).toISOString().slice(0, 10).replace(/-/g, '')
+  const mins = Math.min(Number(r.time.slice(0, 2)) * 60 + Number(r.time.slice(3)) + 30, 23 * 60 + 59)
+  const end = `${String(Math.floor(mins / 60)).padStart(2, '0')}${String(mins % 60).padStart(2, '0')}00`
+  const q = new URLSearchParams({ action: 'TEMPLATE', text: r.title, dates: `${day}T${r.time.replace(':', '')}00/${day}T${end}`, ctz: r.tz })
+  if (r.note) q.set('details', r.note)
+  if (r.repeat && RULES[r.repeat]) q.set('recur', RULES[r.repeat])
+  return `https://calendar.google.com/calendar/render?${q}`
+}
+
+/** When the reminder is set for, as a sentence ("It repeats every Tuesday at 5:00 PM."). */
+function whenLine(r: EmailReminder): string {
   const when = new Date(`${r.date}T${r.time}:00Z`).toLocaleString(r.spanish ? 'es' : 'en-US', {
     weekday: 'long',
     month: 'long',
@@ -124,7 +143,26 @@ export async function sendReminderEmail(r: EmailReminder): Promise<void> {
   const often = r.spanish
     ? { daily: 'todos los días', weekdays: 'de lunes a viernes', weekly: `cada ${day}` }[r.repeat ?? '']
     : { daily: 'every day', weekdays: 'Monday to Friday', weekly: `every ${day}` }[r.repeat ?? '']
-  const set = often ? (r.spanish ? `Se repite ${often} a las ${hour}.` : `It repeats ${often} at ${hour}.`) : r.spanish ? `Programado para el ${when}.` : `Set for ${when}.`
+  return often ? (r.spanish ? `Se repite ${often} a las ${hour}.` : `It repeats ${often} at ${hour}.`) : r.spanish ? `Programado para el ${when}.` : `Set for ${when}.`
+}
+
+/** Sent once, when a reminder for somebody else is set. */
+export async function sendCalendarLink(r: EmailReminder): Promise<void> {
+  const note = r.note ? `\n${r.note}\n` : ''
+  const body = r.spanish
+    ? `Hola,\n\nTe pusieron un recordatorio:\n\n${r.title}\n${note}\n${whenLine(r)}\n\nA esa hora te llegará un correo. Para tenerlo también en tu Google Calendar, abre este enlace y pulsa "Guardar":\n\n${calendarLink(r)}\n\nPamina`
+    : `Hi,\n\nA reminder was set for you:\n\n${r.title}\n${note}\n${whenLine(r)}\n\nYou will get an email at that time. To have it on your Google Calendar too, open this link and press "Save":\n\n${calendarLink(r)}\n\nPamina`
+  await sendMail({ to: r.to, subject: `${r.spanish ? 'Nuevo recordatorio' : 'New reminder'}: ${r.title}`, body })
+}
+
+/** Called by the schedule at the reminder's time. */
+export async function sendReminderEmail(r: EmailReminder): Promise<void> {
+  if (r.phone) {
+    await sendSms(r.phone, reminderText(r))
+    return
+  }
+  const note = r.note ? `\n${r.note}\n` : ''
+  const set = whenLine(r)
   const body = r.spanish
     ? `Hola,\n\nEste es tu recordatorio:\n\n${r.title}\n${note}\n${set}\n\nPamina`
     : `Hi,\n\nThis is your reminder:\n\n${r.title}\n${note}\n${set}\n\nPamina`
