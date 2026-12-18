@@ -254,9 +254,14 @@ export default function useVoice() {
 
       if (voice && 'speechSynthesis' in window) {
         const u = new SpeechSynthesisUtterance(text)
-        u.lang = 'en-US'
+        // Spanish is read by a Spanish voice (an English one mangles it)
+        const es = /[ñ¿¡áéíóú]|\b(que|la|el|los|las|de|del|una?|para|con|por|no|se|tu|recordatorio)\b/i.test(text)
+        u.lang = es ? 'es-US' : 'en-US'
         u.rate = 1.02
-        const v = window.speechSynthesis.getVoices().find((x) => /en[-_]US/i.test(x.lang) && /natural|google|samantha|aria|jenny/i.test(x.name))
+        const voices = window.speechSynthesis.getVoices()
+        const v = es
+          ? (voices.find((x) => /es[-_](US|MX)/i.test(x.lang)) ?? voices.find((x) => /^es/i.test(x.lang)))
+          : voices.find((x) => /en[-_]US/i.test(x.lang) && /natural|google|samantha|aria|jenny/i.test(x.name))
         if (v) u.voice = v
         u.onboundary = () => (s.pulse = 0.7 + Math.random() * 0.3)
         u.onend = finish

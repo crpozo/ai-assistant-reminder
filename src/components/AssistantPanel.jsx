@@ -72,7 +72,8 @@ function stripEcho(heard, reply) {
   while (i < parts.length && said.has(wordsOf(parts[i])[0] ?? '')) i++
   return parts.slice(i).join(' ')
 }
-const STOP = /^[¡!]?(stop|wait|hold on|pause|ok(ay)? stop|never ?mind|shut up|quiet|para|p[aá]rale|espera|alto|basta|c[aá]llate|silencio|olv[ií]dalo)[.!]?$/i
+// ("No, para", "Pamina, espera": the word before it changes nothing)
+const STOP = /^[¡!]?(?:(?:no|pamina|oye|hey|ok|okay)[\s,.!]+)*(stop|wait|hold on|pause|ok(ay)? stop|never ?mind|shut up|quiet|para|p[aá]rale|espera|alto|basta|c[aá]llate|silencio|olv[ií]dalo)[.!]?$/i
 // Sounds that come through as a lone word ("What", "Ah", "Eh") are noise, not a request
 const FILLERS = new Set(['what', 'huh', 'ah', 'oh', 'uh', 'um', 'umm', 'hmm', 'mm', 'mhm', 'eh', 'em', 'ay', 'ha', 'the', 'a', 'and', 'i', 'y', 'e', 'o'])
 const realWords = (t) => wordsOf(t).filter((w) => !FILLERS.has(w))
@@ -356,7 +357,12 @@ export default function AssistantPanel({ user, active = true }) {
           lines.push(`Timer · ${i.label}, ${mmss(i.seconds * 1000)}`)
         } else if (name === 'draft_email') {
           const fields = Object.fromEntries(Object.entries(i).filter(([, v]) => v !== undefined && v !== null && v !== ''))
-          setDraft((cur) => ({ ...(cur ?? {}), ...fields, status: 'draft', error: '' }))
+          // An email for somebody else whose address isn't known yet never keeps the address of the draft before it
+          setDraft((cur) => {
+            const other = fields.toName && !fields.to && (cur?.toName ? fields.toName.toLowerCase() !== cur.toName.toLowerCase() : Boolean(fields.body))
+            const { to: _to, ...kept } = cur ?? {}
+            return { ...(other ? kept : (cur ?? {})), ...fields, status: 'draft', error: '' }
+          })
         } else if (name === 'send_email') {
           sendDraft()
         } else if (name === 'discard_email') {
@@ -386,8 +392,9 @@ export default function AssistantPanel({ user, active = true }) {
         try {
           setMode('speaking')
           duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(said, res.lang, { onEnd: finish })
-        } catch {
-          if (!controller.signal.aborted) speakLocally(res.reply, said) // her voice couldn't play
+        } catch (err) {
+          // Cut off before the first sound (she tapped the orb): nothing is said again in another voice
+          if (!controller.signal.aborted && err?.name !== 'Stopped') speakLocally(res.reply, said) // her voice couldn't play
           return
         }
         if (!controller.signal.aborted) showCaption(res.reply, duration, said)
@@ -478,7 +485,7 @@ export default function AssistantPanel({ user, active = true }) {
       try {
         const res = await askAssistant({
           message: text.slice(0, 2000),
-          context: (draftContext(draftRef.current) + ctx.text).slice(0, 7990),
+          context: (draftContext(draftRef.current) + ctx.text).slice(0, 24900),
           history,
           fallback,
           // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
@@ -757,7 +764,9 @@ export default function AssistantPanel({ user, active = true }) {
         const key = isRepeat(r.repeat) ? `${r.id}:${r.date}` : r.id // one that repeats rings again each time
         if (at <= t && at > t - 5 * 60_000 && !alerted.has(key)) {
           alerted.add(key)
-          announce(`Reminder · ${r.title}`, `Reminder: ${r.title}.`)
+          // (said in the language it was written in)
+          const es = /[ñ¿¡áéíóú]|\b(que|la|el|los|las|de|del|una?|para|con|mi|al|llamar|pagar|tomar|reuni[oó]n)\b/i.test(r.title)
+          announce(`Reminder · ${r.title}`, `${es ? 'Recordatorio' : 'Reminder'}: ${r.title}.`)
         }
         // ...and once its time has come it moves on to the next one
         if (isRepeat(r.repeat) && at <= t) dataRef.current.updateReminder?.(r.id, { date: nextRepeat(r, new Date(t)) })

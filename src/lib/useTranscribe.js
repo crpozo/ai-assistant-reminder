@@ -50,6 +50,7 @@ const TURN_SHARE = 0.4
 // assume this (voices some 15 dB quieter than a normal one close to the phone are taken as the room's)
 const UNKNOWN_LEVEL = 0.03
 const SPEECH_LEVEL_MIN = 0.012 // ...and once known, it is never assumed quieter than this
+const LOUD_CAP = 2.5 // ...nor louder than this many times her last turns (see onChunk)
 // A quiet voice in a quiet room (she is across the room, or speaks softly) is quieter than that, but nothing
 // else is making a sound: a phrase counts whole when it rises out of silence. The half second before it must
 // stay under this share of its loudest moment…
@@ -684,7 +685,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       if (voice) {
         e.voiceRun++
         e.lastVoice = Date.now()
-        e.speechLevel = Math.max(held, e.speechLevel)
+        // (never far above how loud her own turns have been: a cough or the phone knocking the table is much
+        // louder than her voice, and would leave her normal voice counted as the room's for the next minute)
+        e.speechLevel = Math.max(Math.min(held, e.herLevel ? e.herLevel * LOUD_CAP : UNKNOWN_LEVEL * 5), e.speechLevel)
         // As loud as her own voice, and lasting: the room's chatter and single knocks don't keep the turn open
         if (e.voiceRun >= 2 && rms >= e.speechLevel * NEAR_SHARE) e.lastNear = Date.now()
       } else {

@@ -93,26 +93,42 @@ export async function cancelReminderEmail(id) {
 export async function askAssistant({ message, context, fallback, history = [], speak = true, eventIds, signal }) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) throw new Error('API URL not configured')
+  // No answer after this long: she is told it failed instead of waiting in silence (the server gives up at 25 s)
+  const limit = new AbortController()
+  const abort = () => limit.abort()
+  signal?.addEventListener('abort', abort, { once: true })
+  if (signal?.aborted) abort()
+  const timer = setTimeout(abort, 20000)
   const send = () =>
     fetch(`${apiUrl}/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...authHeader() },
       // eventIds: which Google Calendar event each [e1] ref in the context is, so the server can change it
       body: JSON.stringify({ message, context, fallback, history, speak, tz: timeZone(), eventIds }),
-      signal,
+      signal: limit.signal,
     })
   // One quiet retry on a dropped connection or a busy server, so a blip doesn't lose what she asked
   let res
   try {
-    res = await send()
+    try {
+      res = await send()
+    } catch (err) {
+      if (signal?.aborted) throw err
+    }
+    if (limit.signal.aborted) throw new Error('Assistant timed out')
+    if (!res || [429, 500, 502, 503, 504].includes(res.status)) {
+      await new Promise((r) => setTimeout(r, 700))
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+      res = await send()
+    }
+    if (!res.ok) throw new Error(`Assistant error ${res.status}`)
+    return await res.json()
   } catch (err) {
-    if (signal?.aborted) throw err
+    // Our own time limit is a failure to tell her about, not a request she cancelled
+    if (limit.signal.aborted && !signal?.aborted) throw new Error('Assistant timed out')
+    throw err
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', abort)
   }
-  if (!res || [429, 500, 502, 503, 504].includes(res.status)) {
-    await new Promise((r) => setTimeout(r, 700))
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
-    res = await send()
-  }
-  if (!res.ok) throw new Error(`Assistant error ${res.status}`)
-  return res.json()
 }

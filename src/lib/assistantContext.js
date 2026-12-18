@@ -11,7 +11,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const ref = (prefix, list) => list.map((item, i) => ((refs[`${prefix}${i + 1}`] = item.id), `[${prefix}${i + 1}]`))
 
   // Today's events (even finished ones, so they can be deleted) and the next ones after today
-  const evs = events.filter((e) => e.start >= startOfDay(now)).slice(0, 25)
+  const evs = events.filter((e) => e.start >= startOfDay(now)).slice(0, 80)
   const evRefs = ref('e', evs)
   const eventLines = evs.map(
     (e, i) =>
@@ -33,7 +33,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const rems = reminders
     .map((r) => (isRepeat(r.repeat) ? { ...r, date: nextRepeat(r, new Date(now.getTime() - 1)) } : r))
     .filter((r) => fromInputs(r.date, r.time) >= now)
-    .slice(0, 20)
+    .slice(0, 40)
   const remRefs = ref('r', rems)
   const remLines = rems.map(
     (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
@@ -102,7 +102,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     `Upcoming reminders:\n${remLines.join('\n') || '- none'}`,
   ].join('\n\n')
 
-  return { text: base.slice(0, 7800), refs }
+  return { text: base.slice(0, 24000), refs }
 }
 
 const CALENDARS = ['work', 'board', 'personal', 'travel']
