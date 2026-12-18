@@ -89,7 +89,11 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
           `Names and emails she uses (people, clients, companies). Speech recognition often mishears them ("Elixona" or "Exona" for "Helixona"): when a word sounds like one of these, it is that name, so understand it that way and write it exactly like this in tool fields and replies:\n${names
             .slice(-100)
             .map((n) => `- ${n}`)
-            .join('\n')}`,
+            .join('\n')}${
+            names.some((n) => /<[^>]+@[^>]+>/.test(n))
+              ? '\nThe ones written "Name <address>" are her contacts: a reminder "for Carlos" or "to Carlos" is a reminder emailed to that contact (add_reminder with email set to the name), never one for herself, and you never ask for an address you have here.'
+              : ''
+          }`,
         ]
       : []),
     // Signed in with Google: the events below are her Google Calendar, and guests and video links work

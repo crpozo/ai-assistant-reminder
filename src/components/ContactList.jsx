@@ -33,7 +33,7 @@ export default function ContactList({ names = [], onAdd, onRemove }) {
   }
 
   return (
-    <details className="group rounded-2xl border border-fg/10 bg-card shadow-card">
+    <details open className="group rounded-2xl border border-fg/10 bg-card shadow-card">
       <summary className="flex cursor-pointer list-none items-center gap-3 px-5 py-4 [&::-webkit-details-marker]:hidden">
         <UsersIcon width={16} height={16} className="text-accent" />
         <span className="text-base font-semibold text-fg">Contacts</span>

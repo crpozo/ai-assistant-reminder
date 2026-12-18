@@ -86,7 +86,10 @@ export async function resolveAddress(raw: string, context = ''): Promise<Resolve
   const domainName = letters(domainPart.split('.')[0])
   // Her words one by one ("Carlos Arobaminful punto": the joined-up spelling hides the name)
   const words = [userPart, ...heard.split(/[\s@]+/)].map(letters).filter((w) => w.length >= 3)
-  const byName = known.filter((k) => k.names.some((n) => words.some((w) => near(w, n))))
+  let byName = known.filter((k) => k.names.some((n) => words.some((w) => near(w, n))))
+  // Her own address is never "Carlos" when a contact is called that (hers is carlos@…, the contact is Carlos <…>)
+  const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
+  if (byName.length > 1 && byName.some((k) => k.address !== own)) byName = byName.filter((k) => k.address !== own)
   if (byName.length === 1) return { address: byName[0].address, sure: true, heard }
   if (byName.length > 1 && domainName) {
     const ranked = byName
