@@ -1,4 +1,5 @@
 import ContactList from './ContactList.jsx'
+import PhoneConsent from './PhoneConsent.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useUserData from '../lib/userData.js'
@@ -30,6 +31,9 @@ export default function Dashboard({ user }) {
 
       {/* Contacts: people she sends reminders to, under the calendar, open (she can hide it) */}
       <ContactList names={data.names} onAdd={data.addName} onRemove={data.removeName} />
+
+      {/* Her own phone for reminders by text message, with the consent wording */}
+      <PhoneConsent myPhone={data.myPhone} onSetMyPhone={data.setMyPhone} />
 
     </section>
   )

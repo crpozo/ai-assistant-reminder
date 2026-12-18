@@ -300,7 +300,9 @@ async function askModel(
       if (!reply) throw new Error('Empty model reply')
       // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
       const promised = !tried && !/\?\s*$/.test(reply.trim()) && PROMISED.test(reply)
-      if (!actions.length && !corrected && !asked && !idle && (CLAIMED.test(reply) || promised) && round < 2) {
+      // Her yes to "Should I set it?" and no tool called: whatever the reply says, nothing was set
+      const owed = !tried && !/\?\s*$/.test(reply.trim()) && OFFERED.test(replies[replies.length - 1] ?? '') && YES.test(message)
+      if (!actions.length && !corrected && !asked && (owed || (!idle && (CLAIMED.test(reply) || promised))) && round < 2) {
         corrected = true
         messages.push(out!)
         messages.push({ role: 'user', content: [{ text: `(System: you called no tool in this turn. Her message was: "${message}". If it asks you to add, change, delete, complete or send something now, do it by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). If it asks for nothing new (a greeting, a thank-you, a comment, a check that you hear her), answer just that in one short sentence in ${language}: what you did in earlier turns stays done and is in the context, so never do it again, apologize for it or say it was not saved. Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
@@ -618,7 +620,11 @@ const CLAIMED =
 
 // A reply that promises a reminder ("te recuerdo llamar a tu mamá a las cinco") when no tool was even tried
 const PROMISED =
-  /(?<!\p{L})(te (lo |la |los |las )?(recuerdo|recordar[eé]|aviso|avisar[eé])|(recordatorio|aviso)\P{L}+(\p{L}+\P{L}+){0,8}?(est[aá]|qued[oó]|queda) (ajustad|cambiad|actualizad|programad|movid|list|puest|configurad)[ao]|i('ll| will) remind you|reminder\P{L}+(\p{L}+\P{L}+){0,8}?(is|has been|was) (now )?(set|updated|changed|rescheduled|moved))(?!\p{L})/iu
+  /(?<!\p{L})(te (lo |la |los |las )?(recuerdo|recordar[eé]|aviso|avisar[eé])|(recordatorio|aviso)\P{L}+(\p{L}+\P{L}+){0,8}?(est[aá]|qued[oó]|queda) (ajustad|cambiad|actualizad|programad|movid|list|puest|configurad)[ao]|i('ll| will) remind you|reminder\P{L}+(\p{L}+\P{L}+){0,8}?(is|has been|was) (now |already )?(set|updated|changed|rescheduled|moved))(?!\p{L})/iu
+
+// Pamina's last reply asked for her go-ahead, and her answer gives it
+const OFFERED = /(should i (set|send|add|schedule) it|shall i (set|send|add|schedule) it|¿lo confirmo|¿l[oa] (programo|env[ií]o|agrego|pongo))\?\s*$/i
+const YES = /^\P{L}*(yes|yeah|yep|sure|s[ií]|ok|okay|correct|correcto|dale|claro|please|por favor|go ahead|do it|set it|send it|hazlo|adelante)(?!\p{L})(?!.*(?<!\p{L})(no|not|don't|wait|espera)(?!\p{L}))/iu
 
 // She is changing something she already asked for, not adding another one
 const CHANGING = /(?<!\p{L})(mejor|c[aá]mbi[ae]\p{L}*|mu[eé]v[ae]\p{L}*|p[aá]s[ae]l[oa]|en (vez|lugar)|instead|actually|make it|change|move|rather|reschedul\p{L}*|reprogram\p{L}*)(?!\p{L})/iu
@@ -972,8 +978,9 @@ export async function emailReminder(
     /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message) &&
     !/(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
   const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
-  // (a "no" in her answer never saves it, whatever the model made of it: the new version is read back first)
-  const no = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
+  // (a "no" in her answer to a read-back never saves it, whatever the model made of it: the new version is read back first.
+  // "Can you change it to every Thursday?" about a contact's reminder is no such answer: that one is saved right away)
+  const no = readBack && /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
   // No second question: an address she saved (a contact, her own), or one Pamina already said in her last reply
   // and she went on without objecting ("What time should it go to ana@x.com?" "5 PM")
   const known = knownAddresses(context).includes(found.address)
@@ -1088,7 +1095,7 @@ export async function smsReminder(
   if (!found.phone) {
     return {
       error: found.mine
-        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence that text messages are not set up for her yet, and offer the reminder in the app or by email instead.'
+        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence to save it once under "Your phone" on the Dashboard, and that then you can text her reminders. Offer the reminder in the app or by email meanwhile.'
         : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code. Do not say any number you were not given.`,
     }
   }
