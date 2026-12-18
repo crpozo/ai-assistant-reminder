@@ -177,6 +177,8 @@ export class CeoAssistantStack extends cdk.Stack {
       'http://localhost:5173',
     ]
     apiFn.addEnvironment('WEB_ORIGINS', webOrigins.join(','))
+    // Google's sign-in page names the site she is returned to: her own domain when there is one
+    if (props.domains?.length) apiFn.addEnvironment('SIGN_IN_DOMAIN', props.domains[0])
 
     const httpApi = new apigw.HttpApi(this, 'Api', {
       apiName: 'ceo-assistant-api',

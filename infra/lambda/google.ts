@@ -73,7 +73,10 @@ const oauthClient = () =>
       throw err instanceof GoogleError ? err : new GoogleError(503, 'setup', 'Google sign-in is not set up yet')
     }))
 
-const redirectUri = (event: APIGatewayProxyEventV2) => `https://${event.requestContext.domainName}/google/callback`
+// Google names the host of this address on its sign-in page. With a custom domain it is a page of the web
+// app (public/google/callback) that hands Google's answer to this API; without one, the API itself.
+const redirectUri = (event: APIGatewayProxyEventV2) =>
+  process.env.SIGN_IN_DOMAIN ? `https://${process.env.SIGN_IN_DOMAIN}/google/callback/` : `https://${event.requestContext.domainName}/google/callback`
 
 // The state that travels through Google and back: where to return her, signed so it can't be forged
 function signState(payload: object, secret: string): string {

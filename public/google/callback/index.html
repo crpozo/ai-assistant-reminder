@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Signing in…</title>
+    <style>
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px system-ui, sans-serif; color: #444; }
+    </style>
+  </head>
+  <body>
+    <p>Signing in…</p>
+    <!-- Google returns her here, on the app's own domain, so its sign-in page names this site and not
+         the server's address. This page only hands Google's answer to the server, which finishes the sign-in. -->
+    <script>
+      fetch('/config.json', { cache: 'no-store' })
+        .then(function (r) { return r.json() })
+        .then(function (c) { location.replace(c.apiUrl.replace(/\/$/, '') + '/google/callback' + location.search) })
+        .catch(function () { location.replace('/?google_error=failed') })
+    </script>
+  </body>
+</html>

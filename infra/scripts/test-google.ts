@@ -198,6 +198,10 @@ async function main() {
   ok(started.status === 302 && consent.host === 'accounts.google.com', 'start sends her to Google')
   ok(consent.searchParams.get('scope')?.includes('calendar.events') && consent.searchParams.get('access_type') === 'offline', 'asks for calendar events and a refresh token')
   ok(consent.searchParams.get('redirect_uri') === 'https://api.test/google/callback', 'Google returns her to the API callback')
+  process.env.SIGN_IN_DOMAIN = 'app.test'
+  const named = new URL((await api('GET /google/start', { query: { origin: ORIGIN, nonce } })).location ?? 'http://x')
+  delete process.env.SIGN_IN_DOMAIN
+  ok(named.searchParams.get('redirect_uri') === 'https://app.test/google/callback/', "with a custom domain, Google returns her to the app's own domain")
   const state = consent.searchParams.get('state') ?? ''
   ok((await api('GET /google/callback', { query: { code: 'fake-code', state: `${state}x` } })).status === 400, 'a forged state is refused')
   const denied = await api('GET /google/callback', { query: { error: 'access_denied', state } })

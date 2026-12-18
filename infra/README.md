@@ -118,8 +118,9 @@ app: no Google verification and tokens that don't expire; an External app in Tes
 
 1. Create a project and enable **Google Calendar API**.
 2. OAuth consent screen: scopes `openid`, `email`, `profile` and `.../auth/calendar.events`.
-3. Credentials → OAuth client ID → Web application. Authorized redirect URI: `<ApiUrl>/google/callback`
-   (`ApiUrl` is in the stack outputs).
+3. Credentials → OAuth client ID → Web application. Authorized redirect URI: `https://<domain>/google/callback/`
+   (with the trailing slash) when the web app has a custom domain (the first of `domains`): Google's sign-in
+   page then names that domain. Without a custom domain: `<ApiUrl>/google/callback` (`ApiUrl` is in the stack outputs).
 4. Store the client id and secret (type the values yourself; never in code or chat):
 
 ```powershell
