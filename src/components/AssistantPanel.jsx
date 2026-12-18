@@ -7,7 +7,7 @@ import useClock from '../lib/useClock.js'
 import { formatDay, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, toDateInput } from '../lib/date.js'
 import { applyActions, buildContext } from '../lib/assistantContext.js'
 import { fixNames } from '../lib/names.js'
-import useVoice from '../lib/useVoice.js'
+import useVoice, { isSpanish } from '../lib/useVoice.js'
 import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
 import { diagOn, download as downloadDiag, note as diagNote } from '../lib/voiceDiag.js'
@@ -78,13 +78,26 @@ const STOP = /^[¡!]?(?:(?:no|pamina|oye|hey|ok|okay)[\s,.!]+)*(stop|wait|hold o
 const FILLERS = new Set(['what', 'huh', 'ah', 'oh', 'uh', 'um', 'umm', 'hmm', 'mm', 'mhm', 'eh', 'em', 'ay', 'ha', 'the', 'a', 'and', 'i', 'y', 'e', 'o'])
 const realWords = (t) => wordsOf(t).filter((w) => !FILLERS.has(w))
 const worthAnswering = (t) => realWords(t).length > 0
-// Starting to talk is enough to cut her off: any word of your own. A lone tiny word ("sí", "ya", "no") is what
-// speech recognition invents from a breath, so that one needs a second word (or to be a stop word).
-// (a word that is, or starts like, one she is saying is her own voice coming back through the mic, misheard)
-const interrupts = (t, reply = '') => {
+// Acknowledgements ("sí", "ok", "ajá") are how people listen, not a request to stop her
+const BACKCHANNEL = new Set(['sí', 'si', 'ok', 'okay', 'yes', 'yeah', 'yep', 'ajá', 'aja', 'aha', 'ya', 'claro', 'right', 'sure', 'bueno', 'vale', 'perfecto', 'exacto', 'no'])
+// While she speaks, the mic also hears her own voice. How loud that is on this device is measured as she goes
+// (`echo`, see useTranscribe); `peak` is how loud these words were.
+const ECHO_SAME = 2 // up to this many times her own voice in the mic, it is her own voice
+const ECHO_CLEAR = 3 // from this many times up, it is clearly somebody talking over her
+/**
+ * Are these words you talking over her? Starting to talk is enough, with no special word, as long as the mic
+ * can tell: clearly louder than her own voice comes back. When it can't tell, it takes three words of your own
+ * that she isn't saying; and what is no louder than her own voice is never taken as you.
+ */
+export function cutsIn(heard, reply, { peak = 0, echo = 0, her = 0 } = {}) {
+  if (ownWords(heard, reply)) return false
+  if (echo && peak < echo * ECHO_SAME) return false
   const said = wordsOf(reply)
-  const words = realWords(t).filter((w) => !said.some((s) => s === w || (w.length >= 4 && s.slice(0, 4) === w.slice(0, 4))))
-  return words.length >= 2 || words.some((w) => w.length >= 4)
+  // (a word that is, or starts like, one she is saying is her own voice, misheard)
+  const words = realWords(stripEcho(heard, reply)).filter((w) => !said.some((s) => s === w || (w.length >= 4 && s.slice(0, 4) === w.slice(0, 4))))
+  // (and no far quieter than your own voice has been: a knock on the table while she speaks is not you)
+  if (echo && peak >= echo * ECHO_CLEAR && peak >= her * 0.25) return words.length >= 2 || words.some((w) => w.length >= 4)
+  return new Set(words.filter((w) => !BACKCHANNEL.has(w))).size >= 3
 }
 // Her name (and how speech recognition tends to mishear it) wakes her from quiet mode
 const WAKE = /\b(pamina|pa mina|pamela|paulina|pumina|pamina's)\b|\b(wake up|you can talk( now)?|i'?m back|despierta|ya puedes hablar|ya volv[ií])\b/i
@@ -177,11 +190,13 @@ export default function AssistantPanel({ user, active = true }) {
     diagNote('mode', { mode: m })
     // Deaf while she speaks on echo-prone phones (set right away, before her audio starts)
     speechRef.current?.deafen?.(echoProne && m === 'speaking')
+    speechRef.current?.playing?.(m === 'speaking')
   }, [])
   const barge = useRef(false) // listening while she speaks, so you can interrupt
   const speaking = useRef({ id: null, text: '', said: '', shown: 0 }) // the answer being spoken (text: on screen; said: as she says it)
   const speechRef = useRef(null)
   const cutReply = useRef('') // answer that was just interrupted, to filter its echo
+  const lastLang = useRef('en') // language of her last answer
   const cutAt = useRef(0) // ...and when it stopped
   const startBargeRef = useRef(() => {})
   const [messages, setMessages] = useState(() => loadTalk(user?.email)) // live transcript: { id, role: 'user' | 'assistant', text }
@@ -301,9 +316,9 @@ export default function AssistantPanel({ user, active = true }) {
 
   // Speak with the browser's own voice (fallback when the recorded voice isn't available)
   const speakLocally = useCallback(
-    (answer, said = answer) => {
+    (answer, said = answer, lang) => {
       setMode('speaking')
-      const total = speak(said, { voice: voiceRef.current, onEnd: finish })
+      const total = speak(said, { voice: voiceRef.current, onEnd: finish, lang })
       showCaption(answer, total, said)
     },
     [finish, setMode, showCaption, speak]
@@ -409,6 +424,7 @@ export default function AssistantPanel({ user, active = true }) {
       const muted = res.actions?.some((a) => a.name === 'voice_settings' && a.input?.textOnly) // "text only" asked just now
       // An email address is written on screen (ana@empresa.ec) and said word by word ("ana arroba empresa punto e c")
       const said = res.say || res.reply
+      if (res.lang) lastLang.current = res.lang
       if (controller.signal.aborted) return // she asked something else meanwhile: done, but not said over her
       if (voiceRef.current && !muted) {
         let duration = 0
@@ -417,12 +433,12 @@ export default function AssistantPanel({ user, active = true }) {
           duration = res.audio ? await playAudio(res.audio, { onEnd: finish }) : await playReply(said, res.lang, { onEnd: finish })
         } catch (err) {
           // Cut off before the first sound (she tapped the orb): nothing is said again in another voice
-          if (!controller.signal.aborted && err?.name !== 'Stopped') speakLocally(res.reply, said) // her voice couldn't play
+          if (!controller.signal.aborted && err?.name !== 'Stopped') speakLocally(res.reply, said, res.lang) // her voice couldn't play
           return
         }
         if (!controller.signal.aborted) showCaption(res.reply, duration, said)
       } else {
-        speakLocally(res.reply, said)
+        speakLocally(res.reply, said, res.lang)
       }
     },
     [addNotes, applyCallActions, finish, playAudio, playReply, setMode, setNotice, showCaption, speakLocally]
@@ -452,7 +468,7 @@ export default function AssistantPanel({ user, active = true }) {
     if (p.err) {
       // Nothing was saved: say so plainly instead of answering something else
       setNotice('Connection problem · nothing was changed')
-      const es = /[ñ¿¡áéíóú]|\b(que|la|el|de|una|para|mañana|hoy)\b/i.test(p.text)
+      const es = isSpanish(p.text, 1) || (lastLang.current === 'es' && !/\b(the|is|what|my|to|for|and|you|please)\b/i.test(p.text))
       speakLocally(es ? 'No pude conectarme y no se guardó nada. Por favor, dilo otra vez.' : "I couldn't connect, so nothing was saved. Please say that again.")
       return
     }
@@ -576,7 +592,7 @@ export default function AssistantPanel({ user, active = true }) {
           : 'Allow the microphone for this site in Settings › Safari'
       )
     },
-    onPartial: (heard, alt = '', raw = '') => {
+    onPartial: (heard, alt = '', raw = '', level = {}) => {
       // She went on talking while the answer was on its way: hold it, she isn't done
       const p = pending.current
       if (p && (modeRef.current === 'thinking' || modeRef.current === 'listening') && worthAnswering(heard)) {
@@ -590,11 +606,9 @@ export default function AssistantPanel({ user, active = true }) {
       if (!barge.current || modeRef.current !== 'speaking') return
       if (quietRef.current && !WAKE.test(heard)) return // in quiet mode only her name interrupts
       const reply = speaking.current.said
-      const yours = stripEcho(heard, reply)
-      // Starting to talk is enough to cut her off: no special word needed
-      // "Stop" / "Para" counts in whichever language heard it
-      const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()))
-      if (stopWord || (!ownWords(heard, reply) && interrupts(yours, reply))) interrupt()
+      // "Stop" / "Para" counts in whichever language heard it (unless it is a word she is saying herself)
+      const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()) && !ownWords(x, reply))
+      if (stopWord || cutsIn(heard, reply, level)) interrupt()
     },
     onFinal: (heard, other = '', meta = {}) => {
       stopMic()
@@ -629,7 +643,7 @@ export default function AssistantPanel({ user, active = true }) {
       if (wasBarge && modeRef.current === 'speaking') {
         // The recognizer timed out while she was still talking
         const yours = stripEcho(heard, reply)
-        if (heard && !ownWords(heard, reply) && (interrupts(yours, reply) || STOP.test(yours.trim()))) {
+        if (heard && !ownWords(heard, reply) && (cutsIn(heard, reply, meta) || STOP.test(yours.trim()))) {
           interrupt()
           if (!STOP.test(yours.trim())) respond(yours, meta)
           else listenRef.current()
@@ -752,11 +766,11 @@ export default function AssistantPanel({ user, active = true }) {
 
   // Something to say out loud without asking the model (timers, reminders)
   const announce = useCallback(
-    (line, spoken) => {
+    (line, spoken, lang) => {
       addNotes([line])
       navigator.vibrate?.([200, 100, 200])
       if (voiceRef.current && (modeRef.current === 'idle' || modeRef.current === 'listening')) {
-        speak(spoken, { voice: true })
+        speak(spoken, { voice: true, lang })
       }
     },
     [addNotes, speak]
@@ -771,7 +785,7 @@ export default function AssistantPanel({ user, active = true }) {
       const done = countdowns.filter((c) => c.endsAt <= t)
       if (done.length) {
         setCountdowns((c) => c.filter((x) => x.endsAt > t))
-        done.forEach((c) => announce(`Timer done · ${c.label}`, `Your ${c.label === 'Timer' ? '' : c.label + ' '}timer is done.`))
+        done.forEach((c) => announce(`Timer done · ${c.label}`, `Your ${c.label === 'Timer' ? '' : c.label + ' '}timer is done.`, 'en'))
       }
     }, 1000)
     return () => clearInterval(id)
@@ -792,9 +806,9 @@ export default function AssistantPanel({ user, active = true }) {
         const key = isRepeat(r.repeat) ? `${r.id}:${r.date}` : r.id // one that repeats rings again each time
         if (at <= t && at > t - 5 * 60_000 && !alerted.has(key)) {
           alerted.add(key)
-          // (said in the language it was written in)
-          const es = /[ñ¿¡áéíóú]|\b(que|la|el|los|las|de|del|una?|para|con|mi|al|llamar|pagar|tomar|reuni[oó]n)\b/i.test(r.title)
-          announce(`Reminder · ${r.title}`, `${es ? 'Recordatorio' : 'Reminder'}: ${r.title}.`)
+          // Said in the language it was written in; a title that doesn't tell ("Ana", "Gym") follows the conversation
+          const es = isSpanish(r.title, 1) || (lastLang.current === 'es' && !/\b(the|call|meeting|pay|with|to|for|at|my|buy|send|check)\b/i.test(r.title))
+          announce(`Reminder · ${r.title}`, `${es ? 'Recordatorio' : 'Reminder'}: ${r.title}.`, es ? 'es' : 'en')
         }
         // ...and once its time has come it moves on to the next one
         if (isRepeat(r.repeat) && at <= t) dataRef.current.updateReminder?.(r.id, { date: nextRepeat(r, new Date(t)) })

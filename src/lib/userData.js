@@ -101,16 +101,29 @@ export function sync(email) {
   }
   syncing = (async () => {
     try {
+      cache.delete(email) // another tab of this browser may have changed it
       let known = null
       try {
         known = JSON.parse(localStorage.getItem(syncedKey(email)))
       } catch {
         // unreadable: as if this device had never agreed with the server
       }
-      // (another account was signed in here before: nothing of that one is the base)
-      if (known?.who !== who) known = { who, version: -1, data: SHARED }
-      const base = shared(known.data)
       let remote = await googleFetch('/data')
+      if (known && known.who !== who) {
+        // Another account was signed in on this device before: what is here is that person's, so it is neither
+        // merged into this account nor kept on screen. This account's own data takes its place.
+        const theirs = shared(remote.data)
+        applying = true
+        try {
+          write(email, { ...read(email), ...theirs })
+        } finally {
+          applying = false
+        }
+        localStorage.setItem(syncedKey(email), JSON.stringify({ who, version: remote.version, data: theirs }))
+        return
+      }
+      known ??= { who, version: -1, data: SHARED } // first sign-in here: what she made on this device is added
+      const base = shared(known.data)
       for (let tries = 0; tries < 4; tries++) {
         const mine = shared(read(email))
         const theirs = remote.data ? shared(remote.data) : base
@@ -167,6 +180,12 @@ function watch(email) {
   setInterval(visible, 20_000)
   document.addEventListener('visibilitychange', visible)
   window.addEventListener('online', visible)
+  // Changed in another tab of this browser: this tab shows it too (and never saves its older copy over it)
+  window.addEventListener('storage', (e) => {
+    if (e.key !== key(email)) return
+    cache.delete(email)
+    listeners.forEach((l) => l())
+  })
 }
 
 const subscribe = (l) => {

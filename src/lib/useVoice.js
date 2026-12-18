@@ -4,6 +4,13 @@ import { createVoiceStream } from './voiceStream.js'
 // Live audio level (0..1) for the orb, from the microphone while listening and
 // from the browser's speech synthesis while the assistant talks.
 // levelRef.current = -1 means "no live signal", so the orb uses its own motion.
+// Words that are Spanish and nothing else ("la", "de", "no", "al" and "tu" are also names, places and English)
+const ES_ONLY = /(?<!\p{L})(que|el|los|las|del|una|para|con|por|hoy|tengo|tienes|llamar|pagar|tomar|comprar|enviar|revisar|recoger|reuni[oó]n|cita|recordatorio|correo|ma[nñ]ana|tarde|noche)(?!\p{L})/giu
+/** Is this text Spanish? An accent or `need` Spanish-only words say so (one is enough for a short title). */
+export function isSpanish(text, need = 2) {
+  return /[ñ¿¡áéíóú]/i.test(text) || (text.match(ES_ONLY)?.length ?? 0) >= need
+}
+
 export default function useVoice() {
   const levelRef = useRef(-1)
   const mic = useRef(null) // { stream, ctx, raf }
@@ -220,11 +227,11 @@ export default function useVoice() {
   const voiceReady = useCallback(() => Boolean(stream.current?.ready()), [])
 
   /**
-   * Speak text aloud. Calls onEnd when finished.
+   * Speak text aloud (lang: 'es' or 'en'; worked out from the text when not given). Calls onEnd when finished.
    * With voice disabled (or no speech support) it only drives a simulated envelope.
    */
   const speak = useCallback(
-    (text, { voice = true, onEnd } = {}) => {
+    (text, { voice = true, onEnd, lang } = {}) => {
       stopSpeaking()
       const s = speech.current
       s.pulse = 0.8
@@ -255,7 +262,7 @@ export default function useVoice() {
       if (voice && 'speechSynthesis' in window) {
         const u = new SpeechSynthesisUtterance(text)
         // Spanish is read by a Spanish voice (an English one mangles it)
-        const es = /[ñ¿¡áéíóú]|\b(que|la|el|los|las|de|del|una?|para|con|por|no|se|tu|recordatorio)\b/i.test(text)
+        const es = lang ? lang === 'es' : isSpanish(text)
         u.lang = es ? 'es-US' : 'en-US'
         u.rate = 1.02
         const voices = window.speechSynthesis.getVoices()

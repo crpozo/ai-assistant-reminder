@@ -51,6 +51,13 @@ const TURN_SHARE = 0.4
 const UNKNOWN_LEVEL = 0.03
 const SPEECH_LEVEL_MIN = 0.012 // ...and once known, it is never assumed quieter than this
 const LOUD_CAP = 2.5 // ...nor louder than this many times her last turns (see onChunk)
+// While the assistant speaks, what is left of its own voice in the mic (after the phone's echo cancellation) is
+// measured: only something clearly louder than that can be you (see echoLevel). The last ECHO_SKIP chunks are
+// left out of the measure, because they may already hold the voice that is interrupting.
+const ECHO_SKIP = 12
+const ECHO_MIN = 8 // chunks needed to tell
+/** The level a sound must pass to be louder than nearly all of these (the 95th percentile). */
+export const highOf = (levels) => [...levels].sort((a, b) => a - b)[Math.floor(levels.length * 0.95)] ?? 0
 // A quiet voice in a quiet room (she is across the room, or speaks softly) is quieter than that, but nothing
 // else is making a sound: a phrase counts whole when it rises out of silence. The half second before it must
 // stay under this share of its loudest moment…
@@ -145,6 +152,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     levels: [], // loudness of each 100 ms chunk of the current stream, in order (word times map onto it)
     speechLevel: UNKNOWN_LEVEL, // how loud her voice reaches the mic (recent peaks, slowly fading)
     herLevel: 0, // ...and how loud her last turns were (0 until she has said one since the mic was turned on)
+    playing: false, // the assistant is speaking
+    echo: [], // how loud the mic was, chunk by chunk, while it speaks this answer
+    echoBase: 0, // ...and what that came to over the answers before (0: not known yet)
     lastRms: 0,
     lastNear: 0, // last moment a voice as loud as hers was heard (the room's chatter doesn't count)
     pending: [], // audio captured while the URLs are being fetched
@@ -212,7 +222,9 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     const near = (t.peak ?? 0) >= eng.current.speechLevel * TURN_SHARE
     const spoke = near || t.faint
     // As loud as her own voice has been (an echo of the assistant's voice, after echo cancellation, is far quieter)
-    const loud = Boolean(eng.current.herLevel) && (t.peak ?? 0) >= Math.max(eng.current.speechLevel * TURN_SHARE, eng.current.herLevel * 0.5)
+    // ...and clearly louder than the assistant's voice comes back through this mic (not known yet: no)
+    const echo = echoLevel()
+    const loud = Boolean(eng.current.herLevel) && echo > 0 && (t.peak ?? 0) >= Math.max(eng.current.speechLevel * TURN_SHARE, eng.current.herLevel * 0.5, echo * 3)
     const heard = spoke ? textOf(t, lang) : ''
     if (heard) {
       const e = eng.current
@@ -227,7 +239,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
         quietFor: quietFor(t), unsettled: [...t.unsettled], texts: Object.fromEntries(LANGS.map((l) => [l, textOf(t, l)])), tookMs: Date.now() - t.started,
       })
     }
-    cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt, loud })
+    cbs.current.onFinal?.(heard, other, { quietFor: quietFor(t), heardAt: t.heardAt, loud, peak: t.peak ?? 0, echo, her: eng.current.herLevel })
   }, [])
 
   // ---------- AssemblyAI connection
@@ -430,11 +442,22 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     return rest.length ? { ...alt, Items: rest, Transcript: written(rest) } : null
   }
 
+  // How loud the assistant's own voice reaches the mic (0: not known yet)
+  const echoLevel = () => {
+    const e = eng.current
+    const past = e.echo.slice(0, -ECHO_SKIP)
+    const level = Math.max(past.length >= ECHO_MIN ? highOf(past) : 0, e.echoBase)
+    // You talking over her at length is in that measure too. Her own voice in the mic is never taken to be
+    // louder than 0.6 of yours, so a voice as loud as yours can always get through
+    return e.herLevel ? Math.min(level, e.herLevel * 0.6) : level
+  }
+
   const onResults = useCallback(
     (lang, results = [], levels = eng.current.levels) => {
       const t = turn.current
       if (!t) return // between turns: later updates of the same phrase are picked up by the next turn
       let changed = false
+      let top = 0 // how loud the phrases of this update were
       const raw = [] // exactly what was heard, before the noise filter (a quiet "para" still counts as a stop word)
       for (const r of results) {
         const id = r.ResultId
@@ -465,6 +488,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
           }
         }
         if (text) t.peak = Math.max(t.peak ?? 0, alt.peak ?? 0)
+        if (text) top = Math.max(top, alt.peak ?? 0)
         if (text) raw.push(text)
         if (text) t.heardAt ??= Date.now() // when her first words of this turn were made out
         if (text && alt.end) t.wordEnd[lang] = { end: alt.end, levels }
@@ -493,7 +517,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       // While she speaks the phone turns your voice down (echo cancellation): ask less of it to interrupt her
       const spoke = t.faint || (t.peak ?? 0) >= eng.current.speechLevel * (t.barge ? TURN_SHARE / 2 : TURN_SHARE)
       if (!changed) {
-        if (raw.length && spoke) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '))
+        if (raw.length && spoke) cbs.current.onPartial?.(heardOf(t), '', raw.join(' '), { peak: top, echo: echoLevel(), her: eng.current.herLevel })
         return
       }
       t.changedAt = Date.now()
@@ -501,7 +525,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       setInterim(spoke ? heard : "")
       // While she speaks, a word she says can interrupt her ("Stop", "Para")
       const other = ''
-      if (spoke) cbs.current.onPartial?.(heard || other, other, raw.join(' '))
+      if (spoke) cbs.current.onPartial?.(heard || other, other, raw.join(' '), { peak: top, echo: echoLevel(), her: eng.current.herLevel })
       scheduleEnd(t)
     },
     [scheduleEnd]
@@ -684,6 +708,10 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       // Her level: the loudest the mic has held for two chunks in a row (a clap or a door doesn't last that long)
       const held = Math.min(rms, e.lastRms)
       e.lastRms = rms
+      if (e.playing && turn.current?.barge) {
+        e.echo.push(rms)
+        if (e.echo.length > 900) e.echo.shift()
+      }
       if (voice) {
         e.voiceRun++
         e.lastVoice = Date.now()
@@ -791,6 +819,21 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     if (!on) e.deafUntil = Date.now() + DEAF_TAIL_MS
   }, [])
 
+  // The assistant starts or stops speaking. When it stops, how loud its voice reached the mic during this answer
+  // joins what is known from the answers before.
+  const playing = useCallback((on) => {
+    const e = eng.current
+    if (on === e.playing) return
+    e.playing = on
+    if (on) {
+      e.echo = []
+      return
+    }
+    const past = e.echo.slice(0, -ECHO_SKIP)
+    e.echo = []
+    if (past.length >= ECHO_MIN) e.echoBase = e.echoBase ? (e.echoBase + highOf(past)) / 2 : highOf(past)
+  }, [])
+
   // Milliseconds since a voice as loud as hers was last heard (to hold an answer while she is still talking)
   const voiceAgo = useCallback(() => Date.now() - eng.current.lastNear, [])
 
@@ -816,6 +859,8 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     e.ring = []
     e.voiceRun = 0
     e.herLevel = 0
+    e.echo = []
+    e.echoBase = 0
     e.speechLevel = UNKNOWN_LEVEL
     e.faintEnd = null
     const m = e.mic
@@ -829,5 +874,5 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
 
   useEffect(() => close, [close])
 
-  return { supported: supportedHere, interim, start, stop, cancel, open, close, deafen, voiceAgo, prefetch: prefetchUrls, keepsTurn: true }
+  return { supported: supportedHere, interim, start, stop, cancel, open, close, deafen, playing, voiceAgo, prefetch: prefetchUrls, keepsTurn: true }
 }

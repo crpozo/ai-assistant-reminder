@@ -141,16 +141,24 @@ export async function askAssistant({ message, context, fallback, history = [], s
  */
 export async function commitAnswer({ commit, reply, actions, eventIds }) {
   const { apiUrl } = await getConfig()
-  const send = () =>
-    fetch(`${apiUrl}/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...authHeader() },
-      body: JSON.stringify({ commit, reply, actions, eventIds, tz: timeZone() }),
-      signal: AbortSignal.timeout?.(20000),
-    })
-  // Asking twice is safe: the server does it once and answers the same
+  const send = async () => {
+    // (no answer in 10 seconds: asked again, then she is told)
+    const limit = new AbortController()
+    const timer = setTimeout(() => limit.abort(), 10000)
+    try {
+      return await fetch(`${apiUrl}/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...authHeader() },
+        body: JSON.stringify({ commit, reply, actions, eventIds, tz: timeZone() }),
+        signal: limit.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  // Asking twice is safe: the server does it once and answers the same (409: it is still at it)
   let res = await send().catch(() => null)
-  if (!res || [429, 500, 502, 503, 504].includes(res.status)) {
+  if (!res || [409, 429, 500, 502, 503, 504].includes(res.status)) {
     await new Promise((r) => setTimeout(r, 700))
     res = await send()
   }
