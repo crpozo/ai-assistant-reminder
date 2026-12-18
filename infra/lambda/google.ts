@@ -24,7 +24,14 @@ const ORIGINS = (process.env.WEB_ORIGINS ?? '').split(',').filter(Boolean)
 // Phase 1: who she is, and her calendar events. Gmail, Contacts and Tasks come later.
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events'
 const SCOPES = ['openid', 'email', 'profile', CALENDAR_SCOPE]
-const SESSION_DAYS = 30
+// A session lasts half a year from the last time the app was used: each day of use pushes its end back,
+// so she signs in once per device and stays signed in
+const SESSION_DAYS = 180
+/** The new end of a session used now, or undefined when it was already pushed back today. */
+export function renewed(ttl: number, now: number): number | undefined {
+  const end = now + SESSION_DAYS * 86400
+  return end - ttl >= 86400 ? end : undefined
+}
 const CALENDAR = 'https://www.googleapis.com/calendar/v3/calendars/primary/events'
 
 /** A failure the app can show: `code` is 'reconnect' when she has to sign in with Google again. */
@@ -195,7 +202,15 @@ export async function signedIn(event: APIGatewayProxyEventV2): Promise<{ userId:
   if (!token) return undefined
   const s = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `SESSION#${sha(token)}`, sk: 'SESSION' } }))
   const userId = s.Item?.userId as string | undefined
-  return userId && (s.Item?.ttl as number) > seconds() ? { userId } : undefined
+  const ttl = s.Item?.ttl as number
+  if (!userId || !(ttl > seconds())) return undefined
+  const end = renewed(ttl, seconds())
+  // Only if it is still there (she may have signed out meanwhile); a failure here never fails the call
+  if (end)
+    await db
+      .send(new PutCommand({ TableName: TABLE, Item: { ...s.Item, ttl: end }, ConditionExpression: 'attribute_exists(pk)' }))
+      .catch(() => {})
+  return { userId }
 }
 
 /** POST /google/signout { everywhere? }: ends this device's session; `everywhere` also disconnects Google. */
