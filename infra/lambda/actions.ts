@@ -47,6 +47,13 @@ export const TOOLS: Tool[] = [
           'and when she says not to invite them.',
       },
       meet: { type: 'boolean', description: 'true when she wants a video call link ("con enlace de Meet", "a video call", "virtual").' },
+      repeat: {
+        type: 'string',
+        enum: ['daily', 'weekdays', 'weekly'],
+        description:
+          'Only when it happens again and again: daily ("todos los días"), weekdays ("de lunes a viernes") or weekly ("todos los jueves", "every Monday"). ' +
+          'date is then the first day it comes (for weekly, the next such weekday). Leave it out for an event that happens once.',
+      },
       confirmed: { type: 'boolean', description: 'true only when calling it again after she said yes to your read-back of the guests.' },
     },
     ['title', 'date']
@@ -325,7 +332,13 @@ export function check(
       // Invitations and video links are Google's: only when she is signed in with Google
       const google = /^Google Calendar: connected/m.test(context)
       const meet = i.meet === true && google
+      // Only her Google Calendar can repeat an event; on this device it is saved once
+      const repeat = REPEATS.includes(i.repeat as string) && google ? (i.repeat as string) : undefined
       const said = [
+        repeat ? `It repeats ${repeatWords(repeat, i.date)}: say so.` : '',
+        REPEATS.includes(i.repeat as string) && !google
+          ? `It was saved only for ${i.date}: an event repeats only on Google Calendar, and she is not signed in with Google. Say so in a few words and offer a reminder that repeats instead.`
+          : '',
         guests.length && google ? `Google emails the invitation to ${guests.join(', ')}: say who was invited, by name.` : '',
         meet ? 'It has a Google Meet link: say so.' : '',
         i.meet === true && !google ? 'No video link was added: she is not signed in with Google. Say so in a few words.' : '',
@@ -343,6 +356,7 @@ export function check(
             location: text(i.location) || undefined,
             ...(guests.length && google ? { guests } : {}),
             ...(meet ? { meet } : {}),
+            ...(repeat ? { repeat } : {}),
           },
         },
         note: said.length ? `Saved. ${said.join(' ')}` : undefined,

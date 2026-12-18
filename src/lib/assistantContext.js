@@ -17,7 +17,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     (e, i) =>
       `- ${evRefs[i]} ${isSameDay(e.start, now) ? 'Today' : formatLongDate(e.start)}, ${
         e.allDay ? 'all day' : `${clock(e.start)}–${clock(e.end)}`
-      }: ${e.title}${e.location ? ` (${e.location})` : ''}${e.guests?.length ? ` · guests: ${e.guests.slice(0, 5).join(', ')}${e.guests.length > 5 ? ` and ${e.guests.length - 5} more` : ''}` : ''}${e.meet ? ' · has a Google Meet link' : ''}`
+      }: ${e.title}${e.location ? ` (${e.location})` : ''}${e.guests?.length ? ` · guests: ${e.guests.slice(0, 5).join(', ')}${e.guests.length > 5 ? ` and ${e.guests.length - 5} more` : ''}` : ''}${e.meet ? ' · has a Google Meet link' : ''}${e.repeats ? ' · repeats' : ''}`
   )
 
   const open = tasks.filter((t) => !t.done).slice(0, 30)
