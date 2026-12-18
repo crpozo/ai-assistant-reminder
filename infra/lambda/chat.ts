@@ -49,7 +49,7 @@ Even when she asks for detail, keep it to three short sentences at most, then of
 In Spanish, always use "tú", never "usted".
 Never say you did, or will do, anything your tools didn't do in this same turn: to add, complete, delete or send
 something, call the tool first, then confirm. If a task she mentions isn't in the context, say you can't find it.
-You can't make phone calls or send texts. "Call my mom", "Llama a mi mamá" or "add a task to call Laura" means: call add_task right away with a title like
+You can't make phone calls, and the only text messages you send are reminders to her own phone (see below). "Call my mom", "Llama a mi mamá" or "add a task to call Laura" means: call add_task right away with a title like
 "Llamar a mi mamá" (add_reminder instead if she gives a time), then confirm it ("Listo, agregué la tarea de llamar a tu mamá."). Never ask whether she wants
 a task or a reminder, never explain that you can't call, and never say you will call someone.
 Use remember when the user shares a lasting preference or fact about her life or work, or asks you
@@ -232,7 +232,10 @@ async function askModel(
   // "Remind me by email…" is for her own address: one dictated earlier for somebody else's email is not hers
   if (address && TO_SELF.test(message) && BY_MAIL.test(message) && !DICTATING.test(message)) address = undefined
   // Address words ("at brightway dot e c") sound English: keep the language she was speaking
-  const language = languageOf(address ? [...said.slice(-3), message].join(' ') : message) === 'es' ? 'Spanish' : 'English'
+  const hers = address ? [...said.slice(-3), message].join(' ') : message
+  // "No", "Ok", "Confirmo", a name: the message itself doesn't tell, so the conversation's language stands
+  const told = languageHint(hers) ?? [replies[replies.length - 1], said[said.length - 1]].map((t) => (t ? languageHint(t) : undefined)).find(Boolean)
+  const language = (told ?? languageOf(hers)) === 'es' ? 'Spanish' : 'English'
   const spanishOut = language === 'Spanish'
   const addressNote = !address
     ? ''
@@ -289,7 +292,8 @@ async function askModel(
     // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
     const mail = await Promise.all(
       calls.map((call) =>
-        call.name === 'send_email' && !refs.has('d1')
+        // (an email drafted in this same answer is what "send it" means, never an older reminder)
+        call.name === 'send_email' && !refs.has('d1') && ![...actions, ...calls].some((x) => x.name === 'draft_email')
           ? sendReminderNow(context, tz, spanishOut)
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
@@ -456,6 +460,8 @@ const SAID_HOUR = new RegExp(
 const HALF_DAY =
   /(?<!\p{L})(a\.? ?m\.?|p\.? ?m\.?|morning|afternoon|evening|tonight|night|noon|midnight|(de|en|por|esta) (la )?(ma[nñ]ana|tarde|noche|madrugada)|mediod[ií]a|medianoche)(?!\p{L})/iu
 const RELATIVE = /(?<!\p{L})(in|en|dentro de) (\d+|a|an|one|un|una|media|half an?) (min(ute)?s?|minutos?|hours?|horas?)(?!\p{L})/iu
+const EARLY =
+  /(?<!\p{L})(despi[eé]rt\p{L}*|lev[aá]nt\p{L}*|desayun\p{L}*|vuelo|aeropuerto|pastillas?|medicinas?|medicamentos?|gimnasio|gym|wake\p{L}*|get up|breakfast|flight|airport|pills?|medicine|meds|workout)(?!\p{L})/iu
 export function fixHalfDay(action: Action, message: string, context?: string, moved = false): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
@@ -491,7 +497,9 @@ export function fixHalfDay(action: Action, message: string, context?: string, mo
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) return toPm()
   // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
   const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
-  if (now && !named && !moved && h < 12 && am <= now[2] && pm > now[2]) {
+  // Waking up, breakfast, a flight, a pill, the gym: the early hour the model saved is what she means
+  const early = EARLY.test(message)
+  if (now && !named && !moved && !early && h < 12 && am <= now[2] && pm > now[2]) {
     const next = new Date(`${now[1]}T12:00:00Z`)
     next.setUTCDate(next.getUTCDate() + 1)
     if (input.date === next.toISOString().slice(0, 10)) {
@@ -499,7 +507,7 @@ export function fixHalfDay(action: Action, message: string, context?: string, mo
       return toPm()
     }
   }
-  if (h >= 1 && h < 7) toPm()
+  if (h >= 1 && h < 7 && !early) toPm()
 }
 
 // "Actually, make it 5 p.m.": to change a reminder the model deletes it and adds it again, and now and then it adds
@@ -647,6 +655,13 @@ export function languageOf(text: string): 'es' | 'en' {
   const es = (text.match(ES_WORDS)?.length ?? 0) + (/[ñ¿¡áéíóú]/i.test(text) ? 2 : 0)
   const en = text.match(EN_WORDS)?.length ?? 0
   return es > en ? 'es' : 'en'
+}
+/** The language when the text itself tells; undefined for a short answer that could be either ("No", "Ok", "Confirmo", a name). */
+export function languageHint(text: string): 'es' | 'en' | undefined {
+  const t = text.replace(/(?<!\p{L})(ok|okay|no|pamina)(?!\p{L})/giu, ' ')
+  const es = (t.match(ES_WORDS)?.length ?? 0) + (/[ñ¿¡áéíóú]/i.test(t) ? 2 : 0)
+  const en = t.match(EN_WORDS)?.length ?? 0
+  return es === en ? undefined : es > en ? 'es' : 'en'
 }
 
 
@@ -856,7 +871,9 @@ export async function emailReminder(
     /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message) &&
     !/(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
   const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
-  if (!readBack || !(i.confirmed === true || yes)) {
+  // (a "no" in her answer never saves it, whatever the model made of it: the new version is read back first)
+  const no = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
+  if (!readBack || no || !(i.confirmed === true || yes)) {
     return {
       error: `Not saved yet: she must confirm first. The address is ${found.address} (speech recognition wrote it wrong; never repeat "${found.heard}"). Read back in one or two short sentences what you will email, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)} starting on` : 'the day'} (${dayWord(String(i.date), context, spanish) ?? dayOf({ name, input: i }).day ?? i.date}) and time (${spokenClock(String(i.time), spanish)}), and say the address exactly like this: "${said}". Then ask if you should set it. When she says yes, call add_reminder again with title, date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true.`,
     }
@@ -954,7 +971,7 @@ export async function smsReminder(
   if (!found.phone) {
     return {
       error: found.mine
-        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Ask her for her number, digit by digit, with the area code (she can also save it under "Your phone" on the Dashboard). Do not ask anything else.'
+        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence to save it once under "Your phone" on the Dashboard, and that then you can text her reminders. Offer the reminder in the app or by email meanwhile.'
         : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code (or to add the person with their number to "Names and emails" on the Dashboard). Do not say any number you were not given.`,
     }
   }
@@ -1013,7 +1030,7 @@ export async function smsReminder(
  * cancelled and it comes off her list). The context lists email reminders as "(by email to x, id pamina-…)".
  */
 export async function sendReminderNow(context = '', tz?: string, spanish = false): Promise<{ done: Action; note: string } | { error: string }> {
-  const lines = [...context.matchAll(/^- \[(r\d+)\] [^:]*?\d:\d\d(?: [AP]M)?: (.+?) \(by email to (\S+@\S+), id (pamina-[0-9a-f-]{36})\)$/gm)]
+  const lines = [...context.matchAll(/^- \[(r\d+)\] [^:]*?\d:\d\d(?:\s[AP]M)?: (.+?) \(by email to (\S+@\S+), id (pamina-[0-9a-f-]{36})\)$/gm)]
   if (!lines.length) return { error: 'There is no email draft or email reminder to send. Ask what she wants to send.' }
   const [, ref, title, to, id] = lines[lines.length - 1] // the one set last (they are listed by time: the latest added is usually last asked about)
   const zone = timeZone(tz)

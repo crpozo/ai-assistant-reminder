@@ -79,7 +79,19 @@ export async function inviteGuests(
   if (already.size && guests.every((g) => already.has(g))) return { input: { ...i, guests } }
   if (i.confirmed !== true || !/\?/.test(lastReply)) {
     // People from her list are named; an address she dictated is said back so she can check it by ear
-    const who = asked.map((g, n) => (/@|arroba|\bat\b/i.test(g) ? spokenAddress(guests[n] ?? '', spanish) : g)).join(', ')
+    // A name that only sounds like one on her list ("Mario" for "Maria"): the address is said too, so she hears who it really goes to
+    const listed = (address: string) =>
+      `${plain(context.split('\n').filter((l) => !/^- \[e\d+\]/.test(l) && l.toLowerCase().includes(address)).join(' ').toLowerCase().split(address).join(' '))} ${plain(address.split('@')[0])}`.split(' ')
+    const who = asked
+      .map((g, n) => {
+        const address = (found[n].address ?? '').toLowerCase()
+        const said = spokenAddress(address, spanish)
+        if (/@|arroba|\bat\b/i.test(g)) return said
+        const names = listed(address)
+        const exact = plain(g).split(' ').filter((w) => w.length >= 3).every((w) => names.includes(w))
+        return exact ? g : `${g}, whose address on her list is "${said}" (say that address, so she can check it is the right person)`
+      })
+      .join('; ')
     return {
       error: `Not saved yet: inviting people sends them an email, so she must confirm first. Read back in one or two short sentences the meeting, its day and time, and who will be invited (${who})${i.meet === true ? ', and that it will have a Google Meet link' : ''}. Then ask if you should send the invitations. When she says yes, call ${moving.length ? `delete_item with ref ${moving[0]} and ` : ''}add_event again with the same fields, guests ${JSON.stringify(guests)} and confirmed true. If she says not to invite them, call add_event again without guests.${moving.length ? ' The meeting has NOT been moved yet: do not say it was.' : ''}`,
     }

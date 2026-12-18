@@ -127,7 +127,11 @@ export async function sendSms(to: string, text: string): Promise<{ id: string }>
 /** What the person reads on their phone. */
 export function reminderText(r: { title: string; note?: string; spanish: boolean }): string {
   const note = r.note && plain(r.note) !== plain(r.title) ? ` (${r.note})` : ''
-  return r.spanish
-    ? `Recordatorio de Pamina (MindfulTech): ${r.title}${note}. Responde STOP para no recibir más.`
-    : `Reminder from Pamina (MindfulTech): ${r.title}${note}. Reply STOP to opt out.`
+  const [head, tail] = r.spanish
+    ? ['Recordatorio de Pamina (MindfulTech): ', '. Responde STOP para no recibir más.']
+    : ['Reminder from Pamina (MindfulTech): ', '. Reply STOP to opt out.']
+  // The whole message fits in 300 characters: a long reminder is cut short, never the STOP line
+  const room = 300 - head.length - tail.length
+  const what = `${r.title}${note}`
+  return `${head}${what.length > room ? `${what.slice(0, room - 1).trimEnd()}…` : what}${tail}`
 }

@@ -150,13 +150,13 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
       const eventIds = Object.fromEntries(
         Object.entries(body.eventIds && typeof body.eventIds === 'object' ? body.eventIds : {})
           .filter(([ref, id]) => /^e\d{1,3}$/.test(ref) && typeof id === 'string' && /^[\w-]{1,1024}$/.test(id))
-          .slice(0, 50)
+          .slice(0, 100)
       ) as Record<string, string>
       return json(
         200,
         await chat({
           message,
-          context: optionalString(body.context, 'context', 8000),
+          context: optionalString(body.context, 'context', 25000),
           fallback: optionalString(body.fallback, 'fallback', 600),
           history: turns(body.history),
           tz,
