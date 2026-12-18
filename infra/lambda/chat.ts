@@ -372,7 +372,10 @@ async function askModel(
           const old = replaced(action, message, context, gone)
           // The very reminder that is already on her list (the model doing an earlier turn's work again): not twice
           const twin = action.name === 'add_reminder' && !ANOTHER.test(message) ? sameReminder(action.input, context, gone) : undefined
-          if (twin) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
+          // (unless its Google Calendar event is gone: then it is made again, in place of that one)
+          const again = twin && offCalendar(action.input, context) ? twin : undefined
+          if (twin && !again) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
+          if (again) actions.push({ name: 'delete_item', input: { ref: again } })
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
           // "Que sea todos los días": the one that came once gives way to the one that repeats
           const once = action.name === 'add_reminder' ? madeRepeating(action.input, context, [...gone, ...(old ? [old] : [])]) : undefined
@@ -653,6 +656,22 @@ export function sameReminder(raw: unknown, context: string | undefined, deleted:
     // One on the list that repeats already covers this day; a new one that repeats is not the same as one that comes once
     return t.to === email && (t.often === repeatWords(input.repeat, input.date) || (!!t.often && !input.repeat))
   })?.ref
+}
+
+/**
+ * She is signed in with Google and her calendar has no event with this reminder's title on its day: a reminder on
+ * her list that looks the same lost its calendar copy (deleted there, or never made), so nobody would see it.
+ */
+export function offCalendar(raw: unknown, context: string | undefined): boolean {
+  const input = (raw ?? {}) as { title?: unknown; date?: unknown }
+  if (!context || !/^Google Calendar: connected/m.test(context) || typeof input.title !== 'string' || typeof input.date !== 'string') return false
+  const day = context.match(new RegExp(`^- [^\\n]* = ${input.date}: (.+)$`, 'm'))?.[1]
+  if (!day) return false
+  const title = input.title
+  return !day.split(/; (?=reminder \[r\d+\] |\[e\d+\] )/).some((item) => {
+    const m = item.match(/^\[e\d+\] (?:all day|\S+\s[AP]M–\S+\s[AP]M) (.+)$/u)
+    return m ? sameTitle(m[1], title) : false
+  })
 }
 
 /** The reminders on her list with this one's title, on its day, at its time: ref, who it is emailed to, how often it repeats. */
@@ -992,7 +1011,7 @@ export async function emailReminder(
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
   // Already scheduled in an earlier turn: a second email must not go out
-  if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context)) return { error: ALREADY }
+  if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context) && !offCalendar(i, context)) return { error: ALREADY }
   try {
     const emailId = await schedule({
       to: found.address,
