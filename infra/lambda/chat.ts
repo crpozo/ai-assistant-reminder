@@ -779,10 +779,6 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   if (model && !calendar && /^Google Calendar: connected/m.test(context ?? '') && actions.some((a) => a.name === 'add_reminder')) {
     reply = notOnCalendar(reply, 'reconnect')
   }
-  // She is never told a reminder is on her Google Calendar when no event was made for it
-  if (model && actions.some((a) => a.name === 'add_reminder') && !actions.some((a) => a.name === 'add_event') && !/^Google Calendar: not connected/m.test(context ?? '')) {
-    reply = noCalendarClaim(reply)
-  }
   const t1 = Date.now()
 
   // A voice change asked for in this very message applies to this reply
