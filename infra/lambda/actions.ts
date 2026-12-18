@@ -94,6 +94,7 @@ export const TOOLS: Tool[] = [
         type: 'boolean',
         description: 'true when the email is her own address (she said "my email is…", "send it to me").',
       },
+
       confirmed: {
         type: 'boolean',
         description: 'true only when calling it again after she said yes to your read-back of this emailed or texted reminder.',
@@ -367,7 +368,9 @@ export function check(
       const hers = forHerself(input, context)
       const google = /^Google Calendar: connected/m.test(context)
       const cal = !hers
-        ? ''
+        ? google && email
+          ? ` It is also put on her Google Calendar at that time with ${email} invited, so Google sends that person the calendar invitation: say so in a few words ("y le llegó la invitación a su calendario", "and they get the calendar invitation too").`
+          : ''
         : google
           ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'
           : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas Google en el Dashboard, también lo pongo en tu calendario." / "If you connect Google on the Dashboard, I\'ll put it on your calendar too." Say nothing else about Google.'

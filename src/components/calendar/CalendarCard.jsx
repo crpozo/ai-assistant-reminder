@@ -25,7 +25,7 @@ const navBtn =
 
 export default function CalendarCard({ events, sources, onAdd, onDelete }) {
   const now = useClock()
-  const [view, setView] = useState(() => (window.innerWidth < 640 ? 'Day' : 'Month')) // the month shows every event at a glance, with nothing to scroll
+  const [view, setView] = useState('Month') // the month shows every event at a glance, with nothing to scroll
   const [cursor, setCursor] = useState(() => startOfDay(new Date()))
   const [visible, setVisible] = useState(() => new Set(sources.map((s) => s.id)))
   const [selectedId, setSelectedId] = useState(null)
