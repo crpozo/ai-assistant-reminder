@@ -277,6 +277,7 @@ interface GoogleEvent {
   attendees?: { email?: string; self?: boolean; responseStatus?: string }[]
   conferenceData?: unknown
   extendedProperties?: { private?: Record<string, string> }
+  recurringEventId?: string // one day of an event that repeats: the id of the whole series
 }
 
 /** An event as the app shows it. Timed: ISO instants. All day: start is the day, YYYY-MM-DD. */
@@ -291,6 +292,7 @@ export interface CalendarEvent {
   link?: string
   meet?: string // Google Meet link
   guests?: string[] // who else is invited (addresses)
+  repeats?: boolean // one day of an event that repeats
 }
 
 const SOURCES = ['work', 'board', 'personal', 'travel']
@@ -314,6 +316,7 @@ function toEvent(e: GoogleEvent): CalendarEvent | undefined {
     link: e.htmlLink,
     meet: e.hangoutLink,
     guests: e.attendees?.filter((a) => !a.self && a.email).map((a) => a.email as string).slice(0, 30),
+    ...(e.recurringEventId ? { repeats: true } : {}),
   }
 }
 
@@ -361,7 +364,7 @@ export async function listEvents(userId: string, from: Date, to: Date): Promise<
       timeMin: from.toISOString(),
       timeMax: to.toISOString(),
       maxResults: '250',
-      fields: 'nextPageToken,items(id,status,summary,location,htmlLink,hangoutLink,start,end,attendees(email,self,responseStatus),extendedProperties/private)',
+      fields: 'nextPageToken,items(id,status,summary,location,htmlLink,hangoutLink,start,end,recurringEventId,attendees(email,self,responseStatus),extendedProperties/private)',
       ...(pageToken ? { pageToken } : {}),
     })
     const r = await calendar<{ items?: GoogleEvent[]; nextPageToken?: string }>(userId, `?${query}`)
@@ -474,21 +477,25 @@ export async function syncCalendar(
     const [add] = adds
     const id = ids[del.input.ref as string]
     try {
-      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end,hangoutLink,attendees(email,self,responseStatus)`)
+      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end,hangoutLink,recurringEventId,attendees(email,self,responseStatus)`)
       const title = String(add.input.title ?? '')
       if (sameMeeting(old.summary ?? '', title)) {
-        const at = when(add.input as unknown as NewEvent, tz)
+        // "Todos los jueves a las 8": it starts repeating (or, one day of a series, the whole series changes)
+        const rule = RULES[add.input.repeat as string]
+        const target = rule && old.recurringEventId ? old.recurringEventId : id
+        const at = when({ ...(add.input as unknown as NewEvent), date: firstDay(String(add.input.date), add.input.repeat) }, tz)
         const sameTime =
           (old.start?.date ?? old.start?.dateTime?.slice(0, 16)) === (at.start.date ?? at.start.dateTime?.slice(0, 16)) &&
           (old.end?.date ?? old.end?.dateTime?.slice(0, 16)) === (at.end.date ?? at.end.dateTime?.slice(0, 16))
         // New guests join the ones already invited; a Meet link is added if it has none
         const invited = new Set((old.attendees ?? []).map((a) => a.email?.toLowerCase()))
         const more = guestList(add.input.guests).filter((g) => !invited.has(g))
-        await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?${NOTIFY}`, {
+        await calendar<GoogleEvent>(userId, `/${encodeURIComponent(target)}?${NOTIFY}`, {
           method: 'PATCH',
           // Same time: she renamed it. Otherwise it keeps the name it has in her calendar.
           body: {
             ...at,
+            ...(rule ? { recurrence: [rule] } : {}),
             ...(sameTime ? { summary: title } : {}),
             ...(add.input.location ? { location: add.input.location } : {}),
             ...(more.length ? { attendees: [...(old.attendees ?? []), ...more.map((email) => ({ email }))] } : {}),

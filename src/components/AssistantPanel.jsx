@@ -250,8 +250,10 @@ export default function AssistantPanel({ user, active = true }) {
   const pending = useRef(null)
   const commitRef = useRef(() => {})
   const now = useClock()
-  const name = firstName(user?.email)
   const data = useUserData(user?.email)
+  // Greeted by the name of the Google account that signed in (no name when nobody did)
+  const profile = data.google?.profile
+  const name = profile ? profile.name?.trim().split(/\s+/)[0] || firstName(profile.email) : ''
   const dataRef = useRef(data)
   dataRef.current = data
   const userRef = useRef(user)

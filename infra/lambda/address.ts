@@ -30,9 +30,13 @@ const near = (a: string, b: string) => {
   return Math.max(a.length, b.length) <= 5 ? d <= 1 : d / Math.max(a.length, b.length) <= 0.36
 }
 
-// The app's own sender and reply-to are not hers: "Hola Pamina" must never pick Pamina's address
-const OWN = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`.toLowerCase()
-const herAddresses = (context: string) => knownAddresses(context).filter((a) => !OWN.includes(a))
+// The app's own sender is not hers: "Hola Pamina" must never pick the app's address. Only addresses she saved count
+// (the reply-to may be a real person's inbox: when she saved it as a contact, "mándale un correo a Pamina" is that contact)
+const OWN = (process.env.MAIL_FROM ?? '').toLowerCase()
+const herAddresses = (context: string) => {
+  const saved = context.toLowerCase()
+  return knownAddresses(context).filter((a) => saved.includes(a) && !OWN.includes(a))
+}
 
 /** Each known address with the names written next to it in the context ("- Carlos Pozo <carlos@x.com>"). */
 function aliases(context: string): { address: string; names: string[] }[] {
@@ -85,7 +89,10 @@ export async function resolveAddress(raw: string, context = ''): Promise<Resolve
   const [userPart, domainPart = ''] = written.split('@')
   const domainName = letters(domainPart.split('.')[0])
   // Her words one by one ("Carlos Arobaminful punto": the joined-up spelling hides the name)
-  const words = [userPart, ...heard.split(/[\s@]+/)].map(letters).filter((w) => w.length >= 3)
+  // ("Hola Pamina, …" at the start calls the assistant: that "Pamina" is nobody's name)
+  const rest = heard.replace(/^[\s¿¡]*(?:(?:hola|hi|hey|oye|ok|okay)[\s,]+)?pamina(?!\p{L})[\s,.:;!?]*/iu, '')
+  const said = rest.trim() ? rest : heard // just "Pamina" is the contact's name
+  const words = [said === heard ? userPart : '', ...said.split(/[\s@]+/)].map(letters).filter((w) => w.length >= 3)
   let byName = known.filter((k) => k.names.some((n) => words.some((w) => near(w, n))))
   // Her own address is never "Carlos" when a contact is called that (hers is carlos@…, the contact is Carlos <…>)
   const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
