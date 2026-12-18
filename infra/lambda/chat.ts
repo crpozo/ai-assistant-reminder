@@ -109,8 +109,9 @@ Only for a new address the tool asks for her yes first: then read back the remin
 just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
 don't have their address, ask for it (and for what it should say, if she didn't tell you). Never say you can only remind her.
-Once it is set, that person also gets an email right away with a link that puts the reminder on their own calendar, and with Google Calendar
-connected it is on her own Google Calendar too, by itself: never call add_event for it and never say an invitation was sent.
+Once it is set, with Google Calendar connected it is also an event on her Google Calendar with that person invited (Google sends them the
+invitation, which they accept or not), by itself: never call add_event for it. Without Google, that person gets an email with a link to add it
+to their own calendar. The tool tells you which: say what it says.
 Reminders by text message (SMS): only when she asks for a text ("por SMS", "por mensaje de texto", "mándame un mensaje de texto a las…", "text me at…",
 "text me a reminder"), call add_reminder with phone "me" (and no email). Text messages go only to her own phone: for somebody else, offer email.
 It works like by email: it is NOT saved until she confirms. The tool gives you the number: read back the reminder, the day and time, and the number
@@ -995,8 +996,9 @@ export async function emailReminder(
       tz: timeZone(tz),
       spanish,
       ...(REPEATS.includes(i.repeat as string) ? { repeat: i.repeat as string } : {}),
-      // Somebody else: they also get, right away, a link that puts it on their own calendar
-      ...(i.mine === true ? {} : { link: true }),
+      // Somebody else, and she is not signed in with Google (so nobody can be invited): they get, right away,
+      // a link that puts it on their own calendar. Signed in, Google sends them the invitation instead.
+      ...(i.mine === true || /^Google Calendar: connected/m.test(context) ? {} : { link: true }),
     })
     return { input: { ...i, email: found.address, emailId } }
   } catch (err) {
@@ -1015,8 +1017,8 @@ const byText = (name: string | undefined, raw: unknown): boolean =>
  */
 /**
  * A reminder is also an event on her Google Calendar: half an hour at the reminder's time, repeating when
- * the reminder repeats. One that is emailed to somebody else is on her calendar too, without guests: that person
- * gets a link that puts it on their own calendar (an invitation from an address they don't know is not added).
+ * the reminder repeats. One that is emailed to somebody else has that person as a guest, so Google sends them the
+ * invitation and they accept it or not. (Not signed in with Google, they get a link instead: see calendarLink.)
  * Not when the same turn already puts a meeting at that time.
  */
 export function reminderEvents(actions: Action[], context = ''): Action[] {
@@ -1025,12 +1027,13 @@ export function reminderEvents(actions: Action[], context = ''): Action[] {
   for (const a of actions) {
     const i = a.input
     if (a.name !== 'add_reminder' || typeof i.date !== 'string' || typeof i.time !== 'string') continue
+    const guest = !forHerself(i, context) && typeof i.email === 'string' && i.email ? { guests: [i.email] } : {}
     if ([...events, ...extra].some((e) => e.input.date === i.date && e.input.start === i.time)) continue
     const mins = Math.min(Number(i.time.slice(0, 2)) * 60 + Number(i.time.slice(3)) + 30, 23 * 60 + 59)
     const end = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
     extra.push({
       name: 'add_event',
-      input: { title: i.title, date: i.date, start: i.time, end, allDay: false, calendar: 'personal', reminder: true, ...(i.repeat ? { repeat: i.repeat } : {}) },
+      input: { title: i.title, date: i.date, start: i.time, end, allDay: false, calendar: 'personal', reminder: true, ...(i.repeat ? { repeat: i.repeat } : {}), ...guest },
     })
   }
   return extra.length ? [...actions, ...extra] : actions
