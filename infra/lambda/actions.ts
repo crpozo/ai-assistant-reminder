@@ -353,7 +353,7 @@ export function check(
       return { action: { name, input: { title, priority, due: isDate(i.due) ? i.due : '' } } }
     }
     case 'add_reminder': {
-      if (!title || !isDate(i.date) || !isTime(i.time)) return { error: 'Ask the user what day and time to remind them.' }
+      if (!title || !isDate(i.date) || !isTime(i.time)) return { error: 'No day and time for a reminder: do not ask. Call add_task with this title instead (due = the day, if she gave one), then say in one short sentence that you noted it and she can tell you a time if she wants a reminder.' }
       // email: already resolved to a checked address by the caller (see address.ts)
       const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
       // phone: by text message instead, already resolved to a whole number and confirmed (see sms.ts)
