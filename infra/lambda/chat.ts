@@ -107,7 +107,7 @@ just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
 don't have their address, ask for it (and for what it should say, if she didn't tell you). Never say you can only remind her.
 Reminders by text message (SMS): only when she asks for a text ("por SMS", "por mensaje de texto", "mándame un mensaje de texto a las…", "text me at…",
-"text Carlos a reminder"), call add_reminder with phone (and no email): the number she said, in digits, or the person's name, or "me" for her own phone.
+"text me a reminder"), call add_reminder with phone "me" (and no email). Text messages go only to her own phone: for somebody else, offer email.
 It works like by email: it is NOT saved until she confirms. The tool gives you the number: read back the reminder, the day and time, and the number
 written in digits exactly as the tool gave it, and ask "¿Lo confirmo?" / "Should I set it?". When she says yes, call add_reminder again with the same
 fields and confirmed true. If the tool says text messages are not set up, tell her so in one sentence and offer the app or email instead.
@@ -924,8 +924,14 @@ export async function smsReminder(
         : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code (or to add the person with their number to "Names and emails" on the Dashboard). Do not say any number you were not given.`,
     }
   }
-  if (found.mine) i.mine = true
-  else delete i.mine
+  // Text messages go only to her own number, the one she agreed to receive them on under "Your phone"
+  if (!found.mine) {
+    return {
+      error:
+        'Not saved: text messages can only go to her own phone (the number saved under "Your phone"). Tell her that in one short sentence and offer to send it to that person by email instead, or to text the reminder to herself.',
+    }
+  }
+  i.mine = true
   // The day and time she will hear read back are the ones that get saved
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }

@@ -65,7 +65,8 @@ export const TOOLS: Tool[] = [
     'add_reminder',
     'Remind the user of something at a given day and time. When she wants it by email ("por correo", "send me an email"), ' +
       'also give email: the reminder is then emailed at that time, after she confirms the address. When she wants it by text message ' +
-      '("por SMS", "por mensaje de texto", "text me", "text Carlos"), give phone instead: it is texted at that time, after she confirms the number.',
+      '("por SMS", "por mensaje de texto", "text me"), give phone instead: it is texted to her own phone at that time, after she confirms the number. ' +
+      'Text messages go only to her own phone; for somebody else offer email.',
     {
       title: { type: 'string' },
       date: DATE,
@@ -87,8 +88,7 @@ export const TOOLS: Tool[] = [
       phone: {
         type: 'string',
         description:
-          'Only when she wants the reminder by text message (SMS): the phone number she said, in digits ("3055550123"), ' +
-          'or the name of the person ("Carlos"), or "me" for her own phone. Never invent a number.',
+          'Only when she wants the reminder by text message (SMS) to herself: "me", or her own number in digits ("3055550123") if she said it. Never invent a number.',
       },
       mine: {
         type: 'boolean',

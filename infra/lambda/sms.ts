@@ -128,6 +128,6 @@ export async function sendSms(to: string, text: string): Promise<{ id: string }>
 export function reminderText(r: { title: string; note?: string; spanish: boolean }): string {
   const note = r.note && plain(r.note) !== plain(r.title) ? ` (${r.note})` : ''
   return r.spanish
-    ? `Recordatorio de Pamina: ${r.title}${note}. Responde STOP para no recibir más.`
-    : `Reminder from Pamina: ${r.title}${note}. Reply STOP to opt out.`
+    ? `Recordatorio de Pamina (MindfulTech): ${r.title}${note}. Responde STOP para no recibir más.`
+    : `Reminder from Pamina (MindfulTech): ${r.title}${note}. Reply STOP to opt out.`
 }
