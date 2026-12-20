@@ -1,0 +1,12 @@
+{
+  "appId": "com.heyreminders.app",
+  "appName": "Hey Reminders",
+  "webDir": "dist",
+  "server": {
+    "url": "https://heyreminders.com",
+    "allowNavigation": ["heyreminders.com", "*.heyreminders.com"]
+  },
+  "ios": {
+    "contentInset": "always"
+  }
+}

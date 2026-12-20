@@ -20,6 +20,8 @@ const KEY_ID = process.env.GOOGLE_KEY_ARN
 const PREFIX = process.env.PARAM_PREFIX ?? '/ceo-assistant/'
 // Where the web app runs: sign-in only ever sends her back to one of these
 const ORIGINS = (process.env.WEB_ORIGINS ?? '').split(',').filter(Boolean)
+// Where the iPhone app is handed a finished sign-in (see ios/App/App/Info.plist)
+const APP_LINK = 'heyreminders://signin'
 
 // Phase 1: who she is, and her calendar events. Gmail, Contacts and Tasks come later.
 const CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.events'
@@ -83,7 +85,7 @@ function signState(payload: object, secret: string): string {
   const body = b64(JSON.stringify(payload))
   return `${body}.${b64(createHmac('sha256', secret).update(body).digest())}`
 }
-function readState(state: string, secret: string): { o: string; n: string; t: number } | undefined {
+function readState(state: string, secret: string): { o: string; n: string; t: number; a?: number } | undefined {
   const [body, mac] = state.split('.')
   if (!body || !mac) return undefined
   const want = createHmac('sha256', secret).update(body).digest()
@@ -132,6 +134,9 @@ async function tokenRequest(params: Record<string, string>) {
 async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const origin = event.queryStringParameters?.origin ?? ''
   const nonce = event.queryStringParameters?.nonce ?? ''
+  // The iPhone app signs in through the phone's browser (Google refuses to show its page inside an app) and is
+  // handed the result back through its own link
+  const app = event.queryStringParameters?.app === '1'
   if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return json(400, { error: 'Bad sign-in request' })
   const { id, secret } = await oauthClient()
   const query = new URLSearchParams({
@@ -142,7 +147,7 @@ async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResu
     access_type: 'offline', // a refresh token, so her calendar works without her signing in each hour
     prompt: 'consent', // …which Google only hands out when it asks for consent
     include_granted_scopes: 'true',
-    state: signState({ o: origin, n: nonce, t: seconds() + 600 }, secret),
+    state: signState({ o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}) }, secret),
   })
   return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${query}`)
 }
@@ -153,7 +158,7 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   const { secret } = await oauthClient()
   const state = readState(q.state ?? '', secret)
   if (!state) return json(400, { error: 'Sign-in expired. Go back to the app and try again.' })
-  const back = (params: Record<string, string>) => redirect(`${state.o}/?${new URLSearchParams({ ...params, nonce: state.n })}`)
+  const back = (params: Record<string, string>) => redirect(`${state.a ? APP_LINK : `${state.o}/`}?${new URLSearchParams({ ...params, nonce: state.n })}`)
   if (!q.code) return back({ google_error: q.error === 'access_denied' ? 'denied' : 'failed' })
 
   const { ok, data } = await tokenRequest({ code: q.code, grant_type: 'authorization_code', redirect_uri: redirectUri(event) })

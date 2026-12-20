@@ -43,8 +43,15 @@ export async function signInWithGoogle() {
   if (!api) return set({ error: 'The server is not configured.' })
   const nonce = crypto.randomUUID().replaceAll('-', '')
   sessionStorage.setItem(NONCE_KEY, nonce)
-  window.location.assign(`${api}/google/start?origin=${encodeURIComponent(window.location.origin)}&nonce=${nonce}`)
+  const url = `${api}/google/start?origin=${encodeURIComponent(window.location.origin)}&nonce=${nonce}`
+  // In the iPhone app Google's page opens in the phone's browser (Google does not show it inside an app);
+  // the app is handed the result back (see the appUrlOpen listener below)
+  if (native()) return native().Browser.open({ url: `${url}&app=1` })
+  window.location.assign(url)
 }
+
+/** The iPhone app's own plugins (see capacitor.config.json), or undefined on the web. */
+const native = () => (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins : undefined)
 
 /** Sign out on this device; `everywhere` also disconnects Pamina from her Google account. */
 export async function signOutOfGoogle({ everywhere = false } = {}) {
@@ -140,6 +147,13 @@ async function finishSignIn() {
 
 if (typeof window !== 'undefined') {
   finishSignIn().then(refreshEvents)
+  // The iPhone app: back from Google's page in the phone's browser through heyreminders://signin?google_code=…
+  native()?.App?.addListener('appUrlOpen', ({ url }) => {
+    if (!/^heyreminders:\/\/signin/.test(url ?? '')) return
+    native().Browser.close().catch(() => {})
+    window.history.replaceState(null, '', `${window.location.pathname}?${url.split('?')[1] ?? ''}${window.location.hash}`)
+    finishSignIn().then(refreshEvents)
+  })
   // Changes made in Google Calendar or on another device show up here within a minute, or on coming back
   setInterval(() => document.visibilityState === 'visible' && refreshEvents(), 60_000)
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && refreshEvents())
