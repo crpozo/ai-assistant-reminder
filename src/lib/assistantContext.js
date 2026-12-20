@@ -35,8 +35,12 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     .filter((r) => fromInputs(r.date, r.time) >= now)
     .slice(0, 40)
   const remRefs = ref('r', rems)
+  // A reminder that was put on her Google Calendar and whose event is not there any more (deleted in Google):
+  // only said once her calendar has been read, and for days the app reads (the next four months)
+  const far = toDateInput(addDays(now, 120))
+  const lost = (r) => Boolean(google?.profile && google.loaded && r.eventId && r.date <= far && !events.some((e) => e.id === r.eventId || String(e.id).startsWith(`${r.eventId}_`)))
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}${lost(r) ? ' (no longer on her Google Calendar: if she asks for this reminder again, do not say it is already set; delete_item this one and add_reminder it again)' : ''}`
   )
 
   const mems = memories.slice(-30)
