@@ -8,5 +8,10 @@
   },
   "ios": {
     "contentInset": "always"
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": ["banner", "list", "sound"]
+    }
   }
 }

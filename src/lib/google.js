@@ -2,6 +2,7 @@
 // The browser keeps only this app's session token; her Google tokens stay on the server.
 import { useSyncExternalStore } from 'react'
 import { apiUrl, googleFetch, loadGoogleSession, saveGoogleSession } from './api.js'
+import { registerPush, unregisterPush } from './push.js'
 import { addDays, fromInputs, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 const NONCE_KEY = 'ceo-assistant:google-nonce'
@@ -55,6 +56,7 @@ const native = () => (typeof window !== 'undefined' && window.Capacitor?.isNativ
 
 /** Sign out on this device; `everywhere` also disconnects Pamina from her Google account. */
 export async function signOutOfGoogle({ everywhere = false } = {}) {
+  await unregisterPush()
   await googleFetch('/google/signout', { method: 'POST', body: { everywhere } }).catch(() => {})
   forget()
 }
@@ -146,13 +148,17 @@ async function finishSignIn() {
 }
 
 if (typeof window !== 'undefined') {
-  finishSignIn().then(refreshEvents)
+  const ready = () => {
+    refreshEvents()
+    if (state.profile) registerPush() // the iPhone app: reminders as notifications
+  }
+  finishSignIn().then(ready)
   // The iPhone app: back from Google's page in the phone's browser through heyreminders://signin?google_code=…
   native()?.App?.addListener('appUrlOpen', ({ url }) => {
     if (!/^heyreminders:\/\/signin/.test(url ?? '')) return
     native().Browser.close().catch(() => {})
     window.history.replaceState(null, '', `${window.location.pathname}?${url.split('?')[1] ?? ''}${window.location.hash}`)
-    finishSignIn().then(refreshEvents)
+    finishSignIn().then(ready)
   })
   // Changes made in Google Calendar or on another device show up here within a minute, or on coming back
   setInterval(() => document.visibilityState === 'visible' && refreshEvents(), 60_000)

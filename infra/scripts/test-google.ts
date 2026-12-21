@@ -41,6 +41,8 @@ const k = (key: { pk: string; sk: string }) => `${key.pk}|${key.sk}`
       table.delete(k(i.Key))
       return { Attributes: old }
     }
+    case 'QueryCommand':
+      return { Items: [] } // her phones (see test-push.ts)
     default:
       throw new Error(`Fake table: ${cmd.constructor.name}`)
   }

@@ -10,6 +10,7 @@ import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms'
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
 import type { Action } from './actions'
+import { deviceToken, removeDevice, removeDevices, saveAddress, saveDevice } from './push'
 import { timeZone } from './scheduler'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
@@ -169,7 +170,7 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   // She can untick the calendar on Google's page: without it there is nothing to connect
   if (!data.scope?.split(' ').includes(CALENDAR_SCOPE)) return back({ google_error: 'calendar' })
   // The id token came straight from Google over TLS, so its payload is read as is
-  const who = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8')) as { sub?: string; email?: string; name?: string }
+  const who = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8')) as { sub?: string; email?: string; email_verified?: boolean; name?: string }
   if (!who.sub) return back({ google_error: 'failed' })
   const userId = `g-${who.sub}`
   const old = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))
@@ -181,6 +182,8 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
       Item: { pk: `USER#${userId}`, sk: 'GOOGLE', email: who.email, name: who.name, refresh, scope: data.scope, updatedAt: new Date().toISOString() },
     })
   )
+  // So a reminder somebody sets for this address finds her phone (see push.ts); only an address Google checked is hers
+  if (who.email && who.email_verified) await saveAddress(userId, who.email)
   if (data.access_token) access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
   // A one-time code, good for two minutes, that the app swaps for its session (a session token never rides in a URL)
   const code = b64(randomBytes(32))
@@ -242,6 +245,7 @@ async function signOut(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
       }
     }
     await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
+    await removeDevices(user.userId)
     access.delete(user.userId)
   }
   return json(204)
@@ -550,7 +554,7 @@ function body(event: APIGatewayProxyEventV2): Record<string, unknown> {
 /** The Google routes of the API; undefined when the route is not one of them. */
 export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2 | undefined> {
   const route = event.routeKey
-  if (!/^(GET|POST|DELETE) \/(google|me|calendar|data)\b/.test(route)) return undefined
+  if (!/^(GET|POST|DELETE) \/(google|me|calendar|data|devices)\b/.test(route)) return undefined
   try {
     if (route === 'GET /google/start') return await start(event)
     if (route === 'GET /google/callback') return await callback(event)
@@ -590,6 +594,13 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
         const d = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'DATA' }, ConsistentRead: true }))
         return json(409, { data: d.Item ? JSON.parse(d.Item.data as string) : null, version: (d.Item?.version as number) ?? 0 })
       }
+    }
+    // The iPhone app: this phone gets her reminders as notifications, until she signs out on it
+    if (route === 'POST /devices' || route === 'DELETE /devices') {
+      const token = deviceToken(body(event).token)
+      if (!token) return json(400, { error: 'Bad device token' })
+      await (route === 'POST /devices' ? saveDevice : removeDevice)(user.userId, token)
+      return json(204)
     }
     if (route === 'GET /calendar/events') {
       const q = event.queryStringParameters ?? {}

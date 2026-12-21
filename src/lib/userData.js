@@ -306,7 +306,7 @@ export default function useUserData(email) {
   )
   const removeReminder = useCallback(
     (id) => {
-      // One that was going to be emailed: the email is cancelled too
+      // One that was going to be emailed, or to ring on an iPhone: that is cancelled too
       const old = read(email).reminders.find((r) => r.id === id)
       if (old?.emailId) cancelReminderEmail(old.emailId).catch(() => {})
       // One that is also on her Google Calendar: that event goes too

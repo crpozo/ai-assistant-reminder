@@ -1,9 +1,10 @@
-// Reminders she wants by email: a one-time EventBridge Scheduler schedule per reminder, which calls this
-// same Lambda at the reminder's time (in her time zone) to send the email with SES. The schedule deletes
-// itself after it runs; deleting the reminder in the app deletes it too.
+// Reminders that reach somebody with the app closed: a one-time EventBridge Scheduler schedule per reminder, which
+// calls this same Lambda at the reminder's time (in her time zone) to notify an iPhone (push.ts) or send the email
+// with SES. The schedule deletes itself after it runs; deleting the reminder in the app deletes it too.
 import { randomUUID } from 'node:crypto'
 import { ConflictException, CreateScheduleCommand, DeleteScheduleCommand, ResourceNotFoundException, SchedulerClient } from '@aws-sdk/client-scheduler'
 import { sendMail } from './mail'
+import { pushReminder } from './push'
 import { reminderText, sendSms } from './sms'
 
 const scheduler = new SchedulerClient({})
@@ -21,6 +22,9 @@ export interface EmailReminder {
   tz: string // IANA time zone, e.g. America/Guayaquil
   spanish: boolean
   repeat?: string // daily | weekdays | weekly: it goes out again and again, from `date` on
+  userId?: string // as a notification on this person's iPhone; by email to `to` when it can't get there
+  from?: string // …set by somebody else (their user id): only while that person has them in their contacts
+  both?: boolean // she asked for it by email: the email goes out as well as the notification
   link?: boolean // for somebody else: when it is set they get an email with a link that puts it on their own calendar
 }
 
@@ -161,10 +165,26 @@ export async function sendReminderEmail(r: EmailReminder): Promise<void> {
     await sendSms(r.phone, reminderText(r))
     return
   }
+  const { userId } = r
+  const push = async () =>
+    userId
+      ? pushReminder({ ...r, userId }).catch((err) => {
+          console.warn('Notification failed', { name: (err as Error).name, message: (err as Error).message })
+          return false
+        })
+      : false
+  if (!r.both && (await push())) return
   const note = r.note ? `\n${r.note}\n` : ''
   const set = whenLine(r)
   const body = r.spanish
     ? `Hola,\n\nEste es tu recordatorio:\n\n${r.title}\n${note}\n${set}\n\nPamina`
     : `Hi,\n\nThis is your reminder:\n\n${r.title}\n${note}\n${set}\n\nPamina`
-  await sendMail({ to: r.to, subject: `${r.spanish ? 'Recordatorio' : 'Reminder'}: ${r.title}`, body })
+  try {
+    await sendMail({ to: r.to, subject: `${r.spanish ? 'Recordatorio' : 'Reminder'}: ${r.title}`, body })
+  } catch (err) {
+    // Failing here makes the scheduler try it all again: not once the notification told her
+    if (r.both && (await push())) return
+    throw err
+  }
+  if (r.both) await push()
 }

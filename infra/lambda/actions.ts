@@ -375,7 +375,7 @@ export function check(
       const phone = !email && typeof i.phone === 'string' && /^\+\d{8,15}$/.test(i.phone) ? i.phone : undefined
       const emailId = (email || phone) && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
       const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
-      const sent = emailId ? { ...(email ? { email } : { phone }), emailId, ...(i.mine === true ? { mine: true } : {}) } : {}
+      const sent: Record<string, unknown> = emailId ? { ...(email ? { email } : { phone }), emailId, ...(email && i.push === true ? { push: true } : {}), ...(i.mine === true ? { mine: true } : {}) } : {}
       const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
       // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
@@ -383,7 +383,9 @@ export function check(
       const google = /^Google Calendar: connected/m.test(context)
       const cal = !hers
         ? email
-          ? google
+          ? sent.push && !google
+            ? ''
+            : google
             ? ` It is also put on her Google Calendar at that time with ${email} invited: Google sends that person the calendar invitation, to accept or not. Say so in a few words ("y le mandé la invitación de calendario", "and I sent them the calendar invitation").`
             : ` ${email} also gets an email now with a link that puts it on their own calendar: say so in a few words ("y le mandé un enlace para ponerlo en su calendario", "and I sent them a link to add it to their calendar").`
           : ''
@@ -393,7 +395,7 @@ export function check(
       return {
         action: { name, input },
         note: emailId
-          ? `Saved. The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${again}${cal} Confirm it in one short sentence.`
+          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their iPhone at that time, not by email: say it is a notification.` : `The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${i.both === true ? ' She also gets it as a notification on her iPhone: say both in a few words.' : email ? ' Say it goes by email.' : ''}`}${again}${cal} Confirm it in one short sentence.`
           : `Saved.${again}${cal}`,
       }
     }
@@ -445,7 +447,7 @@ export function check(
       }
       if (!refs.has('d1')) {
         // "Send it now" right after an email reminder: those go out by themselves at their time
-        if (/\(by email to /.test(context)) {
+        if (/\(by (email|notification) to /.test(context)) {
           return { error: 'There is no email draft to send. A reminder email goes out by itself at the reminder time. Tell her when it will arrive; if she wants it now, offer to move the reminder to now.' }
         }
         return { error: 'There is no email draft on screen. Draft it first.' }

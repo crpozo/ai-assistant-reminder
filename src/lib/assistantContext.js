@@ -40,7 +40,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   const far = toDateInput(addDays(now, 120))
   const lost = (r) => Boolean(google?.profile && google.loaded && r.eventId && r.date <= far && !events.some((e) => e.id === r.eventId || String(e.id).startsWith(`${r.eventId}_`)))
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by email to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : ''}${lost(r) ? ' (no longer on her Google Calendar: if she asks for this reminder again, do not say it is already set; delete_item this one and add_reminder it again)' : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by ${r.push ? 'notification' : 'email'} to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : r.push ? ' (rings as a notification on her iPhone)' : ''}${lost(r) ? ' (no longer on her Google Calendar: if she asks for this reminder again, do not say it is already set; delete_item this one and add_reminder it again)' : ''}`
   )
 
   const mems = memories.slice(-30)
@@ -161,14 +161,14 @@ export function applyActions(actions = [], refs = {}, data) {
         data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
         notes.push(`Task added · ${i.title}`)
       } else if (name === 'add_reminder') {
-        const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId } : i.phone && i.emailId ? { phone: i.phone, emailId: i.emailId } : {}
+        const byEmail = i.email && i.emailId ? { email: i.email, emailId: i.emailId, ...(i.push ? { push: true } : {}) } : i.phone && i.emailId ? { phone: i.phone, emailId: i.emailId } : i.push && i.emailId ? { push: true, emailId: i.emailId } : {}
         const repeat = isRepeat(i.repeat) ? { repeat: i.repeat } : {}
         // Also written to her Google Calendar by the server: deleting the reminder deletes that event
         const copy = actions.find((a) => a.name === 'add_event' && a.input?.reminder && a.input.synced && a.input.title === i.title && a.input.date === i.date && a.input.start === i.time)
         const onCalendar = copy?.input.eventId ? { eventId: copy.input.eventId } : {}
         data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail, ...onCalendar })
         notes.push(
-          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · email to ${i.email}` : ` · text to ${showPhone(i.phone)}`) : ''}${copy ? ' · on Google Calendar' : ''}`
+          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · ${i.push ? 'notification' : 'email'} to ${i.email}` : i.phone ? ` · text to ${showPhone(i.phone)}` : ' · notification on your iPhone') : ''}${copy ? ' · on Google Calendar' : ''}`
         )
       } else if (name === 'complete_task') {
         const id = refs[i.ref]

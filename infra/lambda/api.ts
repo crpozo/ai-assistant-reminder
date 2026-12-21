@@ -207,6 +207,7 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
         tz,
         speak: body.speak !== false,
         calendar,
+        userId: user?.userId,
         hold: body.hold === true,
       })
       if (!held) return json(200, answer)
