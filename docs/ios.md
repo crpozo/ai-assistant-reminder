@@ -137,7 +137,7 @@ cada versión. Si algún día la app lleva cifrado propio, hay que revisarlo.
 ## Pendiente
 
 1. Probar en un teléfono real: Google y voz.
-2. Icono de la app (ahora es el genérico de Capacitor): `ios/App/App/Assets.xcassets/AppIcon.appiconset`.
+2. Icono de la app: hecho (`ios/App/App/Assets.xcassets/AppIcon.appiconset`). El de la ficha de Google Play está en `android/store/icon-512.png`.
 3. TestFlight: guardar los secretos y subir la primera versión (ver "TestFlight sin Mac").
 4. Antes de la App Store, cambiar la vuelta desde Google de un esquema propio (`heyreminders://`) a un
    Universal Link verificado (otra app podría registrar el mismo esquema). Requiere el Team ID de Apple.
