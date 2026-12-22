@@ -71,9 +71,7 @@ export const TOOLS: Tool[] = [
   spec(
     'add_reminder',
     'Remind the user of something at a given day and time. When she wants it by email ("por correo", "send me an email"), ' +
-      'also give email: the reminder is then emailed at that time, after she confirms the address. When she wants it by text message ' +
-      '("por SMS", "por mensaje de texto", "text me"), give phone instead: it is texted to her own phone at that time, after she confirms the number. ' +
-      'Text messages go only to her own phone; for somebody else offer email.',
+      'also give email: the reminder is then emailed at that time, after she confirms the address.',
     {
       title: { type: 'string' },
       date: DATE,
@@ -92,11 +90,6 @@ export const TOOLS: Tool[] = [
           'Only when she wants the reminder by email: the address exactly as she said it (even garbled, like "ana arroba empresa punto e c"), ' +
           'or just the name of the person if she said a name ("a Carlos"). Never invent one.',
       },
-      phone: {
-        type: 'string',
-        description:
-          'Only when she wants the reminder by text message (SMS) to herself: "me", or her own number in digits ("3055550123") if she said it. Never invent a number.',
-      },
       mine: {
         type: 'boolean',
         description: 'true when the email is her own address (she said "my email is…", "send it to me").',
@@ -104,7 +97,7 @@ export const TOOLS: Tool[] = [
 
       confirmed: {
         type: 'boolean',
-        description: 'true only when calling it again after she said yes to your read-back of this emailed or texted reminder.',
+        description: 'true only when calling it again after she said yes to your read-back of this emailed reminder.',
       },
     },
     ['title', 'date', 'time']
@@ -299,10 +292,9 @@ export function spokenEmail(raw: string, context = ''): string {
  * Returns the cleaned action, or an error the model can relay to the user.
  * `drafted`: an email was drafted earlier in this same request (it must be confirmed first).
  */
-/** A reminder for her, not one that is emailed or texted to somebody else. */
-export function forHerself(i: Record<string, unknown>, context = ''): boolean {
+/** A reminder for her, not one that is emailed to somebody else. */
+export function forHerself(i: Record<string, unknown>): boolean {
   if (typeof i.email === 'string' && i.email) return i.mine === true
-  if (typeof i.phone === 'string' && i.phone) return context.includes(`Her own phone (for text messages to herself): ${i.phone}`)
   return true
 }
 
@@ -371,15 +363,13 @@ export function check(
       if (!title || !isDate(i.date) || !isTime(i.time)) return { error: 'No day and time for a reminder: do not ask. Call add_task with this title instead (due = the day, if she gave one), then say in one short sentence that you noted it and she can tell you a time if she wants a reminder.' }
       // email: already resolved to a checked address by the caller (see address.ts)
       const email = typeof i.email === 'string' && EMAIL.test(i.email) ? i.email.toLowerCase() : undefined
-      // phone: by text message instead, already resolved to a whole number and confirmed (see sms.ts)
-      const phone = !email && typeof i.phone === 'string' && /^\+\d{8,15}$/.test(i.phone) ? i.phone : undefined
-      const emailId = (email || phone) && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
+      const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
       const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
-      const sent: Record<string, unknown> = emailId ? { ...(email ? { email } : { phone }), emailId, ...(email && i.push === true ? { push: true } : {}), ...(i.mine === true ? { mine: true } : {}) } : {}
+      const sent: Record<string, unknown> = emailId ? { email, emailId, ...(i.push === true ? { push: true } : {}), ...(i.mine === true ? { mine: true } : {}) } : {}
       const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
       // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
-      const hers = forHerself(input, context)
+      const hers = forHerself(input)
       const google = /^Google Calendar: connected/m.test(context)
       const cal = !hers
         ? email
@@ -395,7 +385,7 @@ export function check(
       return {
         action: { name, input },
         note: emailId
-          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their phone at that time, not by email: say it is a notification.` : `The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${i.both === true ? ' She also gets it as a notification on her phone: say both in a few words.' : email ? ' Say it goes by email.' : ''}`}${again}${cal} Confirm it in one short sentence.`
+          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their phone at that time, not by email: say it is a notification.` : `The email will go to ${email} at that time.${i.both === true ? ' She also gets it as a notification on her phone: say both in a few words.' : ' Say it goes by email.'}`}${again}${cal} Confirm it in one short sentence.`
           : `Saved.${again}${cal}`,
       }
     }

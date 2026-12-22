@@ -11,7 +11,6 @@ import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, type EmailReminder, instantOf, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 import { contactPush, ownPush } from './push'
-import { resolvePhone, smsReady, writtenPhone } from './sms'
 import { guestsOf, inviteGuests, isEvent } from './guests'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
@@ -50,7 +49,7 @@ Even when she asks for detail, keep it to three short sentences at most, then of
 In Spanish, always use "tú", never "usted".
 Never say you did, or will do, anything your tools didn't do in this same turn: to add, complete, delete or send
 something, call the tool first, then confirm. If a task she mentions isn't in the context, say you can't find it.
-You can't make phone calls, and the only text messages you send are reminders to her own phone (see below). "Call my mom", "Llama a mi mamá" or "add a task to call Laura" means: call add_task right away with a title like
+You can't make phone calls or send text messages. "Call my mom", "Llama a mi mamá" or "add a task to call Laura" means: call add_task right away with a title like
 "Llamar a mi mamá" (add_reminder instead if she gives a time), then confirm it ("Listo, agregué la tarea de llamar a tu mamá."). Never ask whether she wants
 a task or a reminder, never explain that you can't call, and never say you will call someone.
 Use remember when the user shares a lasting preference or fact about her life or work, or asks you
@@ -118,11 +117,8 @@ to their own calendar. The tool tells you which: say what it says.
 Notifications on the phone: when she uses the phone app, her own reminders reach her as a notification by themselves, even with the app closed; so does a
 reminder for somebody else who uses the app and has her in their contacts (call add_reminder with email set to that person, as always). You never choose or
 ask which way it goes: the tool tells you whether it is a notification or an email, and you say that one. Never promise a notification the tool didn't mention.
-Reminders by text message (SMS): only when she asks for a text ("por SMS", "por mensaje de texto", "mándame un mensaje de texto a las…", "text me at…",
-"text me a reminder"), call add_reminder with phone "me" (and no email). Text messages go only to her own phone: for somebody else, offer email.
-It works like by email: it is NOT saved until she confirms. The tool gives you the number: read back the reminder, the day and time, and the number
-written in digits exactly as the tool gave it, and ask "¿Lo confirmo?" / "Should I set it?". When she says yes, call add_reminder again with the same
-fields and confirmed true. If the tool says text messages are not set up, tell her so in one sentence and offer the app or email instead.
+You send no text messages (SMS). When she asks to be texted ("text me at…", "por SMS", "mándame un mensaje de texto a las…"), set her reminder with add_reminder as
+always, no email, and confirm it the way the tool says, without calling it a text message. When she wants somebody else texted, offer email.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 
@@ -170,7 +166,7 @@ export interface ChatInput {
   userId?: string
   /**
    * The app asks while she may still be talking, and drops the answer if she goes on. With `hold` nothing is
-   * written yet (her calendar, emails and texts to schedule or send): what is left to do comes back in `held`,
+   * written yet (her calendar, emails to schedule or send): what is left to do comes back in `held`,
    * and is done by commitTurn once the app is about to say the answer. So an answer she talked over leaves no trace.
    */
   hold?: boolean
@@ -335,9 +331,7 @@ async function askModel(
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
               inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message)
-            : byText(call.name, call.input)
-              ? smsReminder(call.name ?? '', call.input, message, context, tz, spanishOut, replies[replies.length - 1])
-              : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '), userId)
+            : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '), userId)
       )
     )
     for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
@@ -686,9 +680,8 @@ const ALREADY =
  * "- [r1] Tomorrow 9:00 AM: Call mom (by email to x@y.z, id …)". `deleted`: refs this same request removes.
  */
 export function sameReminder(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
-  const input = (raw ?? {}) as { date?: unknown; email?: unknown; phone?: unknown; repeat?: unknown }
-  // (one that goes by text message is told apart by its number)
-  const email = typeof input.email === 'string' ? input.email.toLowerCase() : typeof input.phone === 'string' ? `sms:${input.phone}` : ''
+  const input = (raw ?? {}) as { date?: unknown; email?: unknown; repeat?: unknown }
+  const email = typeof input.email === 'string' ? input.email.toLowerCase() : ''
   return twins(raw, context, deleted).find((t) => {
     // One on the list that repeats already covers this day; a new one that repeats is not the same as one that comes once
     return t.to === email && (t.often === repeatWords(input.repeat, input.date) || (!!t.often && !input.repeat))
@@ -726,8 +719,7 @@ function twins(raw: unknown, context: string | undefined, deleted: string[]): { 
     const time = `${String((Number(m[2]) % 12) + (m[4] === 'P' ? 12 : 0)).padStart(2, '0')}:${m[3]}`
     if (time !== input.time || !sameTitle(m[5], input.title)) continue
     const line = context.match(new RegExp(`^- \\[${m[1]}\\] .*$`, 'm'))?.[0] ?? ''
-    const text = line.match(/\(by text to (\+\d+)[,)]/)?.[1]
-    found.push({ ref: m[1], to: text ? `sms:${text}` : (line.match(/\(by (?:email|notification) to (\S+?)[,)]/)?.[1]?.toLowerCase() ?? ''), often: line.match(/\(repeats ([^)]+)\)/)?.[1] ?? '' })
+    found.push({ ref: m[1], to: line.match(/\(by (?:email|notification) to (\S+?)[,)]/)?.[1]?.toLowerCase() ?? '', often: line.match(/\(repeats ([^)]+)\)/)?.[1] ?? '' })
   }
   return found
 }
@@ -844,7 +836,7 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   if (model && calendar) {
     // Signed in with Google: a reminder she asks for is also an event on her Google Calendar
     const own = actions.some((a) => a.name === 'add_event' || (a.name === 'delete_item' && /^e/.test(String(a.input.ref))))
-    actions = reminderEvents(actions, context ?? '')
+    actions = reminderEvents(actions)
     const changes = actions.some((a) => (a.name === 'add_event' && a.input.synced !== true) || (a.name === 'delete_item' && /^e/.test(String(a.input.ref))))
     if (hold) {
       if (changes) held = { jobs, own }
@@ -937,7 +929,7 @@ export async function commitTurn(reply: string, actions: Action[], held: Held, c
     reply += spanish ? ' Pero no pude programar la notificación: solo sonará con la aplicación abierta.' : " But I couldn't set the notification: it will only ring while the app is open."
   }
   if (failed.size) {
-    // The reminder that was going to be emailed or texted is not saved at all: she hears that it failed
+    // The reminder that was going to be emailed is not saved at all: she hears that it failed
     actions = actions.filter((a) => !failed.has(String(a.input.emailId ?? '')) && !(a.name === 'delete_item' && failed.has(String(a.input.ref ?? ''))))
     // ...and nothing of this answer touches her calendar: a meeting being moved stays where it was
     const calendarChange = (a: Action) => a.input.synced !== true && (a.name === 'add_event' || (a.name === 'delete_item' && /^e\d+$/.test(String(a.input.ref ?? ''))))
@@ -1098,27 +1090,19 @@ export async function emailReminder(
   }
 }
 
-/** Did the model ask for this reminder by text message? */
-const byText = (name: string | undefined, raw: unknown): boolean =>
-  name === 'add_reminder' && typeof (raw as { phone?: unknown } | undefined)?.phone === 'string' && Boolean((raw as { phone: string }).phone.trim())
-
-/**
- * A reminder she wants by text message (SMS). Same care as by email: the number is read back to her and nothing
- * is saved or scheduled before her yes. While text messages are not set up, she is told so: nothing is promised.
- */
 /**
  * A reminder is also an event on her Google Calendar: half an hour at the reminder's time, repeating when
  * the reminder repeats. One that is emailed to somebody else has that person as a guest, so Google sends them the
  * invitation and they accept it or not. (Not signed in with Google, they get a link instead: see calendarLink.)
  * Not when the same turn already puts a meeting at that time.
  */
-export function reminderEvents(actions: Action[], context = ''): Action[] {
+export function reminderEvents(actions: Action[]): Action[] {
   const events = actions.filter((a) => a.name === 'add_event')
   const extra: Action[] = []
   for (const a of actions) {
     const i = a.input
     if (a.name !== 'add_reminder' || typeof i.date !== 'string' || typeof i.time !== 'string') continue
-    const guest = !forHerself(i, context) && typeof i.email === 'string' && i.email ? { guests: [i.email] } : {}
+    const guest = !forHerself(i) && typeof i.email === 'string' && i.email ? { guests: [i.email] } : {}
     if ([...events, ...extra].some((e) => e.input.date === i.date && e.input.start === i.time)) continue
     const mins = Math.min(Number(i.time.slice(0, 2)) * 60 + Number(i.time.slice(3)) + 30, 23 * 60 + 59)
     const end = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`
@@ -1152,85 +1136,6 @@ export function notOnCalendar(reply: string, failed: 'reconnect' | 'google'): st
         ? 'No pude ponerlo en tu calendario de Google.'
         : "I couldn't put it on your Google Calendar."
   return `${kept} ${why}`.trim()
-}
-
-export async function smsReminder(
-  name: string,
-  raw: unknown,
-  message: string,
-  context = '',
-  tz?: string,
-  spanish = languageOf(message) === 'es',
-  lastReply = '',
-  ready: () => Promise<{ ok: boolean }> = smsReady,
-  scheduleIt: (r: EmailReminder) => Promise<string> = schedule
-): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
-  const i = { ...((raw ?? {}) as Record<string, unknown>) }
-  if (!byText(name, raw)) return undefined
-  delete i.email
-  if (!(await ready()).ok) {
-    return {
-      error:
-        'Not saved: text messages are not set up yet (the phone number that sends them is still being approved). Tell her that in one short sentence and offer the reminder in the app or by email instead. Do not say it was saved.',
-    }
-  }
-  const zone = timeZone(tz)
-  const found = resolvePhone(i.phone, context, zone)
-  if (!found.phone) {
-    return {
-      error: found.mine
-        ? 'Not saved yet: she wants it texted to herself and her own phone number is not saved. Do not ask her to say the number: tell her in one short sentence to save it once under "Your phone" on the Dashboard, and that then you can text her reminders. Offer the reminder in the app or by email meanwhile.'
-        : `Not saved: there is no whole phone number for "${found.who}". Ask her in one short question for the number, digit by digit, with the area code. Do not say any number you were not given.`,
-    }
-  }
-  // Text messages go only to her own number, the one she agreed to receive them on under "Your phone"
-  if (!found.mine) {
-    return {
-      error:
-        'Not saved: text messages can only go to her own phone (the number saved under "Your phone"). Tell her that in one short sentence and offer to send it to that person by email instead, or to text the reminder to herself.',
-    }
-  }
-  i.mine = true
-  // The day and time she will hear read back are the ones that get saved
-  if (typeof i.date === 'string' && typeof i.time === 'string') {
-    const action: Action = { name, input: { ...i } }
-    fixWeekday(action, message, context)
-    fixHalfDay(action, message, context)
-    fixPast(action, context)
-    Object.assign(i, { date: action.input.date, time: action.input.time })
-  }
-  const written = writtenPhone(found.phone)
-  // Her yes only counts as the answer to the read-back of this number
-  const no = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
-  const yes =
-    message.split(/\s+/).length <= 8 &&
-    /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message)
-  const readBack = /\?\s*$/.test(lastReply) && lastReply.replace(/\D/g, '').includes(found.phone.slice(-4))
-  // (a "no" in her answer never sends a text, whatever the model made of it)
-  if (!readBack || no || !(i.confirmed === true || yes)) {
-    return {
-      error: `Not saved yet: she must confirm first. The number is ${written}. Read back in one or two short sentences what you will text, ${REPEATS.includes(i.repeat as string) ? `that it repeats ${repeatWords(i.repeat, i.date)}, ` : ''}the day and time, and the number written in digits exactly like this: ${written}. Then ask ${spanish ? '"¿Lo confirmo?"' : '"Should I set it?"'} When she says yes, call add_reminder again with the same fields, phone "${found.phone}" and confirmed true.`,
-    }
-  }
-  if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
-  if (!ANOTHER.test(message) && sameReminder({ ...i, phone: found.phone }, context)) return { error: ALREADY }
-  try {
-    const emailId = await scheduleIt({
-      to: '',
-      phone: found.phone,
-      title: i.title.trim().slice(0, 140),
-      note: typeof i.note === 'string' ? i.note.trim().slice(0, 200) : undefined,
-      date: i.date,
-      time: i.time,
-      tz: zone,
-      spanish,
-      ...(REPEATS.includes(i.repeat as string) ? { repeat: i.repeat as string } : {}),
-    })
-    return { input: { ...i, phone: found.phone, emailId } }
-  } catch (err) {
-    console.warn('Reminder text not scheduled', { name: (err as Error).name, message: (err as Error).message })
-    return { error: 'The text message could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }
-  }
 }
 
 /**

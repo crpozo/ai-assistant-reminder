@@ -19,7 +19,6 @@ import { googleRoute, hasCalendar, signedIn, syncCalendar } from './google'
 import { androidReady } from './push'
 import { MailError, sendMail } from './mail'
 import { cancelReminderEmail, type EmailReminder, REMINDER_SOURCE, sendReminderEmail } from './scheduler'
-import { smsReady } from './sms'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -125,11 +124,9 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
   if (google) return google
 
   if (route === 'GET /health') {
-    // ?sms=1 also says whether text messages can go out (no secrets: just ready or what is missing)
-    const sms = event.queryStringParameters?.sms ? await smsReady().then(({ ok, why }) => ({ ready: ok, why })) : undefined
     const apple = event.queryStringParameters?.apple ? await appleReady() : undefined
     const android = event.queryStringParameters?.android ? await androidReady() : undefined
-    return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString(), ...(sms ? { sms } : {}), ...(apple === undefined ? {} : { apple }), ...(android === undefined ? {} : { android }) })
+    return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString(), ...(apple === undefined ? {} : { apple }), ...(android === undefined ? {} : { android }) })
   }
 
   // Send an email the user reviewed and confirmed (public for the demo, rate-limited, SES sandbox)

@@ -82,16 +82,6 @@ Anota en cada prueba: **Pasa / Falla**, el dispositivo y, si falla, una captura.
 | F5 | Decir "Gracias" / "Bye". | Responde corto; con "bye" termina la llamada. |
 | F6 | Repetir B1 y C1 en español ("Recuérdame mañana a las cinco…"). | Mismo comportamiento, respuesta en español. |
 
-## G. Mensajes de texto (SMS) — todavía NO se puede probar
-
-El número gratuito está en revisión con el operador (estimado: alrededor del 26 de diciembre de 2026).
-Hasta entonces:
-
-| # | Pasos | Resultado esperado |
-|---|-------|--------------------|
-| G1 | Abrir `/health?sms=1` en la URL del servidor (está en `/config.json`). | Hoy: `ready: false`. Cuando aprueben el número: `ready: true`. |
-| G2 | (Solo con `ready: true`) Guardar su teléfono en el Dashboard y pedir "Text me a reminder in 5 minutes about Prueba SMS". | Llega el SMS a ese número a la hora. |
-
 ---
 
 ## Al terminar
@@ -104,4 +94,4 @@ Hasta entonces:
 - D3–D7 en un navegador con el servidor simulado: 14 de 14 comprobaciones.
 - D6 contra el servidor real: 7 de 7 (inglés y español).
 - C1–C3 una vez con una cuenta real de Google (evento semanal creado y luego borrado).
-- **No** probado automáticamente: nada en iPhone real, MIC ON visto en pantalla, E4 (duración real de la sesión), C5/C6/D9 en el sitio real, SMS.
+- **No** probado automáticamente: nada en iPhone real, MIC ON visto en pantalla, E4 (duración real de la sesión), C5/C6/D9 en el sitio real.

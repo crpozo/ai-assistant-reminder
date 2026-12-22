@@ -5,7 +5,6 @@ import { randomUUID } from 'node:crypto'
 import { ConflictException, CreateScheduleCommand, DeleteScheduleCommand, ResourceNotFoundException, SchedulerClient } from '@aws-sdk/client-scheduler'
 import { sendMail } from './mail'
 import { pushReminder } from './push'
-import { reminderText, sendSms } from './sms'
 
 const scheduler = new SchedulerClient({})
 const ROLE = process.env.SCHEDULER_ROLE_ARN // lets the scheduler call this function
@@ -13,8 +12,7 @@ export const REMINDER_SOURCE = 'pamina.reminder'
 const ID = /^pamina-[0-9a-f-]{36}$/
 
 export interface EmailReminder {
-  to: string // the email address ('' when it goes by text message)
-  phone?: string // by text message instead: the number, +13055550123
+  to: string // the email address
   title: string
   note?: string
   date: string // YYYY-MM-DD, her local day
@@ -161,10 +159,6 @@ export async function sendCalendarLink(r: EmailReminder): Promise<void> {
 
 /** Called by the schedule at the reminder's time. */
 export async function sendReminderEmail(r: EmailReminder): Promise<void> {
-  if (r.phone) {
-    await sendSms(r.phone, reminderText(r))
-    return
-  }
   const { userId } = r
   const push = async () =>
     userId

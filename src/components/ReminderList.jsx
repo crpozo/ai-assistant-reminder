@@ -2,7 +2,6 @@ import { useState } from 'react'
 import GlassCard from './GlassCard.jsx'
 import { BellIcon, PlusIcon, XIcon } from './Icons.jsx'
 import { addLink, deleteBtn, ghostBtn, inputClass, primaryBtn } from './forms.js'
-import { showPhone } from '../lib/phone.js'
 import { formatDay, formatTime, fromInputs, isRepeat, repeatLabel, toDateInput, toTimeInput } from '../lib/date.js'
 
 // Next full hour, as the default time for a new reminder
@@ -101,7 +100,6 @@ export default function ReminderList({ reminders, onAdd, onRemove }) {
                   {r.detail && <p className="mt-0.5 text-sm text-tone-400">{r.detail}</p>}
                   {isRepeat(r.repeat) && <p className="mt-0.5 text-sm text-tone-400">{repeatLabel(r.repeat, r.date)}</p>}
                   {r.email && <p className="mt-0.5 text-sm text-tone-400">{r.push ? 'Notification' : 'Email'} to {r.email}</p>}
-                  {r.phone && <p className="mt-0.5 text-sm text-tone-400">Text to {showPhone(r.phone)}</p>}
                   {r.push && !r.email && <p className="mt-0.5 text-sm text-tone-400">Notification on your phone</p>}
                 </div>
                 <button type="button" onClick={() => onRemove(r.id)} aria-label={`Delete ${r.title}`} className={deleteBtn}>

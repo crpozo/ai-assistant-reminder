@@ -4,20 +4,18 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
-import { toPhone } from './phone.js'
 import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
 // myEmail: her own address, for reminders by email (there is no sign-in email yet)
-// myPhone: her own number (+13055550123), for reminders by text message
-const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [], myEmail: '', myPhone: '' }
+const EMPTY = { tasks: [], reminders: [], events: [], memories: [], names: [], myEmail: '' }
 const key = (email) => `ceo-assistant:data:${(email || 'guest').toLowerCase()}`
 const listeners = new Set()
 const cache = new Map() // email -> parsed data (stable reference between changes)
 
 // Events keep Date objects in memory and ISO strings on disk
-const revive = (d) => ({
+const revive = ({ myPhone: _old, ...d }) => ({ // (a phone number older versions kept for text messages: forgotten)
   ...EMPTY,
   ...d,
   events: (d.events ?? []).map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) })),
@@ -55,7 +53,7 @@ function write(email, data) {
 const syncedKey = (email) => `ceo-assistant:synced:${(email || 'guest').toLowerCase()}`
 // Signed in with Apple her events travel in that document too: it may have no Google Calendar connected.
 const LISTS = ['tasks', 'reminders', 'memories', 'events']
-const SHARED = { tasks: [], reminders: [], memories: [], names: [], myEmail: '', myPhone: '' }
+const SHARED = { tasks: [], reminders: [], memories: [], names: [], myEmail: '' }
 const SHARED_EVENTS = { ...SHARED, events: [] }
 const pick = (d, all) => Object.fromEntries(Object.keys(all).map((k) => [k, d?.[k] ?? all[k]]))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -80,7 +78,7 @@ export function merge(base, mine, theirs) {
     ...theirs.names.filter((n) => !before.has(n.toLowerCase()) || here.has(n.toLowerCase())),
     ...mine.names.filter((n) => !before.has(n.toLowerCase()) && !there.has(n.toLowerCase())),
   ]
-  for (const k of ['myEmail', 'myPhone']) out[k] = mine[k] !== base[k] ? mine[k] : theirs[k]
+  for (const k of ['myEmail']) out[k] = mine[k] !== base[k] ? mine[k] : theirs[k]
   return out
 }
 
@@ -353,7 +351,6 @@ export default function useUserData(email) {
 
   const setMyEmail = useCallback((address) => change((d) => ({ ...d, myEmail: (address ?? '').trim().toLowerCase() })), [change])
 
-  const setMyPhone = useCallback((phone) => change((d) => ({ ...d, myPhone: toPhone(phone) ?? '' })), [change])
 
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
@@ -384,7 +381,6 @@ export default function useUserData(email) {
     addName,
     removeName,
     setMyEmail,
-    setMyPhone,
     clearAll,
   }
 }
