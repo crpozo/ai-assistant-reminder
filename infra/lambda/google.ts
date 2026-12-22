@@ -87,6 +87,7 @@ interface State {
   n: string // the app's nonce
   t: number // good until
   a?: number // back to the phone app
+  c?: number // only connecting her calendar to the account she already has (signed in with Apple)
 }
 export const stateSecret = () => oauthClient().then((c) => c.secret)
 export function signState(payload: object, secret: string): string {
@@ -146,7 +147,8 @@ export function startRequest(event: APIGatewayProxyEventV2): State | undefined {
   // handed the result back through its own link
   const app = event.queryStringParameters?.app === '1'
   if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return undefined
-  return { o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}) }
+  const connect = event.queryStringParameters?.connect === '1'
+  return { o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}), ...(connect ? { c: 1 } : {}) }
 }
 /** Where she goes back to with the result: the web app, or the phone app through its own link. */
 export const returnTo = (state: State, params: Record<string, string>) => `${state.a ? APP_LINK : `${state.o}/`}?${new URLSearchParams({ ...params, nonce: state.n })}`
@@ -188,6 +190,15 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   // The id token came straight from Google over TLS, so its payload is read as is
   const who = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8')) as { sub?: string; email?: string; email_verified?: boolean; name?: string }
   if (!who.sub) return back({ google_error: 'failed' })
+  if (state.c) {
+    // Nothing is connected yet: the app that asked for it (it checks the nonce) brings this code back with its own
+    // session (see connect), so nobody can be led into connecting their calendar to somebody else's account
+    if (!data.refresh_token) return back({ google_error: 'failed' })
+    const code = b64(randomBytes(32))
+    const item = { pk: `LOGIN#${sha(code)}`, sk: 'CONNECT', refresh: await seal(data.refresh_token), google: who.email, scope: data.scope, ttl: seconds() + 120 }
+    await db.send(new PutCommand({ TableName: TABLE, Item: item }))
+    return back({ google_connect: code })
+  }
   const userId = `g-${who.sub}`
   const old = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))
   const refresh = data.refresh_token ? await seal(data.refresh_token) : (old.Item?.refresh as string | undefined)
@@ -210,8 +221,28 @@ export async function loginCode(userId: string): Promise<string> {
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, ttl: seconds() + 120 } }))
   return code
 }
-/** Signed in with Google, so there is a calendar (with Apple there is none). */
-export const hasCalendar = (userId: string) => userId.startsWith('g-')
+const isGoogle = (userId: string) => userId.startsWith('g-')
+const account = async (userId: string) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))).Item
+/** Is there a Google Calendar? Always when she signed in with Google; with Apple, once she connected one. */
+export const hasCalendar = async (userId: string) => isGoogle(userId) || Boolean((await account(userId))?.refresh)
+
+/** POST /google/connect { code }: puts the calendar she just allowed on the account she is signed in with (Apple). */
+async function connect(event: APIGatewayProxyEventV2, userId: string): Promise<APIGatewayProxyResultV2> {
+  const code = body(event).code
+  if (isGoogle(userId) || typeof code !== 'string' || code.length > 100) return json(400, { error: 'Bad code' })
+  const used = (await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `LOGIN#${sha(code)}`, sk: 'CONNECT' }, ReturnValues: 'ALL_OLD' }))).Attributes
+  const item = await account(userId)
+  if (!used || !item || (used.ttl as number) < seconds()) return json(401, { error: 'That took too long. Try again.' })
+  await db.send(new PutCommand({ TableName: TABLE, Item: { ...item, refresh: used.refresh, scope: used.scope, google: used.google } }))
+  return json(200, { google: used.google })
+}
+
+/** Takes the calendar off an Apple account; the account itself stays. (Google keeps the permission: she may also sign in with it.) */
+async function disconnect(userId: string): Promise<void> {
+  const { refresh, scope: _scope, google: _google, ...item } = (await account(userId)) ?? {}
+  if (refresh) await db.send(new PutCommand({ TableName: TABLE, Item: item }))
+  forgetAccess(userId)
+}
 
 /** POST /google/session { code } → { token, email, name }: the app's session on this device. */
 async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
@@ -224,7 +255,7 @@ async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
   if (!profile.Item) return json(401, { error: 'Sign-in expired. Try again.' })
   const token = b64(randomBytes(32))
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `SESSION#${sha(token)}`, sk: 'SESSION', userId, ttl: seconds() + SESSION_DAYS * 86400 } }))
-  return json(200, { token, email: profile.Item.email, name: profile.Item.name, provider: profile.Item.provider })
+  return json(200, { token, email: profile.Item.email, name: profile.Item.name, provider: profile.Item.provider, google: profile.Item.google })
 }
 
 const bearer = (event: APIGatewayProxyEventV2) => /^Bearer ([\w-]{20,100})$/.exec(event.headers?.authorization ?? '')?.[1]
@@ -268,30 +299,36 @@ async function signOut(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
     }
     await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
     await removeDevices(user.userId)
-    access.delete(user.userId)
+    forgetAccess(user.userId)
   }
   return json(204)
 }
 
 // ---------- Access tokens (an hour each, kept in memory between calls) ----------
 const access = new Map<string, { token: string; until: number }>()
+const forgetAccess = (userId: string) => [...access.keys()].filter((k) => k === userId || k.startsWith(`${userId}|`)).forEach((k) => access.delete(k))
 
 async function accessToken(userId: string): Promise<string> {
-  const cached = access.get(userId)
-  if (cached && cached.until > Date.now()) return cached.token
+  const good = (k: string) => ((access.get(k)?.until ?? 0) > Date.now() ? access.get(k)?.token : undefined)
+  const kept = isGoogle(userId) && good(userId)
+  if (kept) return kept
   const key = { pk: `USER#${userId}`, sk: 'GOOGLE' }
   const item = await db.send(new GetCommand({ TableName: TABLE, Key: key }))
   if (!item.Item?.refresh) throw new GoogleError(401, 'reconnect', 'Sign in with Google again')
+  // An Apple account can change which Google Calendar it has: a pass is only good for the one it was asked for
+  const slot = isGoogle(userId) ? userId : `${userId}|${sha(item.Item.refresh as string)}`
+  const same = good(slot)
+  if (same) return same
   const { ok, data } = await tokenRequest({ grant_type: 'refresh_token', refresh_token: await unseal(item.Item.refresh as string) })
   if (!ok || !data.access_token) {
     // She removed the app's access, or Google expired the token: only signing in again fixes it
     if (data.error === 'invalid_grant') {
-      await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
+      await (isGoogle(userId) ? db.send(new DeleteCommand({ TableName: TABLE, Key: key })) : disconnect(userId))
       throw new GoogleError(401, 'reconnect', 'Sign in with Google again')
     }
     throw new GoogleError(502, 'google', 'Google is not answering')
   }
-  access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
+  access.set(slot, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
   return data.access_token
 }
 
@@ -361,7 +398,7 @@ async function calendar<T>(userId: string, path: string, init: { method?: string
     })
   let res = await call()
   if (res.status === 401) {
-    access.delete(userId) // the cached token was revoked early: one more try with a new one
+    forgetAccess(userId) // the cached token was revoked early: one more try with a new one
     res = await call()
   }
   // Deleting something already gone is done
@@ -588,7 +625,12 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
     if (route === 'GET /me') {
       const p = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'GOOGLE' } }))
       if (!p.Item) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
-      return json(200, { email: p.Item.email, name: p.Item.name })
+      return json(200, { email: p.Item.email, name: p.Item.name, provider: p.Item.provider, google: p.Item.google })
+    }
+    if (route === 'POST /google/connect') return await connect(event, user.userId)
+    if (route === 'DELETE /google/connect') {
+      if (!isGoogle(user.userId)) await disconnect(user.userId)
+      return json(204)
     }
     // Her tasks, reminders, names and notes: one document per person, the same on every device.
     // A save names the version it started from; if another device saved meanwhile, it gets that one back to merge.

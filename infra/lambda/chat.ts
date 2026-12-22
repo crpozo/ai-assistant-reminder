@@ -761,17 +761,31 @@ const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
 const ES_WORDS = word(
-  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso'
+  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso|adi[oó]s|perd[oó]n|tambi[eé]n|despu[eé]s|as[ií]'
 )
 const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
+/**
+ * The text without what doesn't tell its language: names of people and places ("René", "Juan de la Cruz", "Los Angeles")
+ * and words English borrowed with their accent. A capitalized word that opens a sentence may be Spanish ("Envíame…"), so
+ * it only counts as a name next to English words or when nothing but names was said.
+ */
+function withoutNames(text: string): string {
+  const names = Boolean(text.match(EN_WORDS)) || !/(?<!\p{L})\p{Ll}/u.test(text)
+  return text
+    .replace(/(?<!\p{L})(caf[eé]s?|r[eé]sum[eé]s?|fianc[eé]e?|jalape[nñ]os?|pi[nñ]atas?|clich[eé]s?|d[eé]cor|entr[eé]es?|matin[eé]e|pur[eé]e)(?!\p{L})/giu, ' ')
+    .replace(/(?<=\p{Lu}\p{L}+ )(de la|de los|de las|del|de|y)(?= \p{Lu})/gu, ' ')
+    .replace(/(?<=\p{L},? )(El|La|Los|Las|Del|De|Al)(?!\p{L})/gu, ' ')
+    .replace(/(?<!\p{L})(?=\p{L}*[ñáéíóúÑÁÉÍÓÚ])\p{Lu}\p{L}*/gu, (w, at: number) => (w.match(ES_WORDS) || (!names && !/\p{L},? $/u.test(text.slice(0, at))) ? w : ' '))
+}
 export function languageOf(text: string): 'es' | 'en' {
+  text = withoutNames(text)
   const es = (text.match(ES_WORDS)?.length ?? 0) + (/[ñ¿¡áéíóú]/i.test(text) ? 2 : 0)
   const en = text.match(EN_WORDS)?.length ?? 0
   return es > en ? 'es' : 'en'
 }
 /** The language when the text itself tells; undefined for a short answer that could be either ("No", "Ok", "Confirmo", a name). */
 export function languageHint(text: string): 'es' | 'en' | undefined {
-  const t = text.replace(/(?<!\p{L})(ok|okay|no|pamina)(?!\p{L})/giu, ' ')
+  const t = withoutNames(text).replace(/(?<!\p{L})(ok|okay|no|pamina)(?!\p{L})/giu, ' ')
   const es = (t.match(ES_WORDS)?.length ?? 0) + (/[ñ¿¡áéíóú]/i.test(t) ? 2 : 0)
   const en = t.match(EN_WORDS)?.length ?? 0
   return es === en ? undefined : es > en ? 'es' : 'en'

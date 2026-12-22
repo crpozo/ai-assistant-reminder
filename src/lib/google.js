@@ -14,7 +14,8 @@ const ERRORS = {
   failed: 'Sign-in did not work. Try again.',
 }
 
-// profile: { email, name, calendar, account } when signed in (calendar: with Google; account: whose data it is) · events: her Google Calendar · loaded: the first read came back
+// profile: { email, name, apple, calendar, google, account } when signed in (apple: with Apple · calendar: there is a
+// Google Calendar · google: the address of the one connected to an Apple account · account: whose data it is) · events: her Google Calendar · loaded: the first read came back
 // fresh: she signed in just now, in this visit (what she made before goes to her calendar, see moveToGoogle)
 // asking: the choice between Google and Apple is on screen (SignIn.jsx)
 let state = { profile: profileOf(loadGoogleSession()), events: [], loaded: false, error: '', fresh: false, asking: false }
@@ -31,9 +32,9 @@ const subscribe = (l) => {
 function profileOf(session) {
   if (!session?.token) return null
   const email = session.email ?? ''
-  const calendar = session.provider !== 'apple'
+  const apple = session.provider === 'apple'
   // The same address in Google and in Apple is two accounts, each with its own data
-  return { email, name: session.name ?? '', calendar, account: calendar ? email : `apple:${email}` }
+  return { email, name: session.name ?? '', apple, calendar: !apple || Boolean(session.google), google: session.google, account: apple ? `apple:${email}` : email }
 }
 
 // Timed events arrive as instants; all-day ones as a day, shown on that day wherever she is
@@ -49,17 +50,41 @@ export const askSignIn = () => set({ asking: true, error: '' })
 export const closeSignIn = () => state.asking && set({ asking: false })
 
 /** Send her to the sign-in page of 'google' or 'apple'; she comes back to this same page. */
-export async function signIn(provider) {
+export async function signIn(provider, extra = '') {
   set({ asking: false, error: '' })
   const api = await apiUrl()
   if (!api) return set({ error: 'The server is not configured.' })
   const nonce = crypto.randomUUID().replaceAll('-', '')
   sessionStorage.setItem(NONCE_KEY, nonce)
-  const url = `${api}/${provider}/start?origin=${encodeURIComponent(window.location.origin)}&nonce=${nonce}`
+  const url = `${api}/${provider}/start?origin=${encodeURIComponent(window.location.origin)}&nonce=${nonce}${extra}`
   // In the phone app that page opens in the phone's browser (Google does not show it inside an app);
   // the app is handed the result back (see the appUrlOpen listener below)
   if (native()) return native().Browser.open({ url: `${url}&app=1` })
   window.location.assign(url)
+}
+
+/** Signed in with Apple: put a Google Calendar on that account. */
+export const connectCalendar = () => signIn('google', '&connect=1')
+export async function disconnectCalendar() {
+  try {
+    await googleFetch('/google/connect', { method: 'DELETE' })
+    setCalendar(undefined)
+  } catch {
+    set({ error: 'Google Calendar could not be disconnected. Try again.' })
+  }
+}
+/** Which Google Calendar an Apple account has now (undefined: none). */
+function setCalendar(google, patch = {}) {
+  const session = loadGoogleSession()
+  if (session?.provider !== 'apple') return
+  saveGoogleSession({ ...session, google })
+  set({ profile: profileOf({ ...session, google }), events: [], loaded: false, error: '', ...patch })
+}
+/** Connected or disconnected on another device: this one finds out when it opens. */
+async function checkCalendar() {
+  if (!state.profile?.apple) return
+  const me = await googleFetch('/me').catch(() => null)
+  if (me && me.google !== state.profile?.google) setCalendar(me.google)
 }
 
 /** The phone app's own plugins (see capacitor.config.json), or undefined on the web. */
@@ -84,7 +109,8 @@ export function refreshEvents() {
       const { events } = await googleFetch(`/calendar/events?${range}`)
       if (state.profile) set({ events: events.map(revive).sort(byStart), loaded: true, error: '' })
     } catch (err) {
-      if (err.code === 'reconnect') forget('Sign in with Google again to see your calendar.')
+      if (err.code === 'reconnect' && state.profile?.apple) setCalendar(undefined, { error: 'Connect your Google Calendar again to see it.' })
+      else if (err.code === 'reconnect') forget('Sign in with Google again to see your calendar.')
       else set({ error: 'Your Google Calendar could not be read. Trying again shortly.' })
     } finally {
       reading = null
@@ -141,7 +167,8 @@ export const dropEvent = (id) => set({ events: state.events.filter((e) => e.id !
 // Back from Google's or Apple's page: ?google_code=…&nonce=… (or ?google_error=…)
 async function finishSignIn() {
   const q = new URLSearchParams(window.location.search)
-  const code = q.get('google_code')
+  const connect = q.get('google_connect')
+  const code = q.get('google_code') ?? connect
   const error = q.get('google_error')
   if (!code && !error) return
   const nonce = sessionStorage.getItem(NONCE_KEY)
@@ -149,18 +176,21 @@ async function finishSignIn() {
   window.history.replaceState(null, '', window.location.pathname + window.location.hash)
   // Only a sign-in this browser started counts
   if (!nonce || q.get('nonce') !== nonce) return
-  if (error) return set({ error: ERRORS[error] ?? ERRORS.failed, asking: error !== 'denied' })
+  // (already signed in: it was only her calendar)
+  if (error) return set({ error: ERRORS[error] ?? ERRORS.failed, asking: error !== 'denied' && !state.profile })
   try {
+    if (connect) return setCalendar((await googleFetch('/google/connect', { method: 'POST', body: { code } })).google, { fresh: true })
     const session = await googleFetch('/google/session', { method: 'POST', body: { code } })
     saveGoogleSession(session)
     set({ profile: profileOf(session), events: [], loaded: false, error: '', fresh: true, asking: false })
   } catch {
-    set({ error: ERRORS.failed, asking: true })
+    set(connect ? { error: 'Google Calendar could not be connected. Try again.' } : { error: ERRORS.failed, asking: true })
   }
 }
 
 if (typeof window !== 'undefined') {
-  const ready = () => {
+  const ready = async () => {
+    await checkCalendar()
     refreshEvents()
     if (state.profile) registerPush() // the phone app: reminders as notifications
   }

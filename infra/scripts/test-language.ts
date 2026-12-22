@@ -1,0 +1,24 @@
+// Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
+//   npm run test:language    (no AWS, no cost)
+import { languageHint, languageOf } from '../lambda/chat'
+import { isSpanish } from '../../src/lib/useVoice.js'
+
+let failed = 0
+const ok = (what: string, got: unknown, want: unknown) => {
+  if (got !== want) failed++
+  console.log(`  ${got === want ? 'ok  ' : 'FAIL'} ${what}${got === want ? '' : ` → ${got}, not ${want}`}`)
+}
+console.log('English (or undecided: the conversation goes on in English)')
+for (const t of ['René with just one E.', 'René with just one E at the end.', 'René.', 'José María', 'Call René at five', 'Email René and José today', 'Remind me to call María de la Cruz', 'Lunch with Peña tomorrow', 'I need a flight to Los Angeles', 'Meet Al', 'Coffee at the café', 'Send my résumé', 'To René, please', 'Okay, René', 'A meeting in Bogotá'])
+  ok(t, languageHint(t) === 'es', false)
+console.log('English replies are read by the English voice')
+for (const t of ['Got it, I will email René at 5 PM.', "Done. I'll remind you to call José María tomorrow."]) ok(t, languageOf(t), 'en')
+console.log('Spanish')
+for (const t of ['Recuérdame llamar a René', 'Envíame eso', 'Envíame un correo', 'Llévame a casa', '¿Qué tengo mañana?', 'Hola', 'Adiós', 'Llama a María de la Cruz', 'René necesita una reunión', 'Agéndame una cita con José', 'Mañana a las nueve', 'Sí, gracias', 'Reunión con Juan de la Torre', 'Perdón', 'Ahora en español, por favor'])
+  ok(t, languageHint(t), 'es')
+console.log('Voice for a title')
+ok('Call René', isSpanish('Call René', 1), false)
+ok('Llamar a René', isSpanish('Llamar a René', 1), true)
+ok('Reunión', isSpanish('Reunión', 1), true)
+console.log(failed ? `\n${failed} failed` : '\nAll good')
+process.exit(failed ? 1 : 0)

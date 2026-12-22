@@ -1,5 +1,5 @@
-// Sign in with Apple: the same account and session as Google sign-in (google.ts), without a calendar.
-// Her tasks, reminders, names and notes are kept per account; events stay on her device.
+// Sign in with Apple: the same kind of account and session as Google sign-in (google.ts). It has no calendar of its own:
+// her events are kept with the rest of her data, and she can connect a Google Calendar to it.
 // The settings are SSM SecureString parameters, created by hand (see docs/ios.md):
 //   <PARAM_PREFIX>apple-service-id, <PARAM_PREFIX>apple-signin-key (the whole .p8), <PARAM_PREFIX>apple-signin-key-id
 //   and <PARAM_PREFIX>apns-team-id (the same team as the notifications)
@@ -96,8 +96,8 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   const old = (await db.send(new GetCommand({ TableName: TABLE, Key: key }))).Item
   const email = who.email ?? (old?.email as string | undefined)
   if (!email) return back({ google_error: 'apple' }) // her data is kept under her address
-  // Apple says her name only the first time she signs in
-  await db.send(new PutCommand({ TableName: TABLE, Item: { ...key, provider: 'apple', email, name: nameIn(form.get('user')) ?? old?.name, updatedAt: new Date().toISOString() } }))
+  // Apple says her name only the first time she signs in. A calendar she connected stays (see connect in google.ts)
+  await db.send(new PutCommand({ TableName: TABLE, Item: { ...old, ...key, provider: 'apple', email, name: nameIn(form.get('user')) ?? old?.name, updatedAt: new Date().toISOString() } }))
   // An address that already leads to somebody's Google account stays with it
   if (who.email && String(who.email_verified) === 'true' && !(await accountOf(who.email))) await saveAddress(userId, who.email)
   return back({ google_code: await loginCode(userId) })

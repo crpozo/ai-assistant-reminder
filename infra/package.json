@@ -9,6 +9,7 @@
     "destroy": "cdk destroy --profile future-unicorn",
     "typecheck": "tsc --noEmit",
     "test:google": "tsx scripts/test-google.ts",
+    "test:language": "tsx scripts/test-language.ts",
     "test:push": "tsx scripts/test-push.ts",
     "publish-web": "bash scripts/publish-web.sh",
     "recover-config": "bash scripts/recover-config.sh"

@@ -166,7 +166,7 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           .filter(([ref, id]) => /^e\d{1,3}$/.test(ref) && typeof id === 'string' && /^[\w-]{1,1024}$/.test(id))
           .slice(0, 100)
       ) as Record<string, string>
-      const calendar = user && hasCalendar(user.userId) ? (actions: Action[]) => syncCalendar(user.userId, actions, eventIds, tz) : undefined
+      const calendar = user && (await hasCalendar(user.userId).catch(() => false)) ? (actions: Action[]) => syncCalendar(user.userId, actions, eventIds, tz) : undefined
 
       // The app is about to say an answer it asked for with `hold`: do now what that answer left to do
       if (typeof body.commit === 'string') {

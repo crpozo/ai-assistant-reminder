@@ -350,6 +350,24 @@ async function main() {
   ok(table.get('EMAIL#ceo@example.com|USER')?.userId === 'g-1234567890', 'an address of a Google account stays with it')
   ok((await api('POST /data', { token: ap.session.token, body: { base: 0, data: { tasks: [], events: [] } } })).status === 200 && !table.has('USER#g-1234567890|DATA'), 'her data is kept in her own account')
   ok((await api('GET /calendar/events', { token: ap.session.token, query: { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() } })).status === 401, "and she sees nobody's Google Calendar")
+  // Her Google Calendar on the Apple account
+  const T = ap.session.token as string
+  const range = { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000 * 3).toISOString() }
+  const googleBefore = JSON.stringify(table.get('USER#g-1234567890|GOOGLE'))
+  const asked = new URL((await api('GET /google/start', { query: { ...from, connect: '1' } })).location ?? 'http://x').searchParams.get('state') ?? ''
+  const allowed = new URL((await api('GET /google/callback', { query: { code: 'fake-code', state: asked } })).location ?? 'http://x')
+  const link = allowed.searchParams.get('google_connect')
+  ok(link && !allowed.searchParams.get('google_code') && !table.get('USER#a-001.abc|GOOGLE')?.refresh, 'allowing it in Google connects nothing until the app that asked brings the code')
+  ok((await api('POST /google/session', { body: { code: link } })).status === 401, 'that code signs nobody in')
+  ok((await api('POST /google/connect', { body: { code: link } })).status === 401, 'and does nothing without a session')
+  const linked = await api('POST /google/connect', { token: T, body: { code: link } })
+  ok(linked.data.google === 'ceo@example.com' && (await api('GET /me', { token: T })).data.google === 'ceo@example.com', 'the app connects it to her account')
+  ok((await api('POST /google/connect', { token: T, body: { code: link } })).status === 401, 'only once')
+  ok(String(table.get('USER#a-001.abc|GOOGLE')?.refresh) !== 'refresh-1' && !JSON.stringify([...table.values()]).includes('"refresh-1"'), 'its token is stored encrypted')
+  ok((await api('GET /calendar/events', { token: T, query: range })).status === 200, 'she sees her Google Calendar')
+  ok(JSON.stringify(table.get('USER#g-1234567890|GOOGLE')) === googleBefore, 'the Google account with that address is left as it was')
+  ok((await appleIn()).session.google === 'ceo@example.com', 'signing in with Apple again keeps it')
+  ok((await api('DELETE /google/connect', { token: T })).status === 204 && (await api('GET /calendar/events', { token: T, query: range })).status === 401 && (await api('GET /data', { token: T })).status === 200, 'disconnecting takes the calendar off; the account and its data stay')
   const viaApp = new URL((await api('GET /apple/start', { query: { ...from, app: '1' } })).location ?? 'http://x').searchParams.get('state') ?? ''
   ok((await api('POST /apple/callback', { form: { code: 'apple-code', state: viaApp } })).location?.startsWith('heyreminders://signin?'), 'the phone app is handed the result through its link')
 

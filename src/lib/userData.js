@@ -53,7 +53,7 @@ function write(email, data) {
 // the server. Each device remembers the version it last agreed with (`synced`): what changed here since then is
 // merged into what the server has now, so two devices changing different things lose nothing.
 const syncedKey = (email) => `ceo-assistant:synced:${(email || 'guest').toLowerCase()}`
-// Signed in with Apple there is no Google Calendar, so her events travel in that document too.
+// Signed in with Apple her events travel in that document too: it may have no Google Calendar connected.
 const LISTS = ['tasks', 'reminders', 'memories', 'events']
 const SHARED = { tasks: [], reminders: [], memories: [], names: [], myEmail: '', myPhone: '' }
 const SHARED_EVENTS = { ...SHARED, events: [] }
@@ -96,9 +96,9 @@ function saveSoon(email) {
 
 /** Bring this device and the server to the same data (signed in only). */
 export function sync(email) {
-  const { account: who, calendar } = googleNow().profile ?? {}
+  const { account: who, apple } = googleNow().profile ?? {}
   if (!who) return Promise.resolve()
-  const shared = (d) => pick(d, calendar ? SHARED : SHARED_EVENTS)
+  const shared = (d) => pick(d, apple ? SHARED_EVENTS : SHARED)
   if (syncing) {
     again = true
     return syncing
@@ -165,7 +165,7 @@ export function sync(email) {
       }
     } catch (err) {
       // With Google the calendar says so (see refreshEvents)
-      if (err.code === 'reconnect' && !calendar) forget('Sign in again to keep your data on every device.')
+      if (err.code === 'reconnect' && apple) forget('Sign in again to keep your data on every device.')
       // offline, or her session ended: this device keeps working and tries again shortly
     }
   })().finally(() => {

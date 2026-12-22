@@ -6,9 +6,13 @@ import { createVoiceStream } from './voiceStream.js'
 // levelRef.current = -1 means "no live signal", so the orb uses its own motion.
 // Words that are Spanish and nothing else ("la", "de", "no", "al" and "tu" are also names, places and English)
 const ES_ONLY = /(?<!\p{L})(que|el|los|las|del|una|para|con|por|hoy|tengo|tienes|llamar|pagar|tomar|comprar|enviar|revisar|recoger|reuni[oó]n|cita|recordatorio|correo|ma[nñ]ana|tarde|noche)(?!\p{L})/giu
+// Next to English words, an accent in a capitalized word is just somebody's name ("Call René")
+const ENGLISH = /(?<!\p{L})(the|is|are|you|your|to|for|at|on|with|and|call|meeting|pay|buy|send|check|email|text)(?!\p{L})/iu
+const ACCENTED_NAME = /(?<!\p{L})(?=\p{L}*[ñáéíóúÑÁÉÍÓÚ])\p{Lu}\p{L}*/gu
 /** Is this text Spanish? An accent or `need` Spanish-only words say so (one is enough for a short title). */
 export function isSpanish(text, need = 2) {
-  return /[ñ¿¡áéíóú]/i.test(text) || (text.match(ES_ONLY)?.length ?? 0) >= need
+  const plain = ENGLISH.test(text) ? text.replace(ACCENTED_NAME, '') : text
+  return /[ñ¿¡áéíóú]/i.test(plain) || (text.match(ES_ONLY)?.length ?? 0) >= need
 }
 
 export default function useVoice() {

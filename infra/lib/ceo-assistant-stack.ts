@@ -225,6 +225,7 @@ export class CeoAssistantStack extends cdk.Stack {
     httpApi.addRoutes({ path: '/google/start', methods: [apigw.HttpMethod.GET], integration })
     httpApi.addRoutes({ path: '/google/callback', methods: [apigw.HttpMethod.GET], integration })
     httpApi.addRoutes({ path: '/google/session', methods: [apigw.HttpMethod.POST], integration })
+    httpApi.addRoutes({ path: '/google/connect', methods: [apigw.HttpMethod.POST, apigw.HttpMethod.DELETE], integration })
     httpApi.addRoutes({ path: '/google/signout', methods: [apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/apple/start', methods: [apigw.HttpMethod.GET], integration })
     httpApi.addRoutes({ path: '/apple/callback', methods: [apigw.HttpMethod.POST], integration })

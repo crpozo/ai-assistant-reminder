@@ -7,7 +7,7 @@
     "allowNavigation": ["heyreminders.com", "*.heyreminders.com"]
   },
   "ios": {
-    "contentInset": "always"
+    "contentInset": "never"
   },
   "plugins": {
     "PushNotifications": {

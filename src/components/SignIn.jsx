@@ -65,7 +65,7 @@ export default function SignIn() {
           </svg>
           Continue with Google
         </button>
-        <p className="text-center text-xs text-tone-400">Google also connects your Google Calendar.</p>
+        <p className="text-center text-xs text-tone-400">Google also connects your Google Calendar. With Apple you can connect it later.</p>
         <button type="button" onClick={closeSignIn} className="h-10 text-sm font-medium text-tone-400 hover:text-fg">
           Not now
         </button>

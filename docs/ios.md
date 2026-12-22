@@ -88,7 +88,7 @@ sus contactos (notificación); para alguien sin la app (correo); y borrar uno an
 ## Entrar con Apple
 
 Va por la web, igual que Google, así que sirve en la página, en iPhone y en Android (`infra/lambda/apple.ts`). Quien entra
-con Apple tiene sus datos en su cuenta, incluidos los eventos, pero no Google Calendar. La misma dirección en Google y en
+con Apple tiene sus datos en su cuenta, incluidos los eventos, y puede conectar un Google Calendar desde el Dashboard. La misma dirección en Google y en
 Apple son dos cuentas distintas. El botón aparece solo cuando el servidor tiene los datos de abajo
 (`/health?apple=1` responde `"apple": true`).
 
