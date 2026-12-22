@@ -3,9 +3,9 @@
 // The app registers each phone here (POST /devices) under the Google account signed in on it.
 // Apple's key is three SSM SecureString parameters, created by hand (see docs/ios.md):
 //   <PARAM_PREFIX>apns-key (the whole .p8 file), <PARAM_PREFIX>apns-key-id and <PARAM_PREFIX>apns-team-id
-// Google's is one more: <PARAM_PREFIX>fcm-service-account, the whole JSON key of a service account that may only
-// send messages (see docs/android.md). Whichever is missing, those phones get their reminders by email.
-import { createPrivateKey, type KeyObject, sign } from 'node:crypto'
+// Google needs no key, only one more parameter that says who to ask: <PARAM_PREFIX>fcm-service-account, the JSON settings of
+// the trust set up in Google Cloud (see docs/android.md). Whichever is missing, those phones get their reminders by email.
+import { createHash, createHmac, createPrivateKey, type KeyObject, sign } from 'node:crypto'
 import { connect } from 'node:http2'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
@@ -213,39 +213,86 @@ async function notifyApple(userId: string, devices: string[], alert: Alert): Pro
 }
 
 // ---------- Google (Android) ----------
+// No key of Google's is kept anywhere: Google trusts this server's own AWS identity. We hand it a signed "who am I?" request
+// that AWS itself answers, and it gives us an hour's pass for an account that may only send messages (see docs/android.md).
 interface GoogleKey {
-  key: KeyObject
-  email: string
-  project: string
+  audience: string // the trust set up in Google Cloud
   tokenUrl: string
+  accountUrl: string // where that account's passes are given out
+  project: string
 }
 const google = keptKey<GoogleKey>(['fcm-service-account'], ([text]) => {
-  const j = JSON.parse(text) as { private_key: string; client_email: string; project_id: string; token_uri?: string }
-  return { key: createPrivateKey(j.private_key), email: j.client_email, project: j.project_id, tokenUrl: j.token_uri ?? 'https://oauth2.googleapis.com/token' }
+  const j = JSON.parse(text) as { audience: string; token_url: string; service_account_impersonation_url: string }
+  const project = /@([\w-]+)\.iam\.gserviceaccount\.com:/.exec(j.service_account_impersonation_url)?.[1]
+  if (!project || !j.audience || !j.token_url) throw new Error('Unexpected settings')
+  return { audience: j.audience, tokenUrl: j.token_url, accountUrl: j.service_account_impersonation_url, project }
 })
-/** Google's key, or undefined while Android is not set up. */
+/** Google's settings, or undefined while Android is not set up. */
 const googleKey = google.read
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+const hmac = (key: string | Buffer, text: string) => createHmac('sha256', key).update(text).digest()
+/** AWS's "who am I?" request, signed (Signature Version 4) with this server's temporary credentials and good only for `audience`. */
+export function whoAmI(audience: string, env = process.env): { url: string; method: string; headers: { key: string; value: string }[] } {
+  const region = env.AWS_REGION as string
+  const host = `sts.${region}.amazonaws.com`
+  const query = 'Action=GetCallerIdentity&Version=2011-06-15'
+  const at = new Date().toISOString().replace(/[-:]|\.\d+/g, '')
+  const headers = [
+    ['host', host],
+    ['x-amz-date', at],
+    ...(env.AWS_SESSION_TOKEN ? [['x-amz-security-token', env.AWS_SESSION_TOKEN]] : []),
+    ['x-goog-cloud-target-resource', audience],
+  ]
+  const names = headers.map(([k]) => k).join(';')
+  const request = ['POST', '/', query, ...headers.map(([k, v]) => `${k}:${v}`), '', names, sha('')].join('\n')
+  const scope = `${at.slice(0, 8)}/${region}/sts/aws4_request`
+  const key = [region, 'sts', 'aws4_request'].reduce<Buffer>(hmac, hmac(`AWS4${env.AWS_SECRET_ACCESS_KEY}`, at.slice(0, 8)))
+  const signature = hmac(key, ['AWS4-HMAC-SHA256', at, scope, sha(request)].join('\n')).toString('hex')
+  const authorization = `AWS4-HMAC-SHA256 Credential=${env.AWS_ACCESS_KEY_ID}/${scope}, SignedHeaders=${names}, Signature=${signature}`
+  return { url: `https://${host}?${query}`, method: 'POST', headers: [...headers, ['authorization', authorization]].map(([k, value]) => ({ key: k, value })) }
+}
 
 let pass: { token: string; until: number; key: GoogleKey } | undefined
 /** What lets us send through Google: an hour each, reused meanwhile. */
 async function googlePass(key: GoogleKey): Promise<string> {
   if (pass && pass.key === key && pass.until > Date.now()) return pass.token
-  const now = Math.floor(Date.now() / 1000)
-  const body = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iss: key.email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: key.tokenUrl, iat: now, exp: now + 3600 })}`
-  const assertion = `${body}.${sign('sha256', Buffer.from(body), key.key).toString('base64url')}`
-  const res = await fetch(key.tokenUrl, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
-    signal: AbortSignal.timeout(5000),
-  })
-  const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number }
-  if (!res.ok || !data.access_token) {
-    google.reset() // the key was replaced: read it again next time
-    throw new Error(`Google refused the notification key (${res.status})`)
+  const ask = async (step: string, url: string, body: object, bearer?: string) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    })
+    const data = (await res.json().catch(() => ({}))) as { access_token?: string; accessToken?: string; error?: unknown; error_description?: string }
+    const token = data.access_token ?? data.accessToken
+    if (res.ok && token) return token
+    google.reset() // the settings may have been replaced: read them again next time
+    const why = data.error_description ?? (data.error as { message?: string } | undefined)?.message ?? ''
+    throw new Error(`Google refused the ${step} (${res.status}) ${why.slice(0, 200)}`)
   }
-  pass = { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000, key }
-  return data.access_token
+  const ours = await ask('server', key.tokenUrl, {
+    grantType: 'urn:ietf:params:oauth:grant-type:token-exchange',
+    audience: key.audience,
+    scope: 'https://www.googleapis.com/auth/cloud-platform', // (only to ask for the next one)
+    requestedTokenType: 'urn:ietf:params:oauth:token-type:access_token',
+    subjectTokenType: 'urn:ietf:params:aws:token-type:aws4_request',
+    subjectToken: encodeURIComponent(JSON.stringify(whoAmI(key.audience))),
+  })
+  const token = await ask('sending account', key.accountUrl, { scope: ['https://www.googleapis.com/auth/firebase.messaging'] }, ours)
+  pass = { token, until: Date.now() + 3480_000, key }
+  return token
+}
+
+/** Can Android phones be notified? Asks Google for a pass, so it says whether the trust between both really works. */
+export async function androidReady(): Promise<boolean> {
+  try {
+    const key = await googleKey()
+    return Boolean(key && (await googlePass(key)))
+  } catch (err) {
+    console.warn('Android notifications not ready', { message: (err as Error).message })
+    return false
+  }
 }
 
 /** On these Android phones. True when Google took it for at least one. */

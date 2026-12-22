@@ -86,10 +86,10 @@ const apple = answers.map((replies, host) =>
 )
 
 // Fake Google: hands out a pass for a well signed request, then takes messages
-const android = generateKeyPairSync('rsa', { modulusLength: 2048 })
 let passes = 0
 let signedWell = false
 let fcmAnswer: [number, string] = [200, '']
+let refuse = false // Google does not let our server use the sending account
 let fcm: { path: string; auth?: string; message: any }[] = []
 const google = createWeb((req, res) => {
   let text = ''
@@ -97,10 +97,19 @@ const google = createWeb((req, res) => {
   req.on('end', () => {
     if (req.url === '/token') {
       passes++
-      const [head, claims, sig] = (new URLSearchParams(text).get('assertion') ?? '').split('.')
-      const c = JSON.parse(Buffer.from(claims, 'base64url').toString())
-      signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), android.publicKey, Buffer.from(sig, 'base64url')) && c.iss === 'push@fake' && /firebase\.messaging$/.test(c.scope) && c.aud.endsWith('/token')
-      return res.end(JSON.stringify({ access_token: 'pass', expires_in: 3600 }))
+      const asked = JSON.parse(text)
+      const who = JSON.parse(decodeURIComponent(asked.subjectToken))
+      const h = Object.fromEntries(who.headers.map((x: { key: string; value: string }) => [x.key, x.value]))
+      signedWell =
+        asked.audience === '//fake/provider' && h['x-goog-cloud-target-resource'] === '//fake/provider' && h.host === 'sts.us-east-2.amazonaws.com' &&
+        h['x-amz-security-token'] === 'session' && /^AWS4-HMAC-SHA256 Credential=AKFAKE\/\d{8}\/us-east-2\/sts\/aws4_request, SignedHeaders=host;x-amz-date;x-amz-security-token;x-goog-cloud-target-resource, Signature=[0-9a-f]{64}$/.test(h.authorization) &&
+        !text.includes('SECRET')
+      return res.end(JSON.stringify({ access_token: 'ours', expires_in: 3600 }))
+    }
+    if (req.url?.endsWith(':generateAccessToken')) {
+      if (refuse) return res.writeHead(403).end('{"error":{"message":"no"}}')
+      signedWell &&= req.headers.authorization === 'Bearer ours' && JSON.parse(text).scope.join() === 'https://www.googleapis.com/auth/firebase.messaging'
+      return res.end(JSON.stringify({ accessToken: 'pass' }))
     }
     fcm.push({ path: String(req.url), auth: req.headers.authorization, message: JSON.parse(text).message })
     res.writeHead(fcmAnswer[0])
@@ -119,7 +128,7 @@ async function main() {
   await new Promise<void>((done) => google.listen(0, '127.0.0.1', done))
   const googleUrl = `http://127.0.0.1:${(google.address() as AddressInfo).port}`
   Object.assign(process.env, {
-    FCM_HOST: googleUrl,
+    FCM_HOST: googleUrl, AWS_ACCESS_KEY_ID: 'AKFAKE', AWS_SECRET_ACCESS_KEY: 'SECRET', AWS_SESSION_TOKEN: 'session',
     TABLE_NAME: 'fake', AWS_REGION: 'us-east-2', PARAM_PREFIX: '/ceo-assistant/', MAIL_FROM: 'Pamina <pamina@example.com>', AI_ROLE_ARN: 'x',
     AWS_LAMBDA_FUNCTION_NAME: 'fn', SCHEDULER_ROLE_ARN: 'arn:aws:iam::000000000000:role/fake',
     APNS_HOSTS: apple.map((s) => `http://127.0.0.1:${(s.address() as AddressInfo).port}`).join(','),
@@ -259,8 +268,16 @@ async function main() {
   ok("without Google's key no notification is promised", !r.job && !r.reminder.push, r)
   await ringBoth(mine)
   ok("without Google's key: email", mails.length === 1 && fcm.length === 0)
-  params['/ceo-assistant/fcm-service-account'] = JSON.stringify({ private_key: android.privateKey.export({ type: 'pkcs8', format: 'pem' }), client_email: 'push@fake', project_id: 'fake-project', token_uri: `${googleUrl}/token` })
+  params['/ceo-assistant/fcm-service-account'] = JSON.stringify({
+    type: 'external_account', audience: '//fake/provider', token_url: `${googleUrl}/token`,
+    service_account_impersonation_url: `${googleUrl}/v1/projects/-/serviceAccounts/push@fake-project.iam.gserviceaccount.com:generateAccessToken`,
+  })
   Date.now = () => clock() + 130_000
+  refuse = true
+  await ringBoth(mine)
+  ok('Google does not trust this server: email', mails.length === 1 && fcm.length === 0)
+  refuse = false
+  passes = 0
   r = await ask({}, own)
   ok('her own: scheduled for her phone', r.job?.reminder.userId === 'ana' && r.reminder.push, r)
   await ringBoth(mine)
