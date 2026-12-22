@@ -5,6 +5,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
+import { unregisterPush } from './push.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -162,6 +163,8 @@ export function sync(email) {
         return
       }
     } catch (err) {
+      // She deleted the account on another device: this one keeps nothing of it either
+      if (err.code === 'deleted') return wipe(email).then(() => window.location.reload())
       // With Google the calendar says so (see refreshEvents)
       if (err.code === 'reconnect' && apple) forget('Sign in again to keep your data on every device.')
       // offline, or her session ended: this device keeps working and tries again shortly
@@ -174,6 +177,24 @@ export function sync(email) {
     }
   })
   return syncing
+}
+
+/** Nothing of the account stays on this device: her data, the conversation, the session. */
+async function wipe(email) {
+  await unregisterPush()
+  forget() // first: signed out, nothing written from here on is sent
+  clearTimeout(timers.get(email))
+  write(email, EMPTY)
+  for (const k of [key(email), syncedKey(email), `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`, 'ceo-assistant:alerted']) localStorage.removeItem(k)
+}
+/** Deletes her account on the server and everything here. Throws, with nothing lost here, when the server could not. */
+export async function deleteAccount(email) {
+  clearTimeout(timers.get(email))
+  await syncing // a save on its way would put her data back
+  await googleFetch('/me', { method: 'DELETE' }).catch((err) => {
+    if (err.code !== 'deleted') throw err // (its answer got lost the first time: it is gone)
+  })
+  await wipe(email)
 }
 
 const watched = new Set()

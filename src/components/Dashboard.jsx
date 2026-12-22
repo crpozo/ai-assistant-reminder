@@ -1,3 +1,4 @@
+import Account from './Account.jsx'
 import ContactList from './ContactList.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
@@ -43,6 +44,8 @@ export default function Dashboard({ user }) {
 
       {/* Contacts: people she sends reminders to, under the calendar, open (she can hide it) */}
       <ContactList names={data.names} onAdd={data.addName} onRemove={data.removeName} />
+
+      <Account email={user?.email} profile={google.profile} />
 
     </section>
   )

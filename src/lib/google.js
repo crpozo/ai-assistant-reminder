@@ -111,7 +111,8 @@ export function refreshEvents() {
     } catch (err) {
       if (err.code === 'reconnect' && state.profile?.apple) setCalendar(undefined, { error: 'Connect your Google Calendar again to see it.' })
       else if (err.code === 'reconnect') forget('Sign in with Google again to see your calendar.')
-      else set({ error: 'Your Google Calendar could not be read. Trying again shortly.' })
+      else if (err.code !== 'deleted') // (deleted on another device: see sync in userData.js)
+        set({ error: 'Your Google Calendar could not be read. Trying again shortly.' })
     } finally {
       reading = null
     }

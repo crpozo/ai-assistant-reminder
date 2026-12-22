@@ -8,7 +8,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
-import { json, loginCode, readState, redirect, returnTo, signState, startRequest, stateSecret } from './google'
+import { json, loginCode, readState, redirect, returnTo, seal, signState, startRequest, stateSecret, unseal } from './google'
 import { accountOf, saveAddress } from './push'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
@@ -83,7 +83,7 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
     body: new URLSearchParams({ client_id: s.service, client_secret: clientSecret(s), code, grant_type: 'authorization_code', redirect_uri: redirectUri(event) }),
     signal: AbortSignal.timeout(8000),
   })
-  const data = (await res.json().catch(() => ({}))) as { id_token?: string; error?: string }
+  const data = (await res.json().catch(() => ({}))) as { id_token?: string; refresh_token?: string; error?: string }
   if (!res.ok || !data.id_token) {
     console.warn('Apple code exchange failed', { error: data.error })
     return back({ google_error: 'apple' })
@@ -96,11 +96,29 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   const old = (await db.send(new GetCommand({ TableName: TABLE, Key: key }))).Item
   const email = who.email ?? (old?.email as string | undefined)
   if (!email) return back({ google_error: 'apple' }) // her data is kept under her address
+  // Only kept to tell Apple when she deletes her account (see account.ts)
+  const appleRefresh = (data.refresh_token && (await seal(data.refresh_token).catch(() => undefined))) || old?.appleRefresh
   // Apple says her name only the first time she signs in. A calendar she connected stays (see connect in google.ts)
-  await db.send(new PutCommand({ TableName: TABLE, Item: { ...old, ...key, provider: 'apple', email, name: nameIn(form.get('user')) ?? old?.name, updatedAt: new Date().toISOString() } }))
+  await db.send(new PutCommand({ TableName: TABLE, Item: { ...old, ...key, provider: 'apple', email, name: nameIn(form.get('user')) ?? old?.name, appleRefresh, updatedAt: new Date().toISOString() } }))
   // An address that already leads to somebody's Google account stays with it
   if (who.email && String(who.email_verified) === 'true' && !(await accountOf(who.email))) await saveAddress(userId, who.email)
   return back({ google_code: await loginCode(userId) })
+}
+
+/** She deleted her account: Apple stops listing the app under hers. */
+export async function revokeApple(sealed: string): Promise<void> {
+  try {
+    const s = await appleSettings()
+    const res = await fetch(`${APPLE}/auth/revoke`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: s.service, client_secret: clientSecret(s), token: await unseal(sealed), token_type_hint: 'refresh_token' }),
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) console.warn('Apple did not take the revocation', { status: res.status })
+  } catch (err) {
+    console.warn('Apple could not be told', { name: (err as Error).name })
+  }
 }
 
 function nameIn(user: string | null): string | undefined {

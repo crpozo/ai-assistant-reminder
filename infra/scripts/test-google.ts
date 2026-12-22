@@ -11,6 +11,7 @@ import { join } from 'node:path'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { KMSClient } from '@aws-sdk/client-kms'
 import { SSMClient } from '@aws-sdk/client-ssm'
+import { SchedulerClient } from '@aws-sdk/client-scheduler'
 
 const TALK = process.argv.includes('talk')
 const ORIGIN = 'http://localhost:5173'
@@ -44,6 +45,13 @@ const k = (key: { pk: string; sk: string }) => `${key.pk}|${key.sk}`
     }
     case 'QueryCommand':
       return { Items: [] } // her phones (see test-push.ts)
+    case 'ScanCommand': {
+      // Two pages, as a table that has grown answers
+      const all = [...table.values()]
+      const page = i.ExclusiveStartKey ? all.slice(all.length >> 1) : all.slice(0, all.length >> 1)
+      const v = i.ExpressionAttributeValues
+      return { Items: page.filter((x) => x.pk === v[':pk'] || x.userId === v[':user']).map(({ pk, sk, ttl }) => ({ pk, sk, ttl })), ...(i.ExclusiveStartKey ? {} : { LastEvaluatedKey: { pk: 'x' } }) }
+    }
     default:
       throw new Error(`Fake table: ${cmd.constructor.name}`)
   }
@@ -62,7 +70,15 @@ const appleParams: Record<string, string> = {}
     .map((Name) => ({ Name, Value: /google-client/.test(Name) ? (Name.endsWith('id') ? 'fake-client-id' : 'fake-client-secret') : appleParams[Name.split('/').pop() as string] }))
     .filter((p) => p.Value),
 })
-const apple = { who: {} as Record<string, unknown>, signedWell: false }
+const apple = { who: {} as Record<string, unknown>, signedWell: false, revoked: '' }
+const cancelled: string[] = []
+let schedulerDown = false
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+;(SchedulerClient.prototype as any).send = async (cmd: any) => {
+  if (schedulerDown) throw new Error('scheduler down')
+  if (cmd.constructor.name === 'DeleteScheduleCommand') cancelled.push(cmd.input.Name)
+  return {}
+}
 
 // ---------- Fake Google: OAuth and Calendar ----------
 interface FakeEvent {
@@ -118,7 +134,11 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     const c = JSON.parse(Buffer.from(claims, 'base64url').toString())
     apple.signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), { key: appleKeys.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')) && c.iss === 'TEAM' && c.sub === 'web.test' && JSON.parse(Buffer.from(head, 'base64url').toString()).kid === 'KID'
     if (p.get('code') !== 'apple-code') return reply(400, { error: 'invalid_grant' })
-    return reply(200, { id_token: `x.${Buffer.from(JSON.stringify(apple.who)).toString('base64url')}.y` })
+    return reply(200, { refresh_token: 'apple-refresh', id_token: `x.${Buffer.from(JSON.stringify(apple.who)).toString('base64url')}.y` })
+  }
+  if (url.host === 'appleid.apple.com' && url.pathname === '/auth/revoke') {
+    apple.revoked = new URLSearchParams(String(init?.body)).get('token') ?? ''
+    return reply(200)
   }
   if (url.host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
     google.revoked = true
@@ -167,10 +187,10 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
 // ---------- Helpers ----------
 let passed = 0
 let failedChecks = 0
-function ok(cond: unknown, what: string) {
+function ok(cond: unknown, what: string, seen?: unknown) {
   if (cond) passed++
   else failedChecks++
-  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${what}`)
+  console.log(`  ${cond ? 'ok  ' : 'FAIL'} ${what}`, ...(cond || seen === undefined ? [] : [seen]))
 }
 const section = (title: string) => console.log(`\n${title}`)
 
@@ -337,7 +357,7 @@ async function main() {
   apple.who = { sub: 'mal.1', aud: 'another.app', email: 'x@example.com', email_verified: true }
   ok((await api('POST /apple/callback', { form: { code: 'apple-code', state: astate } })).location?.includes('google_error=apple'), "another app's answer signs nobody in")
   apple.who = { sub: '001.abc', aud: 'web.test', email: 'ceo@example.com', email_verified: 'true' }
-  table.set('EMAIL#ceo@example.com|USER', { userId: 'g-1234567890' })
+  table.set('EMAIL#ceo@example.com|USER', { pk: 'EMAIL#ceo@example.com', sk: 'USER', userId: 'g-1234567890' })
   const appleIn = async (form = {}) => {
     const r = await api('POST /apple/callback', { form: { code: 'apple-code', state: astate, ...form } })
     return { ...r, session: (await api('POST /google/session', { body: { code: new URL(r.location ?? 'http://x').searchParams.get('google_code') } })).data }
@@ -376,6 +396,44 @@ async function main() {
   const out = await api('POST /google/signout', { token, body: { everywhere: true } })
   ok(out.status === 204 && google.revoked && !table.has('USER#g-1234567890|GOOGLE'), 'disconnecting revokes the token at Google and deletes it here')
   ok((await api('GET /calendar/events', { token, query: { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() } })).status === 401, 'the old session no longer works')
+
+  // ---------- 6. She deletes her account ----------
+  section('6. Deleting the account')
+  google.revoked = false
+  const googleIn = async () => {
+    const st = new URL((await api('GET /google/start', { query: from })).location ?? 'http://x').searchParams.get('state') ?? ''
+    const code = new URL((await api('GET /google/callback', { query: { code: 'fake-code', state: st } })).location ?? 'http://x').searchParams.get('google_code')
+    return (await api('POST /google/session', { body: { code } })).data.token as string
+  }
+  const [laptop, mobile] = [await googleIn(), await googleIn()]
+  const mail = 'pamina-00000000-0000-4000-8000-000000000001'
+  const base = (await api('GET /data', { token: laptop })).data.version
+  await api('POST /data', { token: laptop, body: { base, data: { reminders: [{ id: '1', title: 'Private thing', emailId: mail }, { id: '2', title: 'No email' }] } } })
+  table.set('DEVICE#abc|OWNER', { pk: 'DEVICE#abc', sk: 'OWNER', userId: 'g-1234567890' })
+  table.set('USER#g-1234567890|DEVICE#abc', { pk: 'USER#g-1234567890', sk: 'DEVICE#abc' })
+  table.set('USER#g-999|DATA', { pk: 'USER#g-999', sk: 'DATA', data: '{}' })
+  table.set('EMAIL#other@example.com|USER', { pk: 'EMAIL#other@example.com', sk: 'USER', userId: 'g-999' })
+  ok((await api('DELETE /me')).status === 401 && table.has('USER#g-1234567890|DATA'), 'nobody can do it without a session')
+  schedulerDown = true
+  ok((await api('DELETE /me', { token: mobile })).status === 500 && table.has('USER#g-1234567890|DATA') && !google.revoked, 'if a reminder cannot be cancelled nothing is deleted, and she can try again')
+  schedulerDown = false
+  // The Apple account of the same person first: her Google account is another one and stays as it is
+  await api('POST /data', { token: T, body: { base: (await api('GET /data', { token: T })).data.version, data: { tasks: [{ id: 't', title: 'Apple thing' }] } } })
+  Object.assign(table.get('USER#a-001.abc|GOOGLE') ?? {}, { refresh: table.get('USER#g-1234567890|GOOGLE')?.refresh, google: 'ceo@example.com' })
+  ok((await api('DELETE /me', { token: T })).status === 204 && !JSON.stringify([...table]).includes('a-001.abc'), 'with Apple: nothing of hers is left')
+  ok(apple.revoked === 'apple-refresh', 'and Apple is told')
+  ok(!google.revoked && (await api('GET /data', { token: laptop })).status === 200, 'her separate Google account keeps working')
+  ok((await api('DELETE /me', { token: laptop })).status === 204 && google.revoked, 'with Google: done, and Google is told')
+  const left = JSON.stringify([...table])
+  ok(!/g-1234567890|ceo@example|Private thing|DEVICE#abc/.test(left), 'nothing of hers is left: data, address, phones, sessions', left)
+  ok(cancelled.includes(mail), 'the reminder waiting to be sent is cancelled')
+  ok(table.has('USER#g-999|DATA') && table.has('EMAIL#other@example.com|USER'), "other people's accounts are untouched")
+  const elsewhere = await api('GET /data', { token: mobile })
+  ok(elsewhere.status === 401 && elsewhere.data.code === 'deleted', 'her other phone is told the account is gone, so it clears its copy')
+  ok((await api('POST /data', { token: mobile, body: { base: 0, data: { tasks: [] } } })).status === 401 && !table.has('USER#g-1234567890|DATA'), 'and cannot bring the data back')
+  ok((await api('GET /data', { token: 'x'.repeat(43) })).data.code === 'reconnect', 'an unknown session is only asked to sign in')
+  const anew = await googleIn()
+  ok((await api('GET /data', { token: anew })).data.version === 0, 'signing in again starts a new, empty account')
 
   console.log(`\n${passed} passed, ${failedChecks} failed`)
   if (transcript && process.env.TRANSCRIPT) (await import('node:fs')).writeFileSync(process.env.TRANSCRIPT, transcript)

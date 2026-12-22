@@ -119,6 +119,7 @@ reminder for somebody else who uses the app and has her in their contacts (call 
 ask which way it goes: the tool tells you whether it is a notification or an email, and you say that one. Never promise a notification the tool didn't mention.
 You send no text messages (SMS). When she asks to be texted ("text me at…", "por SMS", "mándame un mensaje de texto a las…"), set her reminder with add_reminder as
 always, no email, and confirm it the way the tool says, without calling it a text message. When she wants somebody else texted, offer email.
+To delete her account she goes to the end of the Dashboard and taps "Delete account": tell her so, you can't do it yourself.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 

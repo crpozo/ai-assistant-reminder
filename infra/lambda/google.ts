@@ -109,12 +109,12 @@ export function readState(state: string, secret: string): State | undefined {
 }
 
 // ---------- Refresh token: encrypted with our KMS key before it touches the table ----------
-async function seal(text: string): Promise<string> {
+export async function seal(text: string): Promise<string> {
   if (!KEY_ID) throw new GoogleError(503, 'setup', 'Google sign-in is not set up yet')
   const r = await kms.send(new EncryptCommand({ KeyId: KEY_ID, Plaintext: Buffer.from(text) }))
   return Buffer.from(r.CiphertextBlob as Uint8Array).toString('base64')
 }
-async function unseal(sealed: string): Promise<string> {
+export async function unseal(sealed: string): Promise<string> {
   const r = await kms.send(new DecryptCommand({ KeyId: KEY_ID, CiphertextBlob: Buffer.from(sealed, 'base64') }))
   return Buffer.from(r.Plaintext as Uint8Array).toString('utf8')
 }
@@ -221,7 +221,7 @@ export async function loginCode(userId: string): Promise<string> {
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, ttl: seconds() + 120 } }))
   return code
 }
-const isGoogle = (userId: string) => userId.startsWith('g-')
+export const isGoogle = (userId: string) => userId.startsWith('g-')
 const account = async (userId: string) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))).Item
 /** Is there a Google Calendar? Always when she signed in with Google; with Apple, once she connected one. */
 export const hasCalendar = async (userId: string) => isGoogle(userId) || Boolean((await account(userId))?.refresh)
@@ -272,9 +272,28 @@ export async function signedIn(event: APIGatewayProxyEventV2): Promise<{ userId:
   // Only if it is still there (she may have signed out meanwhile); a failure here never fails the call
   if (end)
     await db
-      .send(new PutCommand({ TableName: TABLE, Item: { ...s.Item, ttl: end }, ConditionExpression: 'attribute_exists(pk)' }))
+      .send(new PutCommand({ TableName: TABLE, Item: { ...s.Item, ttl: end }, ConditionExpression: 'attribute_exists(userId)' }))
       .catch(() => {})
   return { userId }
+}
+
+/** Tell Google she left, so the app no longer shows under her account's connected apps. */
+export async function revokeGoogle(sealed: string): Promise<void> {
+  const refresh = await unseal(sealed).catch(() => '')
+  if (!refresh) return
+  await fetch('https://oauth2.googleapis.com/revoke', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ token: refresh }),
+    signal: AbortSignal.timeout(8000),
+  }).catch(() => {})
+}
+
+export const sessionKey = (event: APIGatewayProxyEventV2) => `SESSION#${sha(bearer(event) ?? '')}`
+/** The answer to a call without a session: sign in again or, when she deleted the account on another device, that it is gone. */
+export async function noSession(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const gone = bearer(event) && (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: sessionKey(event), sk: 'SESSION' } }))).Item?.deleted === true
+  return gone ? json(401, { error: 'This account was deleted', code: 'deleted' }) : json(401, { error: 'Sign in with Google', code: 'reconnect' })
 }
 
 /** POST /google/signout { everywhere? }: ends this device's session; `everywhere` also disconnects Google. */
@@ -286,16 +305,7 @@ async function signOut(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
     const key = { pk: `USER#${user.userId}`, sk: 'GOOGLE' }
     const item = await db.send(new GetCommand({ TableName: TABLE, Key: key }))
     if (item.Item?.refresh) {
-      // Tell Google too, so the app no longer shows under her account's connected apps
-      const refresh = await unseal(item.Item.refresh as string).catch(() => '')
-      if (refresh) {
-        await fetch('https://oauth2.googleapis.com/revoke', {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams({ token: refresh }),
-          signal: AbortSignal.timeout(8000),
-        }).catch(() => {})
-      }
+      await revokeGoogle(item.Item.refresh as string)
     }
     await db.send(new DeleteCommand({ TableName: TABLE, Key: key }))
     await removeDevices(user.userId)
@@ -306,7 +316,7 @@ async function signOut(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
 
 // ---------- Access tokens (an hour each, kept in memory between calls) ----------
 const access = new Map<string, { token: string; until: number }>()
-const forgetAccess = (userId: string) => [...access.keys()].filter((k) => k === userId || k.startsWith(`${userId}|`)).forEach((k) => access.delete(k))
+export const forgetAccess = (userId: string) => [...access.keys()].filter((k) => k === userId || k.startsWith(`${userId}|`)).forEach((k) => access.delete(k))
 
 async function accessToken(userId: string): Promise<string> {
   const good = (k: string) => ((access.get(k)?.until ?? 0) > Date.now() ? access.get(k)?.token : undefined)
@@ -621,7 +631,7 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
     if (route === 'POST /google/signout') return await signOut(event)
 
     const user = await signedIn(event)
-    if (!user) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
+    if (!user) return await noSession(event)
     if (route === 'GET /me') {
       const p = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'GOOGLE' } }))
       if (!p.Item) return json(401, { error: 'Sign in with Google', code: 'reconnect' })

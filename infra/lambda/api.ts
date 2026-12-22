@@ -14,6 +14,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { chat, commitTurn, type Held } from './chat'
 import type { Action } from './actions'
 import { streamingToken } from './assembly'
+import { accountRoute } from './account'
 import { appleReady, appleRoute } from './apple'
 import { googleRoute, hasCalendar, signedIn, syncCalendar } from './google'
 import { androidReady } from './push'
@@ -118,6 +119,9 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
 
   const apple = await appleRoute(event)
   if (apple) return apple
+
+  const account = await accountRoute(event)
+  if (account) return account
 
   // Google sign-in and her Google Calendar
   const google = await googleRoute(event)
