@@ -1,9 +1,10 @@
-// Tests the iPhone notifications against a fake Apple: no Apple account, no AWS, nothing is sent.
+// Tests the phone notifications against a fake Apple and a fake Google: no accounts, no AWS, nothing is sent.
 // The table, the parameters, the scheduler, the mail and the model are in memory; the server code (lambda/api.ts)
-// and the HTTP/2 calls to "Apple" run for real.
+// and the calls to "Apple" (HTTP/2) and "Google" run for real.
 //
 //   npx tsx scripts/test-push.ts
 import { createHash, generateKeyPairSync, verify } from 'node:crypto'
+import { createServer as createWeb } from 'node:http'
 import { createServer, type IncomingHttpHeaders } from 'node:http2'
 import type { AddressInfo } from 'node:net'
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime'
@@ -84,6 +85,29 @@ const apple = answers.map((replies, host) =>
   })
 )
 
+// Fake Google: hands out a pass for a well signed request, then takes messages
+const android = generateKeyPairSync('rsa', { modulusLength: 2048 })
+let passes = 0
+let signedWell = false
+let fcmAnswer: [number, string] = [200, '']
+let fcm: { path: string; auth?: string; message: any }[] = []
+const google = createWeb((req, res) => {
+  let text = ''
+  req.on('data', (d) => (text += d))
+  req.on('end', () => {
+    if (req.url === '/token') {
+      passes++
+      const [head, claims, sig] = (new URLSearchParams(text).get('assertion') ?? '').split('.')
+      const c = JSON.parse(Buffer.from(claims, 'base64url').toString())
+      signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), android.publicKey, Buffer.from(sig, 'base64url')) && c.iss === 'push@fake' && /firebase\.messaging$/.test(c.scope) && c.aud.endsWith('/token')
+      return res.end(JSON.stringify({ access_token: 'pass', expires_in: 3600 }))
+    }
+    fcm.push({ path: String(req.url), auth: req.headers.authorization, message: JSON.parse(text).message })
+    res.writeHead(fcmAnswer[0])
+    res.end(fcmAnswer[1] ? JSON.stringify({ error: { details: [{ errorCode: fcmAnswer[1] }] } }, null, 2) : '{}')
+  })
+})
+
 let failed = 0
 const ok = (name: string, pass: unknown, detail?: unknown) => {
   if (!pass) failed++
@@ -92,7 +116,10 @@ const ok = (name: string, pass: unknown, detail?: unknown) => {
 
 async function main() {
   await Promise.all(apple.map((s) => new Promise<void>((r) => s.listen(0, '127.0.0.1', r))))
+  await new Promise<void>((done) => google.listen(0, '127.0.0.1', done))
+  const googleUrl = `http://127.0.0.1:${(google.address() as AddressInfo).port}`
   Object.assign(process.env, {
+    FCM_HOST: googleUrl,
     TABLE_NAME: 'fake', AWS_REGION: 'us-east-2', PARAM_PREFIX: '/ceo-assistant/', MAIL_FROM: 'Pamina <pamina@example.com>', AI_ROLE_ARN: 'x',
     AWS_LAMBDA_FUNCTION_NAME: 'fn', SCHEDULER_ROLE_ARN: 'arn:aws:iam::000000000000:role/fake',
     APNS_HOSTS: apple.map((s) => `http://127.0.0.1:${(s.address() as AddressInfo).port}`).join(','),
@@ -159,7 +186,7 @@ async function main() {
   Date.now = clock
   ok('her own: nothing is scheduled until it is said', r.before === 0)
   ok('her own: scheduled for her phone', r.job?.reminder.userId === 'ana' && r.job.reminder.to === 'ana@example.com' && r.reminder.push && r.reminder.emailId, r)
-  ok('her own: Pamina is told it is a notification', /notification on her iPhone/.test(toolSaid))
+  ok('her own: Pamina is told it is a notification', /notification on her phone/.test(toolSaid))
   const mine = r.job
   r = await ask({ repeat: 'daily' }, 'remind me every day at 9 AM to take the pill')
   ok('her own, repeating', r.job?.reminder.repeat === 'daily' && r.job.reminder.userId === 'ana')
@@ -172,7 +199,7 @@ async function main() {
   ok('by email to herself: email and notification', r.job?.reminder.both && r.job.reminder.userId === 'ana' && /say both/.test(toolSaid), toolSaid)
   const both = r.job
   r = await ask({ email: 'Mom' }, 'send Mom a reminder tomorrow at 9 AM to take the pill')
-  ok('to somebody who has her as a contact: notification', r.job?.reminder.userId === 'mom' && r.job.reminder.from === 'ana' && r.reminder.push && /as a notification on their iPhone/.test(toolSaid), toolSaid)
+  ok('to somebody who has her as a contact: notification', r.job?.reminder.userId === 'mom' && r.job.reminder.from === 'ana' && r.reminder.push && /as a notification on their phone/.test(toolSaid), toolSaid)
   ok('…and no email with a link', mails.length === 0)
   const toMom = r.job
   r = await ask({ email: 'Bob' }, 'send Bob a reminder tomorrow at 9 AM to take the pill')
@@ -219,10 +246,47 @@ async function main() {
   await call('DELETE /devices', 'ana', { token: phone('d') })
   await ring(mine)
   ok('no phone left: email', got.length === 0 && mails[0]?.to === 'ana@example.com')
+
+  console.log('Android')
+  const droid = `fakeinstance-id_1234567:${'Ab9_-'.repeat(28)}`
+  const hasDroid = () => table.has(`USER#ana|DEVICE#${droid}`)
+  const ringBoth = async (job: any) => {
+    fcm = []
+    await ring(job)
+  }
+  ok('registers, its token as it is', (await call('POST /devices', 'ana', { token: droid })).status === 204 && hasDroid())
+  r = await ask({}, own)
+  ok("without Google's key no notification is promised", !r.job && !r.reminder.push, r)
+  await ringBoth(mine)
+  ok("without Google's key: email", mails.length === 1 && fcm.length === 0)
+  params['/ceo-assistant/fcm-service-account'] = JSON.stringify({ private_key: android.privateKey.export({ type: 'pkcs8', format: 'pem' }), client_email: 'push@fake', project_id: 'fake-project', token_uri: `${googleUrl}/token` })
+  Date.now = () => clock() + 130_000
+  r = await ask({}, own)
+  ok('her own: scheduled for her phone', r.job?.reminder.userId === 'ana' && r.reminder.push, r)
+  await ringBoth(mine)
+  const m = fcm[0]?.message
+  ok('reaches her phone, no email', fcm.length === 1 && got.length === 0 && mails.length === 0 && m?.token === droid && fcm[0].path === '/v1/projects/fake-project/messages:send' && fcm[0].auth === 'Bearer pass', { fcm, mails })
+  ok('what it says and how it rings', m?.notification.title === 'Reminder' && m.notification.body === 'Take the pill' && m.android.priority === 'high' && m.android.notification.channel_id === 'reminders', m)
+  await ringBoth(mine)
+  ok('signed as Google wants, and one pass for several', signedWell && passes === 1, passes)
+  answers[0] = {}
+  await call('POST /devices', 'ana', { token: phone('e') })
+  await ringBoth(mine)
+  ok('an iPhone and an Android phone: both ring', fcm.length === 1 && got.length === 1 && mails.length === 0)
+  await call('DELETE /devices', 'ana', { token: phone('e') })
+  fcmAnswer = [503, 'UNAVAILABLE']
+  await ringBoth(mine)
+  ok('Google is down: email, and the phone stays', mails.length === 1 && hasDroid())
+  fcmAnswer = [404, 'UNREGISTERED']
+  await ringBoth(mine)
+  ok('the app is gone from that phone: forgotten, and email', mails.length === 1 && !hasDroid())
+  Date.now = clock
+
   await call('POST /google/signout', 'bob', { everywhere: true })
   ok('disconnecting everywhere removes the phones', !has('bob', 'b'))
 
   apple.forEach((s) => s.close())
+  google.close()
   console.log(failed ? `\n${failed} FAILED` : '\nAll good')
   process.exit(failed ? 1 : 0)
 }

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import { toPhone } from './phone.js'
-import useGoogle, { addGoogleEvent, dropEvent, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
+import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -53,15 +53,18 @@ function write(email, data) {
 // the server. Each device remembers the version it last agreed with (`synced`): what changed here since then is
 // merged into what the server has now, so two devices changing different things lose nothing.
 const syncedKey = (email) => `ceo-assistant:synced:${(email || 'guest').toLowerCase()}`
-const LISTS = ['tasks', 'reminders', 'memories']
+// Signed in with Apple there is no Google Calendar, so her events travel in that document too.
+const LISTS = ['tasks', 'reminders', 'memories', 'events']
 const SHARED = { tasks: [], reminders: [], memories: [], names: [], myEmail: '', myPhone: '' }
-const shared = (d) => Object.fromEntries(Object.keys(SHARED).map((k) => [k, d?.[k] ?? SHARED[k]]))
+const SHARED_EVENTS = { ...SHARED, events: [] }
+const pick = (d, all) => Object.fromEntries(Object.keys(all).map((k) => [k, d?.[k] ?? all[k]]))
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 
 /** What this device changed since `base`, applied to what the server has now (`theirs`). */
 export function merge(base, mine, theirs) {
   const out = { ...theirs }
   for (const k of LISTS) {
+    if (!base[k]) continue
     const before = new Map(base[k].map((x) => [x.id, JSON.stringify(x)]))
     const here = new Map(mine[k].map((x) => [x.id, x]))
     const kept = theirs[k]
@@ -69,7 +72,7 @@ export function merge(base, mine, theirs) {
       .map((x) => (here.has(x.id) && JSON.stringify(here.get(x.id)) !== before.get(x.id) ? here.get(x.id) : x)) // changed here
     const ids = new Set(theirs[k].map((x) => x.id))
     const added = mine[k].filter((x) => !before.has(x.id) && !ids.has(x.id))
-    out[k] = k === 'reminders' ? [...kept, ...added].sort(byTime) : k === 'tasks' ? [...added, ...kept] : [...kept, ...added]
+    out[k] = k === 'events' ? [...kept, ...added].sort((a, b) => new Date(a.start) - new Date(b.start)) : k === 'reminders' ? [...kept, ...added].sort(byTime) : k === 'tasks' ? [...added, ...kept] : [...kept, ...added]
   }
   const lower = (list) => new Set(list.map((n) => n.toLowerCase()))
   const [before, here, there] = [lower(base.names), lower(mine.names), lower(theirs.names)]
@@ -91,10 +94,11 @@ function saveSoon(email) {
   timers.set(email, setTimeout(() => sync(email), 800))
 }
 
-/** Bring this device and the server to the same data (signed in with Google only). */
+/** Bring this device and the server to the same data (signed in only). */
 export function sync(email) {
-  const who = googleNow().profile?.email
+  const { account: who, calendar } = googleNow().profile ?? {}
   if (!who) return Promise.resolve()
+  const shared = (d) => pick(d, calendar ? SHARED : SHARED_EVENTS)
   if (syncing) {
     again = true
     return syncing
@@ -115,7 +119,8 @@ export function sync(email) {
         const theirs = shared(remote.data)
         applying = true
         try {
-          write(email, { ...read(email), ...theirs })
+          // (events that were kept in that person's account are theirs too)
+          write(email, revive({ ...read(email), ...(known.data?.events ? { events: [] } : {}), ...theirs }))
         } finally {
           applying = false
         }
@@ -145,7 +150,7 @@ export function sync(email) {
         if (!same(final, now)) {
           applying = true
           try {
-            write(email, { ...read(email), ...final })
+            write(email, revive({ ...read(email), ...final }))
           } finally {
             applying = false
           }
@@ -158,7 +163,9 @@ export function sync(email) {
         if (!same(final, merged)) again = true
         return
       }
-    } catch {
+    } catch (err) {
+      // With Google the calendar says so (see refreshEvents)
+      if (err.code === 'reconnect' && !calendar) forget('Sign in again to keep your data on every device.')
       // offline, or her session ended: this device keeps working and tries again shortly
     }
   })().finally(() => {
@@ -242,8 +249,9 @@ let moving = null
 export function moveToGoogle(email, { withReminders = false } = {}) {
   moving ??= (async () => {
     const notes = []
+    await sync(email) // first, so what another account left on this device is not carried over
     const g = googleNow()
-    if (!g.profile || !g.loaded) return notes
+    if (!g.profile?.calendar || !g.loaded) return notes
     const data = read(email)
     const { events, reminders } = toCarryOver(new Date(), data, g.events, { withReminders, me: data.myEmail || g.profile.email })
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -273,7 +281,7 @@ export default function useUserData(email) {
   const data = useSyncExternalStore(subscribe, () => read(email))
   const google = useGoogle()
   // Signed in: her data is brought over from the server, and kept up to date from here on
-  const who = google.profile?.email
+  const who = google.profile?.account
   useEffect(() => {
     if (!who) return
     watch(email)
@@ -306,11 +314,11 @@ export default function useUserData(email) {
   )
   const removeReminder = useCallback(
     (id) => {
-      // One that was going to be emailed, or to ring on an iPhone: that is cancelled too
+      // One that was going to be emailed, or to ring on a phone: that is cancelled too
       const old = read(email).reminders.find((r) => r.id === id)
       if (old?.emailId) cancelReminderEmail(old.emailId).catch(() => {})
       // One that is also on her Google Calendar: that event goes too
-      if (old?.eventId && google.profile) removeGoogleEvent(old.eventId)
+      if (old?.eventId && google.profile?.calendar) removeGoogleEvent(old.eventId)
       change((d) => ({ ...d, reminders: d.reminders.filter((r) => r.id !== id) }))
     },
     [change, email, google.profile]
@@ -350,7 +358,7 @@ export default function useUserData(email) {
   const clearAll = useCallback(() => write(email, EMPTY), [email])
 
   // Signed in with Google: the calendar is Google's, and her address is the one she signed in with
-  const calendar = google.profile
+  const calendar = google.profile?.calendar
     ? {
         events: google.events,
         addEvent: addGoogleEvent,
@@ -359,7 +367,7 @@ export default function useUserData(email) {
         refreshEvents,
         myEmail: data.myEmail || google.profile.email,
       }
-    : { addEvent, removeEvent }
+    : { addEvent, removeEvent, myEmail: data.myEmail || google.profile?.email || '' }
 
   return {
     ...data,

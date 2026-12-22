@@ -38,9 +38,9 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
   // A reminder that was put on her Google Calendar and whose event is not there any more (deleted in Google):
   // only said once her calendar has been read, and for days the app reads (the next four months)
   const far = toDateInput(addDays(now, 120))
-  const lost = (r) => Boolean(google?.profile && google.loaded && r.eventId && r.date <= far && !events.some((e) => e.id === r.eventId || String(e.id).startsWith(`${r.eventId}_`)))
+  const lost = (r) => Boolean(google?.profile?.calendar && google.loaded && r.eventId && r.date <= far && !events.some((e) => e.id === r.eventId || String(e.id).startsWith(`${r.eventId}_`)))
   const remLines = rems.map(
-    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by ${r.push ? 'notification' : 'email'} to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : r.push ? ' (rings as a notification on her iPhone)' : ''}${lost(r) ? ' (no longer on her Google Calendar: if she asks for this reminder again, do not say it is already set; delete_item this one and add_reminder it again)' : ''}`
+    (r, i) => `- ${remRefs[i]} ${formatDay(r.date, now)} ${clock(fromInputs(r.date, r.time))}: ${r.title}${r.detail ? ` (${r.detail})` : ''}${isRepeat(r.repeat) ? ` (repeats ${repeatLabel(r.repeat, r.date).replace(/^E/, 'e')})` : ''}${r.email ? ` (by ${r.push ? 'notification' : 'email'} to ${r.email}${r.emailId ? `, id ${r.emailId}` : ''})` : r.phone ? ` (by text to ${r.phone}${r.emailId ? `, id ${r.emailId}` : ''})` : r.push ? ' (rings as a notification on her phone)' : ''}${lost(r) ? ' (no longer on her Google Calendar: if she asks for this reminder again, do not say it is already set; delete_item this one and add_reminder it again)' : ''}`
   )
 
   const mems = memories.slice(-30)
@@ -101,9 +101,11 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
         ]
       : []),
     // Signed in with Google: the events below are her Google Calendar, and guests and video links work
-    google?.profile
+    google?.profile?.calendar
       ? `Google Calendar: connected${google.profile.email ? ` as ${google.profile.email}` : ''}. The events below are her Google Calendar. You can invite guests (add_event guests) and add a Google Meet link (add_event meet). A reminder she asks for is also put on her Google Calendar by itself (one emailed to somebody else has that person invited to it): never call add_event for it, and if she asks, yes, it is on her calendar. What she made before signing in was put on her Google Calendar when she signed in: if she asks you to put one of those there now and it is in the list below, say it is already on her Google Calendar and do not add it again.`
-      : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard. Reminders are only on her reminder list: if she asks whether one is on her Google Calendar, say no, and that once she signs in with Google on the Dashboard her reminders will go there too.',
+      : google?.profile
+        ? 'Google Calendar: not connected. She is signed in with Apple, so her events, tasks and reminders are kept in her account and are the same on all her devices, but nobody can be invited and there are no video links. Do not offer to connect Google by yourself; if she asks for Google Calendar, say it comes with signing in with Google instead of Apple, which is a separate account.'
+        : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard. Reminders are only on her reminder list: if she asks whether one is on her Google Calendar, say no, and that once she signs in with Google on the Dashboard her reminders will go there too.',
     'Only the items below exist. If a list is empty, say so plainly.',
     `All events:\n${eventLines.join('\n') || '- none'}`,
     `Open tasks:\n${taskLines.join('\n') || '- none'}`,
@@ -168,7 +170,7 @@ export function applyActions(actions = [], refs = {}, data) {
         const onCalendar = copy?.input.eventId ? { eventId: copy.input.eventId } : {}
         data.addReminder({ title: i.title, date: i.date, time: i.time, detail: i.note || '', ...repeat, ...byEmail, ...onCalendar })
         notes.push(
-          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · ${i.push ? 'notification' : 'email'} to ${i.email}` : i.phone ? ` · text to ${showPhone(i.phone)}` : ' · notification on your iPhone') : ''}${copy ? ' · on Google Calendar' : ''}`
+          `Reminder set · ${i.title}, ${repeat.repeat ? `${repeatLabel(i.repeat, i.date).toLowerCase()} at` : formatDay(i.date)} ${clock(fromInputs(i.date, i.time))}${i.emailId ? (i.email ? ` · ${i.push ? 'notification' : 'email'} to ${i.email}` : i.phone ? ` · text to ${showPhone(i.phone)}` : ' · notification on your phone') : ''}${copy ? ' · on Google Calendar' : ''}`
         )
       } else if (name === 'complete_task') {
         const id = refs[i.ref]

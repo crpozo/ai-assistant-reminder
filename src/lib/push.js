@@ -1,6 +1,6 @@
-// The iPhone app only: this phone gets her reminders as notifications, even with the app closed.
-// Signed in, the app asks for permission (iOS shows its question once) and gives the server the phone's token
-// from Apple; signing out takes it back. On the web nothing here runs.
+// The phone app only: this phone gets her reminders as notifications, even with the app closed.
+// Signed in, the app asks for permission (the phone shows its question once) and gives the server the phone's token
+// from Apple or Google; signing out takes it back. On the web nothing here runs.
 import { googleFetch, loadGoogleSession } from './api.js'
 
 const TOKEN_KEY = 'ceo-assistant:push-token'
@@ -8,7 +8,7 @@ const TOKEN_KEY = 'ceo-assistant:push-token'
 const plugin = () => (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins?.PushNotifications : undefined)
 
 let listening = false
-/** Signed in: register this phone. Also on every start, because Apple changes the token now and then. */
+/** Signed in: register this phone. Also on every start, because the token changes now and then. */
 export async function registerPush() {
   const push = plugin()
   if (!push) return
@@ -18,6 +18,9 @@ export async function registerPush() {
       await push.addListener('registration', ({ value }) => save(value))
       await push.addListener('registrationError', (err) => console.warn('No notifications on this phone', err?.error))
     }
+    // Android only: what its settings call these notifications, and that they pop up and ring
+    if (window.Capacitor.getPlatform() === 'android')
+      await push.createChannel({ id: 'reminders', name: 'Reminders', importance: 5, visibility: 0, vibration: true })
     let { receive } = await push.checkPermissions()
     if (receive.startsWith('prompt')) ({ receive } = await push.requestPermissions())
     if (receive === 'granted') await push.register() // the token arrives at the listener above

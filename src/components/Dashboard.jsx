@@ -3,7 +3,7 @@ import PhoneConsent from './PhoneConsent.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
 import { calendarCategories } from '../data/categories.js'
 import useUserData from '../lib/userData.js'
-import { signInWithGoogle } from '../lib/google.js'
+import { askSignIn } from '../lib/google.js'
 
 export default function Dashboard({ user }) {
   const data = useUserData(user?.email)
@@ -11,14 +11,14 @@ export default function Dashboard({ user }) {
 
   return (
     <section className="mx-auto flex max-w-[1600px] flex-col gap-6 px-4 py-6 sm:px-8 lg:py-8">
-      {/* Not signed in with Google: everything lives in this browser only, and she can sign in here */}
+      {/* Not signed in: everything lives in this browser only, and she can sign in here */}
       {(!google.profile || google.error) && (
         <p role="status" className="-mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-tone-400">
           {!google.profile && (
             <>
               <span>Everything is saved on this device only.</span>
-              <button type="button" onClick={signInWithGoogle} className="font-semibold text-accent hover:underline">
-                Sign in with Google to have it on your phone and your computer, with your Google Calendar
+              <button type="button" onClick={askSignIn} className="font-semibold text-accent hover:underline">
+                Sign in to have it on your phone and your computer
               </button>
             </>
           )}

@@ -1,7 +1,10 @@
-// Notifications on the iPhone (Apple Push Notification service), sent straight to Apple over HTTP/2.
+// Notifications on her phone: iPhones straight through Apple (APNs, over HTTP/2), Android phones through Google
+// (Firebase Cloud Messaging, the only way into an Android phone with the app closed).
 // The app registers each phone here (POST /devices) under the Google account signed in on it.
 // Apple's key is three SSM SecureString parameters, created by hand (see docs/ios.md):
 //   <PARAM_PREFIX>apns-key (the whole .p8 file), <PARAM_PREFIX>apns-key-id and <PARAM_PREFIX>apns-team-id
+// Google's is one more: <PARAM_PREFIX>fcm-service-account, the whole JSON key of a service account that may only
+// send messages (see docs/android.md). Whichever is missing, those phones get their reminders by email.
 import { createPrivateKey, type KeyObject, sign } from 'node:crypto'
 import { connect } from 'node:http2'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
@@ -15,10 +18,14 @@ const PREFIX = process.env.PARAM_PREFIX ?? '/ceo-assistant/'
 const TOPIC = process.env.APNS_TOPIC ?? 'com.heyreminders.app' // the app's bundle id
 // TestFlight and App Store installs live on the first; one run from Xcode only exists on the second
 const HOSTS = (process.env.APNS_HOSTS ?? 'https://api.push.apple.com,https://api.sandbox.push.apple.com').split(',')
+const FCM_HOST = process.env.FCM_HOST ?? 'https://fcm.googleapis.com'
 
 // ---------- Phones ----------
-/** A device token as Apple hands it out (hexadecimal; its length may change), or undefined. */
-export const deviceToken = (v: unknown): string | undefined => (typeof v === 'string' && /^[0-9a-f]{64,200}$/i.test(v) ? v.toLowerCase() : undefined)
+const isApple = (token: string) => /^[0-9a-f]{64,200}$/i.test(token)
+// Google's always have a colon, which Apple's never do
+const isAndroid = (token: string) => /^[\w-]{8,64}:[\w-]{64,400}$/.test(token)
+/** A phone's token as Apple (hexadecimal; its length may change) or Google hands it out, or undefined. */
+export const deviceToken = (v: unknown): string | undefined => (typeof v !== 'string' ? undefined : isApple(v) ? v.toLowerCase() : isAndroid(v) ? v : undefined)
 
 const get = async (pk: string, sk: string) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk, sk } }))).Item
 const drop = (pk: string, sk: string) => db.send(new DeleteCommand({ TableName: TABLE, Key: { pk, sk } }))
@@ -59,9 +66,13 @@ export async function removeDevices(userId: string): Promise<void> {
 export async function saveAddress(userId: string, email: string): Promise<void> {
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `EMAIL#${email.toLowerCase()}`, sk: 'USER', userId, updatedAt: new Date().toISOString() } }))
 }
-const accountOf = async (email: string) => (await get(`EMAIL#${email.toLowerCase()}`, 'USER'))?.userId as string | undefined
+export const accountOf = async (email: string) => (await get(`EMAIL#${email.toLowerCase()}`, 'USER'))?.userId as string | undefined
 
-const canReach = async (userId: string) => (await devicesOf(userId)).length > 0 && Boolean(await appleKey())
+async function canReach(userId: string): Promise<boolean> {
+  const devices = await devicesOf(userId)
+  const [apple, google] = await Promise.all([devices.some(isApple) && appleKey(), devices.some(isAndroid) && googleKey()])
+  return Boolean(apple || google)
+}
 
 /** Her own phone: who to notify and, should her phone be gone by then, the address to write to. Undefined: no phone. */
 export async function ownPush(userId: string): Promise<{ userId: string; to: string } | undefined> {
@@ -97,31 +108,36 @@ interface AppleKey {
   id: string
   team: string
 }
-let apple: { at: number; value: Promise<AppleKey | undefined> } | undefined
-/** Apple's key, or undefined while it is not set up (then nobody is promised a notification). */
-async function appleKey(): Promise<AppleKey | undefined> {
-  if (!apple) {
-    const names = ['apns-key', 'apns-key-id', 'apns-team-id'].map((n) => PREFIX + n)
-    const value = ssm
-      .send(new GetParametersCommand({ Names: names, WithDecryption: true }))
-      .then((r) => {
-        const [key, id, team] = names.map((n) => r.Parameters?.find((p) => p.Name === n)?.Value?.trim())
-        return key && id && team ? { key: createPrivateKey(key), id, team } : undefined
-      })
-      .catch((err) => {
-        console.warn('Apple key not usable', { name: (err as Error).name }) // never the message: it could quote the key
-        return undefined
-      })
-    apple = { at: Date.now(), value }
+/** A key kept in SSM: read once, looked for again a minute after it was missing, or when `reset` says it is no good. */
+function keptKey<T>(names: string[], make: (values: string[]) => T) {
+  let kept: { at: number; value: Promise<T | undefined> } | undefined
+  const read = async (): Promise<T | undefined> => {
+    if (!kept) {
+      const value = ssm
+        .send(new GetParametersCommand({ Names: names.map((n) => PREFIX + n), WithDecryption: true }))
+        .then((r) => {
+          const values = names.map((n) => r.Parameters?.find((p) => p.Name === PREFIX + n)?.Value?.trim() ?? '')
+          return values.every(Boolean) ? make(values) : undefined
+        })
+        .catch((err) => {
+          console.warn('Notification key not usable', { key: names[0], name: (err as Error).name }) // never the message: it could quote the key
+          return undefined
+        })
+      kept = { at: Date.now(), value }
+    }
+    const asked = kept
+    const found = await asked.value
+    if (!found && Date.now() - asked.at > 60_000 && kept === asked) {
+      kept = undefined // not there a minute ago: look again
+      return read()
+    }
+    return found
   }
-  const asked = apple
-  const found = await asked.value
-  if (!found && Date.now() - asked.at > 60_000 && apple === asked) {
-    apple = undefined // not there a minute ago: look again
-    return appleKey()
-  }
-  return found
+  return { read, reset: () => (kept = undefined) }
 }
+const apple = keptKey<AppleKey>(['apns-key', 'apns-key-id', 'apns-team-id'], ([key, id, team]) => ({ key: createPrivateKey(key), id, team }))
+/** Apple's key, or undefined while it is not set up (then nobody is promised a notification). */
+const appleKey = apple.read
 
 const b64 = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url')
 let jwt: { text: string; at: number; key: AppleKey } | undefined
@@ -171,10 +187,14 @@ async function post(host: string, tokens: string[], bearer: string, payload: str
   }
 }
 
-/** Shows it on all her phones. True when Apple took it for at least one. */
-async function notify(userId: string, alert: { title: string; body: string }): Promise<boolean> {
-  const [key, devices] = await Promise.all([appleKey(), devicesOf(userId)])
-  if (!key || !devices.length) return false
+interface Alert {
+  title: string
+  body: string
+}
+/** On these iPhones. True when Apple took it for at least one. */
+async function notifyApple(userId: string, devices: string[], alert: Alert): Promise<boolean> {
+  const key = devices.length ? await appleKey() : undefined
+  if (!key) return false
   const payload = JSON.stringify({ aps: { alert, sound: 'default' } })
   let left = devices
   let sent = false
@@ -186,10 +206,89 @@ async function notify(userId: string, alert: { title: string; body: string }): P
     await Promise.all(answers.filter((a) => a.status === 410).map((a) => removeDevice(userId, a.token).catch(() => {})))
     const refused = answers.filter((a) => a.status !== 200 && a.status !== 410)
     if (refused.length) console.warn('Apple did not take a notification', { host, answers: refused.map(({ status, reason }) => ({ status, reason })) })
-    if (refused.some((a) => a.status === 403)) apple = undefined // the key was replaced: read it again next time
+    if (refused.some((a) => a.status === 403)) apple.reset() // the key was replaced: read it again next time
     left = refused.filter((a) => a.reason === 'BadDeviceToken').map((a) => a.token) // from Apple's other server
   }
   return sent
+}
+
+// ---------- Google (Android) ----------
+interface GoogleKey {
+  key: KeyObject
+  email: string
+  project: string
+  tokenUrl: string
+}
+const google = keptKey<GoogleKey>(['fcm-service-account'], ([text]) => {
+  const j = JSON.parse(text) as { private_key: string; client_email: string; project_id: string; token_uri?: string }
+  return { key: createPrivateKey(j.private_key), email: j.client_email, project: j.project_id, tokenUrl: j.token_uri ?? 'https://oauth2.googleapis.com/token' }
+})
+/** Google's key, or undefined while Android is not set up. */
+const googleKey = google.read
+
+let pass: { token: string; until: number; key: GoogleKey } | undefined
+/** What lets us send through Google: an hour each, reused meanwhile. */
+async function googlePass(key: GoogleKey): Promise<string> {
+  if (pass && pass.key === key && pass.until > Date.now()) return pass.token
+  const now = Math.floor(Date.now() / 1000)
+  const body = `${b64({ alg: 'RS256', typ: 'JWT' })}.${b64({ iss: key.email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: key.tokenUrl, iat: now, exp: now + 3600 })}`
+  const assertion = `${body}.${sign('sha256', Buffer.from(body), key.key).toString('base64url')}`
+  const res = await fetch(key.tokenUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
+    signal: AbortSignal.timeout(5000),
+  })
+  const data = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number }
+  if (!res.ok || !data.access_token) {
+    google.reset() // the key was replaced: read it again next time
+    throw new Error(`Google refused the notification key (${res.status})`)
+  }
+  pass = { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000, key }
+  return data.access_token
+}
+
+/** On these Android phones. True when Google took it for at least one. */
+async function notifyAndroid(userId: string, devices: string[], alert: Alert): Promise<boolean> {
+  const key = devices.length ? await googleKey() : undefined
+  if (!key) return false
+  try {
+    const bearer = await googlePass(key)
+    const sent = await Promise.all(
+      devices.map(async (token) => {
+        try {
+          const res = await fetch(`${FCM_HOST}/v1/projects/${key.project}/messages:send`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+            // High: rings with the phone asleep. A phone that is off gets it when it comes back, for a day.
+            // The channel is made by the app (src/lib/push.js)
+            body: JSON.stringify({ message: { token, notification: alert, android: { priority: 'high', ttl: '86400s', notification: { channel_id: 'reminders', sound: 'default' } } } }),
+            signal: AbortSignal.timeout(6000),
+          })
+          if (res.ok) return true
+          const text = await res.text()
+          const reason = /"errorCode"\s*:\s*"(\w+)"/.exec(text)?.[1] ?? ''
+          if (reason === 'UNREGISTERED') await removeDevice(userId, token).catch(() => {}) // the app is gone from that phone
+          else console.warn('Google did not take a notification', { status: res.status, reason })
+          if (res.status === 401) pass = undefined
+        } catch (err) {
+          console.warn('Google did not answer', { name: (err as Error).name })
+        }
+        return false
+      })
+    )
+    return sent.some(Boolean)
+  } catch (err) {
+    console.warn('No notification through Google', { message: (err as Error).message })
+    return false
+  }
+}
+
+/** Shows it on all her phones. True when it was taken for at least one. */
+async function notify(userId: string, alert: Alert): Promise<boolean> {
+  const devices = await devicesOf(userId)
+  const sent = await Promise.all([notifyApple(userId, devices.filter(isApple), alert), notifyAndroid(userId, devices.filter(isAndroid), alert)])
+  return sent.some(Boolean)
 }
 
 /** A reminder's time has come: on the phone of `userId`. False when it did not get there (it goes by email then). */

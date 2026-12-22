@@ -5,6 +5,7 @@
 //   npx tsx scripts/test-google.ts          sign-in, calendar and sync checks (no AWS, no cost)
 //   npx tsx scripts/test-google.ts talk     …plus a conversation with the real model (needs AWS
 //                                            credentials that can use the AI role in config.local.json)
+import { generateKeyPairSync, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
@@ -53,9 +54,15 @@ const k = (key: { pk: string; sk: string }) => `${key.pk}|${key.sk}`
     ? { CiphertextBlob: Buffer.from(`sealed:${Buffer.from(cmd.input.Plaintext).toString('utf8')}`) }
     : { Plaintext: Buffer.from(Buffer.from(cmd.input.CiphertextBlob).toString('utf8').replace(/^sealed:/, '')) }
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const appleKeys = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+const appleParams: Record<string, string> = {}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 ;(SSMClient.prototype as any).send = async (cmd: any) => ({
-  Parameters: (cmd.input.Names as string[]).map((Name) => ({ Name, Value: Name.endsWith('id') ? 'fake-client-id' : 'fake-client-secret' })),
+  Parameters: (cmd.input.Names as string[])
+    .map((Name) => ({ Name, Value: /google-client/.test(Name) ? (Name.endsWith('id') ? 'fake-client-id' : 'fake-client-secret') : appleParams[Name.split('/').pop() as string] }))
+    .filter((p) => p.Value),
 })
+const apple = { who: {} as Record<string, unknown>, signedWell: false }
 
 // ---------- Fake Google: OAuth and Calendar ----------
 interface FakeEvent {
@@ -104,6 +111,14 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     }
     if (google.revoked || p.get('refresh_token') !== 'refresh-1') return reply(400, { error: 'invalid_grant' })
     return reply(200, { access_token: `access-${++google.seq}`, expires_in: 3600 })
+  }
+  if (url.host === 'appleid.apple.com' && url.pathname === '/auth/token') {
+    const p = new URLSearchParams(String(init?.body))
+    const [head, claims, sig] = (p.get('client_secret') ?? '').split('.')
+    const c = JSON.parse(Buffer.from(claims, 'base64url').toString())
+    apple.signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), { key: appleKeys.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')) && c.iss === 'TEAM' && c.sub === 'web.test' && JSON.parse(Buffer.from(head, 'base64url').toString()).kid === 'KID'
+    if (p.get('code') !== 'apple-code') return reply(400, { error: 'invalid_grant' })
+    return reply(200, { id_token: `x.${Buffer.from(JSON.stringify(apple.who)).toString('base64url')}.y` })
   }
   if (url.host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
     google.revoked = true
@@ -168,13 +183,14 @@ async function main() {
   }
 
   // One call to the API, as API Gateway would hand it over
-  const api = async (routeKey: string, o: { token?: string; query?: Record<string, string>; body?: unknown; id?: string } = {}) => {
+  const api = async (routeKey: string, o: { token?: string; query?: Record<string, string>; body?: unknown; form?: Record<string, string>; id?: string } = {}) => {
     const res = (await handler({
       routeKey,
       headers: o.token ? { authorization: `Bearer ${o.token}` } : {},
       queryStringParameters: o.query,
       pathParameters: o.id ? { id: o.id } : undefined,
-      body: o.body ? JSON.stringify(o.body) : undefined,
+      body: o.form ? Buffer.from(new URLSearchParams(o.form).toString()).toString('base64') : o.body ? JSON.stringify(o.body) : undefined,
+      isBase64Encoded: Boolean(o.form),
       requestContext: { domainName: 'api.test' },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any)) as { statusCode: number; headers?: Record<string, string>; body?: string }
@@ -304,6 +320,38 @@ async function main() {
     const off = await say('Schedule a call with Ana tomorrow at nine and send her the invitation.', { signedIn: false })
     ok(!off.actions.some((a) => Array.isArray(a.input.guests)) && !google.calls.some((c) => !c.startsWith('GET')), 'not signed in with Google: no invitation is sent or claimed')
   }
+
+  // ---------- Apple ----------
+  section('Sign in with Apple')
+  const from = { origin: ORIGIN, nonce }
+  ok((await api('GET /health', { query: { apple: '1' } })).data.apple === false && (await api('GET /apple/start', { query: from })).status === 503, 'not offered until its key is there')
+  Object.assign(appleParams, { 'apple-service-id': 'web.test', 'apple-signin-key': appleKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }), 'apple-signin-key-id': 'KID', 'apns-team-id': 'TEAM' })
+  ok((await api('GET /health', { query: { apple: '1' } })).data.apple === true, 'offered once it is')
+  ok((await api('GET /apple/start', { query: { ...from, origin: 'https://evil.example' } })).status === 400, 'a site that is not the app cannot start a sign-in')
+  const page = new URL((await api('GET /apple/start', { query: from })).location ?? 'http://x')
+  const astate = page.searchParams.get('state') ?? ''
+  ok(page.host === 'appleid.apple.com' && page.searchParams.get('response_mode') === 'form_post' && page.searchParams.get('redirect_uri') === 'https://api.test/apple/callback', 'start sends her to Apple')
+  ok((await api('POST /apple/callback', { form: { code: 'apple-code', state: `${astate}x` } })).status === 400, 'a forged state is refused')
+  ok((await api('POST /apple/callback', { form: { error: 'user_cancelled_authorize', state: astate } })).location?.includes('google_error=denied'), 'cancelling returns her with a message')
+  ok((await api('POST /apple/callback', { form: { code: 'wrong', state: astate } })).location?.includes('google_error=apple'), 'a code Apple refuses signs nobody in')
+  apple.who = { sub: 'mal.1', aud: 'another.app', email: 'x@example.com', email_verified: true }
+  ok((await api('POST /apple/callback', { form: { code: 'apple-code', state: astate } })).location?.includes('google_error=apple'), "another app's answer signs nobody in")
+  apple.who = { sub: '001.abc', aud: 'web.test', email: 'ceo@example.com', email_verified: 'true' }
+  table.set('EMAIL#ceo@example.com|USER', { userId: 'g-1234567890' })
+  const appleIn = async (form = {}) => {
+    const r = await api('POST /apple/callback', { form: { code: 'apple-code', state: astate, ...form } })
+    return { ...r, session: (await api('POST /google/session', { body: { code: new URL(r.location ?? 'http://x').searchParams.get('google_code') } })).data }
+  }
+  let ap = await appleIn({ user: JSON.stringify({ name: { firstName: 'Paula', lastName: 'Example' } }) })
+  ok(ap.status === 303 && ap.location?.startsWith(ORIGIN) && apple.signedWell, 'back to the app with a one-time code; signed as Apple wants')
+  ok(ap.session.provider === 'apple' && ap.session.name === 'Paula Example' && ap.session.email === 'ceo@example.com', 'the code becomes a session')
+  ap = await appleIn()
+  ok(ap.session.name === 'Paula Example', 'her name is kept (Apple says it only once)')
+  ok(table.get('EMAIL#ceo@example.com|USER')?.userId === 'g-1234567890', 'an address of a Google account stays with it')
+  ok((await api('POST /data', { token: ap.session.token, body: { base: 0, data: { tasks: [], events: [] } } })).status === 200 && !table.has('USER#g-1234567890|DATA'), 'her data is kept in her own account')
+  ok((await api('GET /calendar/events', { token: ap.session.token, query: { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() } })).status === 401, "and she sees nobody's Google Calendar")
+  const viaApp = new URL((await api('GET /apple/start', { query: { ...from, app: '1' } })).location ?? 'http://x').searchParams.get('state') ?? ''
+  ok((await api('POST /apple/callback', { form: { code: 'apple-code', state: viaApp } })).location?.startsWith('heyreminders://signin?'), 'the phone app is handed the result through its link')
 
   // ---------- 5. She removes the app's access in her Google account ----------
   section('5. Access removed')

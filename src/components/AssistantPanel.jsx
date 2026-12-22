@@ -344,7 +344,7 @@ export default function AssistantPanel({ user, active = true }) {
   }, [])
 
   // Signed in with Google: what she made on this device before goes to her Google Calendar
-  const googleOn = Boolean(data.google?.profile && data.google.loaded)
+  const googleOn = Boolean(data.google?.profile?.calendar && data.google.loaded)
   useEffect(() => {
     if (!googleOn) return
     moveToGoogle(userRef.current?.email, { withReminders: data.google.fresh }).then((notes) => {
@@ -537,7 +537,7 @@ export default function AssistantPanel({ user, active = true }) {
 
       try {
         // Signed in with Google: the Google event behind each [e1] ref, so the server changes that one
-        const eventIds = dataRef.current.google?.profile ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined
+        const eventIds = dataRef.current.google?.profile?.calendar ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined
         const res = await askAssistant({
           message: text.slice(0, 2000),
           context: (draftContext(draftRef.current) + ctx.text).slice(0, 24900),

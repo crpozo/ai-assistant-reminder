@@ -21,7 +21,7 @@ const KEY_ID = process.env.GOOGLE_KEY_ARN
 const PREFIX = process.env.PARAM_PREFIX ?? '/ceo-assistant/'
 // Where the web app runs: sign-in only ever sends her back to one of these
 const ORIGINS = (process.env.WEB_ORIGINS ?? '').split(',').filter(Boolean)
-// Where the iPhone app is handed a finished sign-in (see ios/App/App/Info.plist)
+// Where the phone app is handed a finished sign-in (see ios/App/App/Info.plist)
 const APP_LINK = 'heyreminders://signin'
 
 // Phase 1: who she is, and her calendar events. Gmail, Contacts and Tasks come later.
@@ -48,12 +48,12 @@ export class GoogleError extends Error {
   }
 }
 
-const json = (statusCode: number, body?: unknown): APIGatewayProxyResultV2 => ({
+export const json = (statusCode: number, body?: unknown): APIGatewayProxyResultV2 => ({
   statusCode,
   headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   body: body === undefined ? '' : JSON.stringify(body),
 })
-const redirect = (location: string): APIGatewayProxyResultV2 => ({ statusCode: 302, headers: { location, 'cache-control': 'no-store' }, body: '' })
+export const redirect = (location: string, statusCode = 302): APIGatewayProxyResultV2 => ({ statusCode, headers: { location, 'cache-control': 'no-store' }, body: '' })
 
 const b64 = (b: Buffer | string) => Buffer.from(b).toString('base64url')
 const sha = (s: string) => createHash('sha256').update(s).digest('hex')
@@ -81,12 +81,19 @@ const oauthClient = () =>
 const redirectUri = (event: APIGatewayProxyEventV2) =>
   process.env.SIGN_IN_DOMAIN ? `https://${process.env.SIGN_IN_DOMAIN}/google/callback/` : `https://${event.requestContext.domainName}/google/callback`
 
-// The state that travels through Google and back: where to return her, signed so it can't be forged
-function signState(payload: object, secret: string): string {
+// The state that travels through Google (or Apple) and back: where to return her, signed so it can't be forged
+interface State {
+  o: string // origin
+  n: string // the app's nonce
+  t: number // good until
+  a?: number // back to the phone app
+}
+export const stateSecret = () => oauthClient().then((c) => c.secret)
+export function signState(payload: object, secret: string): string {
   const body = b64(JSON.stringify(payload))
   return `${body}.${b64(createHmac('sha256', secret).update(body).digest())}`
 }
-function readState(state: string, secret: string): { o: string; n: string; t: number; a?: number } | undefined {
+export function readState(state: string, secret: string): State | undefined {
   const [body, mac] = state.split('.')
   if (!body || !mac) return undefined
   const want = createHmac('sha256', secret).update(body).digest()
@@ -131,14 +138,23 @@ async function tokenRequest(params: Record<string, string>) {
 }
 
 // ---------- Sign-in ----------
-/** GET /google/start?origin=…&nonce=… → Google's consent page. */
-async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+/** What the app asks for when it starts a sign-in; undefined when it is not a request of ours. */
+export function startRequest(event: APIGatewayProxyEventV2): State | undefined {
   const origin = event.queryStringParameters?.origin ?? ''
   const nonce = event.queryStringParameters?.nonce ?? ''
-  // The iPhone app signs in through the phone's browser (Google refuses to show its page inside an app) and is
+  // The phone app signs in through the phone's browser (Google refuses to show its page inside an app) and is
   // handed the result back through its own link
   const app = event.queryStringParameters?.app === '1'
-  if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return json(400, { error: 'Bad sign-in request' })
+  if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return undefined
+  return { o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}) }
+}
+/** Where she goes back to with the result: the web app, or the phone app through its own link. */
+export const returnTo = (state: State, params: Record<string, string>) => `${state.a ? APP_LINK : `${state.o}/`}?${new URLSearchParams({ ...params, nonce: state.n })}`
+
+/** GET /google/start?origin=…&nonce=… → Google's consent page. */
+async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const state = startRequest(event)
+  if (!state) return json(400, { error: 'Bad sign-in request' })
   const { id, secret } = await oauthClient()
   const query = new URLSearchParams({
     client_id: id,
@@ -148,7 +164,7 @@ async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResu
     access_type: 'offline', // a refresh token, so her calendar works without her signing in each hour
     prompt: 'consent', // …which Google only hands out when it asks for consent
     include_granted_scopes: 'true',
-    state: signState({ o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}) }, secret),
+    state: signState(state, secret),
   })
   return redirect(`https://accounts.google.com/o/oauth2/v2/auth?${query}`)
 }
@@ -159,7 +175,7 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   const { secret } = await oauthClient()
   const state = readState(q.state ?? '', secret)
   if (!state) return json(400, { error: 'Sign-in expired. Go back to the app and try again.' })
-  const back = (params: Record<string, string>) => redirect(`${state.a ? APP_LINK : `${state.o}/`}?${new URLSearchParams({ ...params, nonce: state.n })}`)
+  const back = (params: Record<string, string>) => redirect(returnTo(state, params))
   if (!q.code) return back({ google_error: q.error === 'access_denied' ? 'denied' : 'failed' })
 
   const { ok, data } = await tokenRequest({ code: q.code, grant_type: 'authorization_code', redirect_uri: redirectUri(event) })
@@ -185,11 +201,17 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   // So a reminder somebody sets for this address finds her phone (see push.ts); only an address Google checked is hers
   if (who.email && who.email_verified) await saveAddress(userId, who.email)
   if (data.access_token) access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
-  // A one-time code, good for two minutes, that the app swaps for its session (a session token never rides in a URL)
+  return back({ google_code: await loginCode(userId) })
+}
+
+/** A one-time code, good for two minutes, that the app swaps for its session (a session token never rides in a URL). */
+export async function loginCode(userId: string): Promise<string> {
   const code = b64(randomBytes(32))
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, ttl: seconds() + 120 } }))
-  return back({ google_code: code })
+  return code
 }
+/** Signed in with Google, so there is a calendar (with Apple there is none). */
+export const hasCalendar = (userId: string) => userId.startsWith('g-')
 
 /** POST /google/session { code } → { token, email, name }: the app's session on this device. */
 async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
@@ -202,7 +224,7 @@ async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyRe
   if (!profile.Item) return json(401, { error: 'Sign-in expired. Try again.' })
   const token = b64(randomBytes(32))
   await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `SESSION#${sha(token)}`, sk: 'SESSION', userId, ttl: seconds() + SESSION_DAYS * 86400 } }))
-  return json(200, { token, email: profile.Item.email, name: profile.Item.name })
+  return json(200, { token, email: profile.Item.email, name: profile.Item.name, provider: profile.Item.provider })
 }
 
 const bearer = (event: APIGatewayProxyEventV2) => /^Bearer ([\w-]{20,100})$/.exec(event.headers?.authorization ?? '')?.[1]
@@ -595,7 +617,7 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
         return json(409, { data: d.Item ? JSON.parse(d.Item.data as string) : null, version: (d.Item?.version as number) ?? 0 })
       }
     }
-    // The iPhone app: this phone gets her reminders as notifications, until she signs out on it
+    // The phone app: this phone gets her reminders as notifications, until she signs out on it
     if (route === 'POST /devices' || route === 'DELETE /devices') {
       const token = deviceToken(body(event).token)
       if (!token) return json(400, { error: 'Bad device token' })

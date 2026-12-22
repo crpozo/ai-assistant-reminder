@@ -226,10 +226,12 @@ export class CeoAssistantStack extends cdk.Stack {
     httpApi.addRoutes({ path: '/google/callback', methods: [apigw.HttpMethod.GET], integration })
     httpApi.addRoutes({ path: '/google/session', methods: [apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/google/signout', methods: [apigw.HttpMethod.POST], integration })
+    httpApi.addRoutes({ path: '/apple/start', methods: [apigw.HttpMethod.GET], integration })
+    httpApi.addRoutes({ path: '/apple/callback', methods: [apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/me', methods: [apigw.HttpMethod.GET], integration })
     // Her tasks, reminders, names and notes, the same on every device (kept per Google account)
     httpApi.addRoutes({ path: '/data', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration })
-    // The iPhones that get her reminders as notifications
+    // The phones that get her reminders as notifications
     httpApi.addRoutes({ path: '/devices', methods: [apigw.HttpMethod.POST, apigw.HttpMethod.DELETE], integration })
     httpApi.addRoutes({ path: '/calendar/events', methods: [apigw.HttpMethod.GET, apigw.HttpMethod.POST], integration })
     httpApi.addRoutes({ path: '/calendar/events/{id}', methods: [apigw.HttpMethod.DELETE], integration })

@@ -2,6 +2,7 @@
 # on a phone. Run by hand (Actions > Android > Run workflow) it builds the signed version for Google Play,
 # to upload in Play Console. That needs two repository secrets (see docs/android.md):
 #   ANDROID_KEYSTORE_BASE64 (the upload key, alias "upload") and ANDROID_KEYSTORE_PASSWORD.
+# Every build needs a third one, GOOGLE_SERVICES_JSON: which Firebase project its notifications come from.
 name: Android
 
 on:
@@ -46,6 +47,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx cap sync android
+      # Without it the app would close by itself when it asks for notifications, so there is no build without it
+      - name: Firebase settings
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          jq -e '.client[].client_info.android_client_info | select(.package_name == "com.heyreminders.app")' android/app/google-services.json > /dev/null \
+            || { echo "::error::GOOGLE_SERVICES_JSON is missing or is for another app. See docs/android.md."; exit 1; }
 
       - name: Build the test version
         if: github.event_name == 'push'

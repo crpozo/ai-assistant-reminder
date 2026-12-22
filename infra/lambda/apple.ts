@@ -1,0 +1,125 @@
+// Sign in with Apple: the same account and session as Google sign-in (google.ts), without a calendar.
+// Her tasks, reminders, names and notes are kept per account; events stay on her device.
+// The settings are SSM SecureString parameters, created by hand (see docs/ios.md):
+//   <PARAM_PREFIX>apple-service-id, <PARAM_PREFIX>apple-signin-key (the whole .p8), <PARAM_PREFIX>apple-signin-key-id
+//   and <PARAM_PREFIX>apns-team-id (the same team as the notifications)
+import { createPrivateKey, type KeyObject, sign } from 'node:crypto'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, PutCommand } from '@aws-sdk/lib-dynamodb'
+import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
+import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
+import { json, loginCode, readState, redirect, returnTo, signState, startRequest, stateSecret } from './google'
+import { accountOf, saveAddress } from './push'
+
+const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
+const ssm = new SSMClient({})
+const TABLE = process.env.TABLE_NAME as string
+const PREFIX = process.env.PARAM_PREFIX ?? '/ceo-assistant/'
+const APPLE = process.env.APPLE_ID_HOST ?? 'https://appleid.apple.com'
+
+interface Settings {
+  service: string
+  key: KeyObject
+  keyId: string
+  team: string
+}
+let settings: Promise<Settings> | undefined
+const appleSettings = () =>
+  (settings ??= ssm
+    .send(new GetParametersCommand({ Names: ['apple-service-id', 'apple-signin-key', 'apple-signin-key-id', 'apns-team-id'].map((n) => PREFIX + n), WithDecryption: true }))
+    .then((r) => {
+      const [service, key, keyId, team] = ['apple-service-id', 'apple-signin-key', 'apple-signin-key-id', 'apns-team-id'].map((n) => r.Parameters?.find((p) => p.Name === PREFIX + n)?.Value?.trim())
+      if (!service || !key || !keyId || !team) throw new Error('not set up')
+      return { service, key: createPrivateKey(key), keyId, team }
+    })
+    .catch((err) => {
+      settings = undefined // try SSM again next time
+      throw new Error(`Apple sign-in settings not usable (${(err as Error).name})`) // never the message: it could quote the key
+    }))
+
+/** Can people sign in with Apple yet? (the app only offers it then) */
+export const appleReady = () => appleSettings().then(() => true, () => false)
+
+const b64 = (v: object) => Buffer.from(JSON.stringify(v)).toString('base64url')
+/** What proves to Apple it is us, instead of a fixed password: signed for this one request. */
+function clientSecret(s: Settings): string {
+  const now = Math.floor(Date.now() / 1000)
+  const text = `${b64({ alg: 'ES256', kid: s.keyId })}.${b64({ iss: s.team, iat: now, exp: now + 300, aud: 'https://appleid.apple.com', sub: s.service })}`
+  return `${text}.${sign('sha256', Buffer.from(text), { key: s.key, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`
+}
+
+// Apple posts its answer, so it comes to the API itself (the web app is only files)
+const redirectUri = (event: APIGatewayProxyEventV2) => `https://${event.requestContext.domainName}/apple/callback`
+
+/** GET /apple/start?origin=…&nonce=… → Apple's sign-in page. */
+async function start(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const state = startRequest(event)
+  if (!state) return json(400, { error: 'Bad sign-in request' })
+  const query = new URLSearchParams({
+    client_id: (await appleSettings()).service,
+    redirect_uri: redirectUri(event),
+    response_type: 'code',
+    response_mode: 'form_post', // the only way Apple gives the name and address
+    scope: 'name email',
+    state: signState(state, await stateSecret()),
+  })
+  return redirect(`${APPLE}/auth/authorize?${query}`)
+}
+
+/** POST /apple/callback: Apple's answer; she goes back to the app with a one-time code, as with Google. */
+async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const form = new URLSearchParams(event.isBase64Encoded ? Buffer.from(event.body ?? '', 'base64').toString('utf8') : (event.body ?? ''))
+  const state = readState(form.get('state') ?? '', await stateSecret())
+  if (!state) return json(400, { error: 'Sign-in expired. Go back to the app and try again.' })
+  // 303: Apple posted here, but the app is opened with a plain visit
+  const back = (params: Record<string, string>) => redirect(returnTo(state, params), 303)
+  const code = form.get('code')
+  if (!code) return back({ google_error: form.get('error') === 'user_cancelled_authorize' ? 'denied' : 'apple' })
+
+  const s = await appleSettings()
+  const res = await fetch(`${APPLE}/auth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: s.service, client_secret: clientSecret(s), code, grant_type: 'authorization_code', redirect_uri: redirectUri(event) }),
+    signal: AbortSignal.timeout(8000),
+  })
+  const data = (await res.json().catch(() => ({}))) as { id_token?: string; error?: string }
+  if (!res.ok || !data.id_token) {
+    console.warn('Apple code exchange failed', { error: data.error })
+    return back({ google_error: 'apple' })
+  }
+  // The id token came straight from Apple over TLS, so its payload is read as is
+  const who = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8')) as { sub?: string; aud?: string; email?: string; email_verified?: boolean | string }
+  if (!who.sub || who.aud !== s.service) return back({ google_error: 'apple' })
+  const userId = `a-${who.sub}`
+  const key = { pk: `USER#${userId}`, sk: 'GOOGLE' }
+  const old = (await db.send(new GetCommand({ TableName: TABLE, Key: key }))).Item
+  const email = who.email ?? (old?.email as string | undefined)
+  if (!email) return back({ google_error: 'apple' }) // her data is kept under her address
+  // Apple says her name only the first time she signs in
+  await db.send(new PutCommand({ TableName: TABLE, Item: { ...key, provider: 'apple', email, name: nameIn(form.get('user')) ?? old?.name, updatedAt: new Date().toISOString() } }))
+  // An address that already leads to somebody's Google account stays with it
+  if (who.email && String(who.email_verified) === 'true' && !(await accountOf(who.email))) await saveAddress(userId, who.email)
+  return back({ google_code: await loginCode(userId) })
+}
+
+function nameIn(user: string | null): string | undefined {
+  try {
+    const { firstName, lastName } = (JSON.parse(user ?? '') as { name?: { firstName?: unknown; lastName?: unknown } }).name ?? {}
+    return [firstName, lastName].filter((n) => typeof n === 'string').join(' ').trim().slice(0, 100) || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The Apple routes of the API; undefined when the route is not one of them. */
+export async function appleRoute(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2 | undefined> {
+  try {
+    if (event.routeKey === 'GET /apple/start') return await start(event)
+    if (event.routeKey === 'POST /apple/callback') return await callback(event)
+    return undefined
+  } catch (err) {
+    console.error('Apple sign-in failed', { route: event.routeKey, message: (err as Error).message })
+    return json(503, { error: 'Apple sign-in is not available right now. Go back to the app and try again.' })
+  }
+}

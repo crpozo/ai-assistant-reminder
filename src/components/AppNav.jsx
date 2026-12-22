@@ -1,7 +1,7 @@
 import ThemeToggle from './ThemeToggle.jsx'
 import { GridIcon, SparkIcon } from './Icons.jsx'
 import { initials } from '../lib/user.js'
-import useGoogle, { signInWithGoogle, signOutOfGoogle } from '../lib/google.js'
+import useGoogle, { askSignIn, signOutOfGoogle } from '../lib/google.js'
 
 const TABS = [
   { id: 'assistant', label: 'Assistant', Icon: SparkIcon },
@@ -50,19 +50,13 @@ export default function AppNav({ route, onNavigate, user }) {
             </span>
             <span className="hidden max-w-44 truncate text-sm text-tone-200 xl:block">{who?.name}</span>
           </span>
-          {/* Google account: her calendar is the same on every device once she signs in */}
+          {/* Her account: her data is the same on every device once she signs in */}
           <button
             type="button"
-            onClick={() => (profile ? signOutOfGoogle() : signInWithGoogle())}
+            onClick={() => (profile ? signOutOfGoogle() : askSignIn())}
             className="h-10 rounded-full border border-fg/10 bg-fg/[0.03] px-3 text-sm font-medium whitespace-nowrap text-tone-200 transition-ui hover:border-cyan-400/50 hover:text-fg sm:px-4"
           >
-            {profile ? (
-              'Sign out'
-            ) : (
-              <>
-                Sign in<span className="hidden sm:inline"> with Google</span>
-              </>
-            )}
+            {profile ? 'Sign out' : 'Sign in'}
           </button>
         </div>
       </div>

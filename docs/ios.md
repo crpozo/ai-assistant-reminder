@@ -85,6 +85,26 @@ los toma solo, en un minuto o poco más.
 Qué probar: recordatorio propio a dos minutos con la app cerrada; para un familiar que tiene la app y a quien lo envía en
 sus contactos (notificación); para alguien sin la app (correo); y borrar uno antes de su hora (no llega nada).
 
+## Entrar con Apple
+
+Va por la web, igual que Google, así que sirve en la página, en iPhone y en Android (`infra/lambda/apple.ts`). Quien entra
+con Apple tiene sus datos en su cuenta, incluidos los eventos, pero no Google Calendar. La misma dirección en Google y en
+Apple son dos cuentas distintas. El botón aparece solo cuando el servidor tiene los datos de abajo
+(`/health?apple=1` responde `"apple": true`).
+
+En Apple Developer, una vez:
+
+1. Identifiers > `com.heyreminders.app` > activar **Sign in with Apple**.
+2. Identifiers > nuevo **Services ID** `com.heyreminders.web`. En Sign in with Apple > Configure: App ID principal
+   `com.heyreminders.app`, dominio = el de la API (sin `https://`) y Return URL = `https://<dominio de la API>/apple/callback`.
+3. Keys > nueva clave con **Sign in with Apple** para ese App ID. El `.p8` se descarga una sola vez.
+4. En SSM (us-east-2, SecureString): `/ceo-assistant/apple-service-id`, `/ceo-assistant/apple-signin-key` (el `.p8`
+   completo) y `/ceo-assistant/apple-signin-key-id`. El Team ID es el mismo de las notificaciones.
+5. Services > Sign in with Apple for Email Communication: registrar el dominio del remitente. Sin esto, los correos a quien
+   eligió "Ocultar mi correo" no llegan.
+
+Probado solo contra un Apple simulado (`npm run test:google` en `infra/`).
+
 ## TestFlight sin Mac
 
 El flujo `.github/workflows/ios-testflight.yml` compila en una Mac de GitHub, firma con el certificado que guarda Apple,

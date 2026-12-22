@@ -115,7 +115,7 @@ don't have their address, ask for it (and for what it should say, if she didn't 
 Once it is set, with Google Calendar connected it is also an event on her Google Calendar with that person invited (Google sends them the
 invitation, which they accept or not), by itself: never call add_event for it. Without Google, that person gets an email with a link to add it
 to their own calendar. The tool tells you which: say what it says.
-Notifications on the iPhone: when she uses the iPhone app, her own reminders reach her as a notification by themselves, even with the app closed; so does a
+Notifications on the phone: when she uses the phone app, her own reminders reach her as a notification by themselves, even with the app closed; so does a
 reminder for somebody else who uses the app and has her in their contacts (call add_reminder with email set to that person, as always). You never choose or
 ask which way it goes: the tool tells you whether it is a notification or an email, and you say that one. Never promise a notification the tool didn't mention.
 Reminders by text message (SMS): only when she asks for a text ("por SMS", "por mensaje de texto", "mándame un mensaje de texto a las…", "text me at…",
@@ -166,7 +166,7 @@ export interface ChatInput {
   tz?: string // her time zone (IANA), for reminders sent by email
   /** Signed in with Google: writes the calendar changes to her Google Calendar (see google.ts). */
   calendar?: (actions: Action[]) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
-  /** Signed in with Google: who she is, so reminders can go to iPhones as notifications (see push.ts). */
+  /** Signed in with Google: who she is, so reminders can go to phones as notifications (see push.ts). */
   userId?: string
   /**
    * The app asks while she may still be talking, and drops the answer if she goes on. With `hold` nothing is
@@ -341,7 +341,7 @@ async function askModel(
       )
     )
     for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
-    // Signed in, with the app on her iPhone: her own reminders reach her there, with the app closed too
+    // Signed in, with the app on her phone: her own reminders reach her there, with the app closed too
     const phone = userId && calls.some((c) => c.name === 'add_reminder') ? await ownPush(userId).catch(() => undefined) : undefined
     // A move (delete + add) whose new meeting waits for her yes: the old one stays where it is meanwhile
     calls.forEach((c, n) => {
@@ -438,7 +438,7 @@ async function askModel(
 }
 
 const NOTIFIED =
-  ' It reaches her as a notification on her iPhone at that time, even with the app closed: say so in a few words ("te llega una notificación al iPhone", "you\'ll get a notification on your iPhone").'
+  ' It reaches her as a notification on her phone at that time, even with the app closed: say so in a few words ("te llega una notificación al celular", "you\'ll get a notification on your phone").'
 /** Is there still a time for it to ring? (one for a moment already gone can't be scheduled) */
 const stillAhead = (i: Record<string, unknown>, tz?: string) => Boolean(i.repeat) || instantOf(String(i.date), String(i.time), timeZone(tz)).getTime() > Date.now()
 
@@ -1059,7 +1059,7 @@ export async function emailReminder(
   // Already scheduled in an earlier turn: a second email must not go out
   if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context) && !offCalendar(i, context)) return { error: ALREADY }
   try {
-    // To herself: the email she asked for, and her iPhone too. To somebody who uses the app and has her as a contact:
+    // To herself: the email she asked for, and her phone too. To somebody who uses the app and has her as a contact:
     // a notification on theirs. Anybody else: the email.
     const own = userId && i.mine === true ? await ownPush(userId).catch(() => undefined) : undefined
     const theirs = userId && i.mine !== true ? await contactPush(userId, found.address).catch(() => undefined) : undefined
@@ -1221,7 +1221,7 @@ export async function smsReminder(
 
 /**
  * "Send it now" with no draft on screen: the email reminder she just set goes out right away (its schedule is
- * cancelled and it comes off her list). The context lists email reminders as "(by email to x, id pamina-…)", or "by notification to x" when it goes to that person's iPhone.
+ * cancelled and it comes off her list). The context lists email reminders as "(by email to x, id pamina-…)", or "by notification to x" when it goes to that person's phone.
  */
 export async function sendReminderNow(context = '', tz?: string, spanish = false, userId?: string): Promise<{ done: Action; note: string } | { error: string }> {
   const lines = [...context.matchAll(/^- \[(r\d+)\] [^:]*?\d:\d\d(?:\s[AP]M)?: (.+?) \(by (email|notification) to (\S+@\S+), id (pamina-[0-9a-f-]{36})\)$/gm)]

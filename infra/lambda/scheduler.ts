@@ -1,5 +1,5 @@
 // Reminders that reach somebody with the app closed: a one-time EventBridge Scheduler schedule per reminder, which
-// calls this same Lambda at the reminder's time (in her time zone) to notify an iPhone (push.ts) or send the email
+// calls this same Lambda at the reminder's time (in her time zone) to notify a phone (push.ts) or send the email
 // with SES. The schedule deletes itself after it runs; deleting the reminder in the app deletes it too.
 import { randomUUID } from 'node:crypto'
 import { ConflictException, CreateScheduleCommand, DeleteScheduleCommand, ResourceNotFoundException, SchedulerClient } from '@aws-sdk/client-scheduler'
@@ -22,7 +22,7 @@ export interface EmailReminder {
   tz: string // IANA time zone, e.g. America/Guayaquil
   spanish: boolean
   repeat?: string // daily | weekdays | weekly: it goes out again and again, from `date` on
-  userId?: string // as a notification on this person's iPhone; by email to `to` when it can't get there
+  userId?: string // as a notification on this person's phone; by email to `to` when it can't get there
   from?: string // …set by somebody else (their user id): only while that person has them in their contacts
   both?: boolean // she asked for it by email: the email goes out as well as the notification
   link?: boolean // for somebody else: when it is set they get an email with a link that puts it on their own calendar

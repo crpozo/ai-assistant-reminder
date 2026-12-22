@@ -391,11 +391,13 @@ export function check(
           : ''
         : google
           ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'
+          : /signed in with Apple/.test(context)
+          ? ''
           : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas Google en el Dashboard, también lo pongo en tu calendario." / "If you connect Google on the Dashboard, I\'ll put it on your calendar too." Say nothing else about Google.'
       return {
         action: { name, input },
         note: emailId
-          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their iPhone at that time, not by email: say it is a notification.` : `The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${i.both === true ? ' She also gets it as a notification on her iPhone: say both in a few words.' : email ? ' Say it goes by email.' : ''}`}${again}${cal} Confirm it in one short sentence.`
+          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their phone at that time, not by email: say it is a notification.` : `The ${email ? `email will go to ${email}` : `text message will go to ${phone}`} at that time.${i.both === true ? ' She also gets it as a notification on her phone: say both in a few words.' : email ? ' Say it goes by email.' : ''}`}${again}${cal} Confirm it in one short sentence.`
           : `Saved.${again}${cal}`,
       }
     }

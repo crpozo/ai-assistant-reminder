@@ -102,7 +102,7 @@ export default function ReminderList({ reminders, onAdd, onRemove }) {
                   {isRepeat(r.repeat) && <p className="mt-0.5 text-sm text-tone-400">{repeatLabel(r.repeat, r.date)}</p>}
                   {r.email && <p className="mt-0.5 text-sm text-tone-400">{r.push ? 'Notification' : 'Email'} to {r.email}</p>}
                   {r.phone && <p className="mt-0.5 text-sm text-tone-400">Text to {showPhone(r.phone)}</p>}
-                  {r.push && !r.email && <p className="mt-0.5 text-sm text-tone-400">Notification on your iPhone</p>}
+                  {r.push && !r.email && <p className="mt-0.5 text-sm text-tone-400">Notification on your phone</p>}
                 </div>
                 <button type="button" onClick={() => onRemove(r.id)} aria-label={`Delete ${r.title}`} className={deleteBtn}>
                   <XIcon width={15} height={15} />

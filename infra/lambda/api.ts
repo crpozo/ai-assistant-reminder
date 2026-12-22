@@ -14,7 +14,8 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { chat, commitTurn, type Held } from './chat'
 import type { Action } from './actions'
 import { streamingToken } from './assembly'
-import { googleRoute, signedIn, syncCalendar } from './google'
+import { appleReady, appleRoute } from './apple'
+import { googleRoute, hasCalendar, signedIn, syncCalendar } from './google'
 import { MailError, sendMail } from './mail'
 import { cancelReminderEmail, type EmailReminder, REMINDER_SOURCE, sendReminderEmail } from './scheduler'
 import { smsReady } from './sms'
@@ -115,6 +116,9 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     }
   }
 
+  const apple = await appleRoute(event)
+  if (apple) return apple
+
   // Google sign-in and her Google Calendar
   const google = await googleRoute(event)
   if (google) return google
@@ -122,7 +126,8 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
   if (route === 'GET /health') {
     // ?sms=1 also says whether text messages can go out (no secrets: just ready or what is missing)
     const sms = event.queryStringParameters?.sms ? await smsReady().then(({ ok, why }) => ({ ready: ok, why })) : undefined
-    return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString(), ...(sms ? { sms } : {}) })
+    const apple = event.queryStringParameters?.apple ? await appleReady() : undefined
+    return json(200, { ok: true, service: 'ceo-assistant-api', time: new Date().toISOString(), ...(sms ? { sms } : {}), ...(apple === undefined ? {} : { apple }) })
   }
 
   // Send an email the user reviewed and confirmed (public for the demo, rate-limited, SES sandbox)
@@ -161,7 +166,7 @@ export const handler = async (event: APIGatewayProxyEventV2WithJWTAuthorizer): P
           .filter(([ref, id]) => /^e\d{1,3}$/.test(ref) && typeof id === 'string' && /^[\w-]{1,1024}$/.test(id))
           .slice(0, 100)
       ) as Record<string, string>
-      const calendar = user ? (actions: Action[]) => syncCalendar(user.userId, actions, eventIds, tz) : undefined
+      const calendar = user && hasCalendar(user.userId) ? (actions: Action[]) => syncCalendar(user.userId, actions, eventIds, tz) : undefined
 
       // The app is about to say an answer it asked for with `hold`: do now what that answer left to do
       if (typeof body.commit === 'string') {
