@@ -9,6 +9,9 @@
   "ios": {
     "contentInset": "always"
   },
+  "android": {
+    "includePlugins": ["@capacitor/app", "@capacitor/browser"]
+  },
   "plugins": {
     "PushNotifications": {
       "presentationOptions": ["banner", "list", "sound"]

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Hey Reminders</string>
+    <string name="title_activity_main">Hey Reminders</string>
+    <string name="package_name">com.heyreminders.app</string>
+    <string name="custom_url_scheme">com.heyreminders.app</string>
+</resources>

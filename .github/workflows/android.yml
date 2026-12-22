@@ -1,0 +1,84 @@
+# Builds the Android app. Every push that touches it leaves a test APK in the run's artifacts, to install
+# on a phone. Run by hand (Actions > Android > Run workflow) it builds the signed version for Google Play,
+# to upload in Play Console. That needs two repository secrets (see docs/android.md):
+#   ANDROID_KEYSTORE_BASE64 (the upload key, alias "upload") and ANDROID_KEYSTORE_PASSWORD.
+name: Android
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'capacitor.config.json'
+      - 'package-lock.json'
+      - '.github/workflows/android.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.event_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+
+      - name: Build the test version
+        if: github.event_name == 'push'
+        working-directory: android
+        run: bash ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: hey-reminders-test-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Build the version for Google Play
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/upload.p12
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD. See docs/android.md."
+            exit 1
+          fi
+          trap 'rm -f "$ANDROID_KEYSTORE_FILE"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE" | base64 -d > "$ANDROID_KEYSTORE_FILE")
+          bash ./gradlew --no-daemon bundleRelease
+          jarsigner -verify app/build/outputs/bundle/release/app-release.aab | grep -q 'jar verified'
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: hey-reminders-google-play
+          path: android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
