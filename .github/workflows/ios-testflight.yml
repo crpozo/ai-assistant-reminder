@@ -1,0 +1,133 @@
+# Builds the iPhone app on a GitHub Mac and, when run by hand, uploads it to TestFlight.
+# A push that touches the app only checks that it compiles: no secrets, nothing uploaded.
+# Upload: Actions > iOS TestFlight > Run workflow. Needs four repository secrets (see docs/ios.md):
+#   APPSTORE_API_KEY (the whole .p8 of an App Store Connect team key with the Admin role: Apple only
+#   lets Admin keys sign with the certificate it keeps itself), APPSTORE_API_KEY_ID,
+#   APPSTORE_API_ISSUER_ID and APPLE_TEAM_ID.
+name: iOS TestFlight
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'capacitor.config.json'
+      - 'package-lock.json'
+      - '.github/workflows/ios-testflight.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-testflight-${{ github.event_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # stops when any part of a pipe fails
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      UPLOAD: ${{ github.event_name == 'workflow_dispatch' }}
+      ARCHIVE: ${{ github.workspace }}/build/App.xcarchive
+    steps:
+      - name: Check that the secrets are there
+        if: env.UPLOAD == 'true'
+        env:
+          KEY: ${{ secrets.APPSTORE_API_KEY }}
+          KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=''
+          [ -n "$KEY" ] || missing="$missing APPSTORE_API_KEY"
+          [ -n "$KEY_ID" ] || missing="$missing APPSTORE_API_KEY_ID"
+          [ -n "$ISSUER" ] || missing="$missing APPSTORE_API_ISSUER_ID"
+          [ -n "$TEAM" ] || missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. See docs/ios.md."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync ios
+
+      # Not signed here: signing at this point would create a new development certificate on every
+      # run (each one is a new Mac) until Apple's limit. The export below signs it for the App Store.
+      - name: Build
+        run: |
+          xcodebuild -version
+          xcodebuild archive -quiet \
+            -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            CODE_SIGNING_ALLOWED=NO
+      # The export asks Apple only for the capabilities written in the app's signature, and an unsigned
+      # app has none: without this the app would install but never get a notification.
+      - name: Write the app's capabilities into it
+        run: |
+          APP="$ARCHIVE/Products/Applications/App.app"
+          for lib in "$APP"/Frameworks/*; do
+            [ -e "$lib" ] || continue
+            codesign --force --sign - "$lib"
+          done
+          codesign --force --sign - --entitlements ios/App/App/App.entitlements "$APP"
+          codesign -d --entitlements - --xml "$APP" 2>/dev/null | grep -q aps-environment
+
+      - name: Sign for the App Store
+        if: env.UPLOAD == 'true'
+        env:
+          KEY: ${{ secrets.APPSTORE_API_KEY }}
+          KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          (umask 077 && printf '%s\n' "$KEY" > "$RUNNER_TEMP/appstore.p8")
+          for destination in export upload; do
+            plist="$RUNNER_TEMP/$destination.plist"
+            plutil -create xml1 "$plist"
+            plutil -insert method -string app-store-connect "$plist"
+            plutil -insert destination -string "$destination" "$plist"
+            plutil -insert teamID -string "$TEAM" "$plist"
+            plutil -insert signingStyle -string automatic "$plist"
+            plutil -insert manageAppVersionAndBuildNumber -bool false "$plist"
+          done
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath build/signed \
+            -exportOptionsPlist "$RUNNER_TEMP/export.plist" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/appstore.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+      - name: Check that the signed app can get notifications
+        if: env.UPLOAD == 'true'
+        run: |
+          unzip -q build/signed/*.ipa -d build/ipa
+          codesign -d --entitlements - --xml build/ipa/Payload/App.app 2>/dev/null > "$RUNNER_TEMP/signed.plist"
+          found="$(plutil -extract aps-environment raw "$RUNNER_TEMP/signed.plist" || true)"
+          if [ "$found" != production ]; then
+            echo "::error::The signed app has no production notifications (aps-environment: ${found:-none}). Nothing was uploaded."
+            exit 1
+          fi
+      - name: Upload to TestFlight
+        if: env.UPLOAD == 'true'
+        env:
+          KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ISSUER: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+        run: |
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath build/upload \
+            -exportOptionsPlist "$RUNNER_TEMP/upload.plist" -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/appstore.p8" \
+            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+          echo "Uploaded build $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT. TestFlight shows it once Apple has processed it." >> "$GITHUB_STEP_SUMMARY"
+      - name: Delete the key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/appstore.p8"

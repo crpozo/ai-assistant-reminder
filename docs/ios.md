@@ -85,11 +85,40 @@ los toma solo, en un minuto o poco más.
 Qué probar: recordatorio propio a dos minutos con la app cerrada; para un familiar que tiene la app y a quien lo envía en
 sus contactos (notificación); para alguien sin la app (correo); y borrar uno antes de su hora (no llega nada).
 
+## TestFlight sin Mac
+
+El flujo `.github/workflows/ios-testflight.yml` compila en una Mac de GitHub, firma con el certificado que guarda Apple,
+comprueba que la app firmada admite notificaciones y la sube a TestFlight. Un push que toque la app solo comprueba que
+compila; no sube nada.
+
+Preparación (una vez):
+
+1. App Store Connect > Users and Access > Integrations > App Store Connect API > Team Keys: crear una clave con rol
+   **Admin** (con otro rol, Apple no deja firmar en la nube). La primera vez, el titular de la cuenta tiene que pedir
+   el acceso ahí mismo. Descargar el `.p8` (solo se puede una vez) y anotar el **Key ID** y el **Issuer ID**.
+   No es la clave de notificaciones (APNs): son dos distintas.
+2. Guardar cuatro secretos en el repositorio, nunca en el código ni en un chat (`gh` pide los tres últimos valores):
+
+```powershell
+Get-Content -Raw C:\ruta\AuthKey_XXXXXXXXXX.p8 | gh secret set APPSTORE_API_KEY --repo crpozo/ai-assistant-reminder
+gh secret set APPSTORE_API_KEY_ID --repo crpozo/ai-assistant-reminder
+gh secret set APPSTORE_API_ISSUER_ID --repo crpozo/ai-assistant-reminder
+gh secret set APPLE_TEAM_ID --repo crpozo/ai-assistant-reminder
+```
+
+Esa clave puede administrar toda la cuenta de App Store Connect: si se filtra, revocarla ahí mismo.
+
+Subir una versión: Actions > iOS TestFlight > Run workflow, en `main`. Cuando Apple la procese, añadirse como probador en
+App Store Connect > Hey Reminders > TestFlight > Internal Testing e instalarla con la app TestFlight del iPhone.
+
+`Info.plist` declara `ITSAppUsesNonExemptEncryption = false` (la app solo usa HTTPS), para que Apple no lo pregunte en
+cada versión. Si algún día la app lleva cifrado propio, hay que revisarlo.
+
 ## Pendiente
 
 1. Probar en un teléfono real: Google y voz.
 2. Icono de la app (ahora es el genérico de Capacitor): `ios/App/App/Assets.xcassets/AppIcon.appiconset`.
-3. TestFlight / App Store: crear la ficha en App Store Connect, archivar y subir.
+3. TestFlight: guardar los secretos y subir la primera versión (ver "TestFlight sin Mac").
 4. Antes de la App Store, cambiar la vuelta desde Google de un esquema propio (`heyreminders://`) a un
    Universal Link verificado (otra app podría registrar el mismo esquema). Requiere el Team ID de Apple.
 5. Apple puede rechazar apps que solo muestran una web (norma 4.2). Si pasa, añadir algo propio del
