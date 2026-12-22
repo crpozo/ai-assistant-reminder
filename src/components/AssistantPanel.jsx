@@ -12,6 +12,8 @@ import useSpeechInput from '../lib/useSpeechInput.js'
 import useTranscribe from '../lib/useTranscribe.js'
 import { diagOn, download as downloadDiag, note as diagNote } from '../lib/voiceDiag.js'
 import useUserData, { moveToGoogle } from '../lib/userData.js'
+import { aiAllowed, allowAi } from '../lib/aiConsent.js'
+import AiConsent from './AiConsent.jsx'
 import { settleSignIn } from '../lib/google.js'
 import { askAssistant, commitAnswer, sendEmail } from '../lib/api.js'
 
@@ -725,6 +727,7 @@ export default function AssistantPanel({ user, active = true }) {
   }, [speech])
   startBargeRef.current = startBarge
 
+  const [askingAi, setAskingAi] = useState(false) // may what she says go to the AI services? (the phone app)
   const toggleMic = useCallback(() => {
     diagNote('tap-mic', { turningOn: !micOnRef.current, mode: modeRef.current })
     if (micOnRef.current) {
@@ -742,6 +745,7 @@ export default function AssistantPanel({ user, active = true }) {
       }
       return
     }
+    if (!aiAllowed()) return setAskingAi(true)
     unlockAudio() // inside the tap, so replies can play on iPhone
     if (voiceRef.current) warmVoice()
     const ready = speech.open?.() // the mic, also inside the tap
@@ -783,7 +787,7 @@ export default function AssistantPanel({ user, active = true }) {
     (line, spoken, lang) => {
       addNotes([line])
       navigator.vibrate?.([200, 100, 200])
-      if (voiceRef.current && (modeRef.current === 'idle' || modeRef.current === 'listening')) {
+      if (voiceRef.current && aiAllowed() && (modeRef.current === 'idle' || modeRef.current === 'listening')) {
         speak(spoken, { voice: true, lang })
       }
     },
@@ -890,6 +894,15 @@ export default function AssistantPanel({ user, active = true }) {
   // Fills exactly the space under the top bar: no scrolling on this page
   return (
     <section className="mx-auto flex h-[calc(100dvh-4rem-1px-env(safe-area-inset-top))] max-w-xl flex-col items-center justify-between overflow-hidden px-6 pt-[clamp(1rem,4dvh,2.5rem)] pb-[max(clamp(0.75rem,3dvh,2rem),calc(env(safe-area-inset-bottom)+0.5rem))]">
+      <AiConsent
+        open={askingAi}
+        onClose={() => setAskingAi(false)}
+        onAllow={() => {
+          allowAi()
+          setAskingAi(false)
+          toggleMic()
+        }}
+      />
       {/* Greeting */}
       <div className="text-center">
         <h1 className="text-[clamp(1.6rem,4.5dvh,2.5rem)] font-semibold tracking-tight text-fg">

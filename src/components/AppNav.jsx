@@ -31,7 +31,7 @@ export default function AppNav({ route, onNavigate, user }) {
                   active ? 'bg-card text-fg shadow-card' : 'text-tone-400 hover:text-fg'
                 }`}
               >
-                <Icon width={16} height={16} className={active ? 'text-accent' : ''} />
+                <Icon width={16} height={16} className={`max-[389px]:hidden ${active ? 'text-accent' : ''}`} />
                 {label}
               </a>
             )

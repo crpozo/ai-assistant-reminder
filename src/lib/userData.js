@@ -6,6 +6,7 @@ import { cancelReminderEmail, googleFetch } from './api.js'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 import { unregisterPush } from './push.js'
+import { AI_KEY } from './aiConsent.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -185,7 +186,7 @@ async function wipe(email) {
   forget() // first: signed out, nothing written from here on is sent
   clearTimeout(timers.get(email))
   write(email, EMPTY)
-  for (const k of [key(email), syncedKey(email), `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`, 'ceo-assistant:alerted']) localStorage.removeItem(k)
+  for (const k of [key(email), syncedKey(email), `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`, 'ceo-assistant:alerted', AI_KEY]) localStorage.removeItem(k)
 }
 /** Deletes her account on the server and everything here. Throws, with nothing lost here, when the server could not. */
 export async function deleteAccount(email) {
