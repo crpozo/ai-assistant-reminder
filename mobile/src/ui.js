@@ -2,7 +2,7 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { styles, useColors } from './theme.js'
 
 /** kind: ghost, primary or danger. */
@@ -73,6 +73,39 @@ export function Sheet({ open, title, onClose, onSave, canSave, saveLabel = 'Add'
           </KeyboardAvoidingView>
         </SafeAreaView>
       </SafeAreaProvider>
+    </Modal>
+  )
+}
+
+/** What can be done with one thing: a short list at the bottom of the screen. options: [{ icon, label, onPress, checked, danger }]. */
+export function Menu({ title, options, onClose }) {
+  const { bottom } = useSafeAreaInsets()
+  const s = useStyles()
+  const color = useColors()
+  return (
+    <Modal visible transparent animationType="fade" onRequestClose={onClose}>
+      <Pressable accessibilityLabel="Close" onPress={onClose} style={s.behind} />
+      <View style={[s.menu, { paddingBottom: 12 + bottom }]}>
+        <Text accessibilityRole="header" numberOfLines={2} style={s.menuTitle}>{title}</Text>
+        {options.map(({ icon, label, onPress, checked, danger }) => (
+          <Pressable
+            key={label}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ selected: Boolean(checked) }}
+            onPress={() => {
+              onClose()
+              // (an iPhone opens nothing over a screen that is still closing)
+              setTimeout(onPress, Platform.OS === 'ios' ? 400 : 0)
+            }}
+            style={({ pressed }) => [s.menuItem, pressed && s.pressed]}
+          >
+            <Ionicons name={icon} size={22} color={danger ? color.danger : checked ? color.accent : color.muted} />
+            <Text style={[s.menuText, danger && { color: color.danger }, checked && { color: color.accent, fontWeight: '600' }]}>{label}</Text>
+            {checked && <Ionicons name="checkmark" size={20} color={color.accent} />}
+          </Pressable>
+        ))}
+      </View>
     </Modal>
   )
 }
@@ -149,6 +182,11 @@ const useStyles = styles((color) => ({
   sheet: { flex: 1, backgroundColor: color.bg },
   sheetBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 14 },
   sheetTitle: { color: color.text, fontSize: 17, fontWeight: '600', flexShrink: 1 },
+  behind: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.45)' },
+  menu: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.dark ? color.card : color.bg, borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 12, paddingTop: 18 },
+  menuTitle: { color: color.text, fontSize: 17, fontWeight: '600', paddingHorizontal: 12, paddingBottom: 8 },
+  menuItem: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 52, paddingHorizontal: 12 },
+  menuText: { flex: 1, color: color.text, fontSize: 17 },
   form: { padding: 20, gap: 20 },
   field: { gap: 8 },
   label: { color: color.soft, fontSize: 15, fontWeight: '500' },

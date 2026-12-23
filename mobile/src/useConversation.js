@@ -27,14 +27,18 @@ const NOT_YET = {
   quiet_mode: 'Quiet mode isn’t in this app yet · tap the mic to mute',
 }
 const VOICE_KEY = 'ceo-assistant:voice-on'
+const BACK_MS = 30_000 // away for less than this, she is still talking to Pamina
 
 export default function useConversation(data) {
   const dataRef = useRef(data)
   dataRef.current = data
   const [voiceOn, setVoiceOnState] = useState(() => localStorage.getItem(VOICE_KEY) !== '0')
   const voiceRef = useRef(voiceOn)
+  const player = useRef(null)
+  player.current ??= createPlayer({ muted: !voiceOn })
   const setVoiceOn = useCallback((on) => {
     voiceRef.current = on
+    player.current.mute(!on)
     setVoiceOnState(on)
     localStorage.setItem(VOICE_KEY, on ? '1' : '0')
   }, [])
@@ -46,8 +50,6 @@ export default function useConversation(data) {
   const messagesRef = useRef(messages)
   const [notice, setNotice] = useState('')
 
-  const player = useRef(null)
-  player.current ??= createPlayer()
   const speechRef = useRef(null)
   const speaking = useRef(nothing) // the answer being said
   const barge = useRef(false) // listening while she speaks
@@ -340,6 +342,9 @@ export default function useConversation(data) {
     listen()
   }, [listen, setMicOn])
 
+  const startRef = useRef(start)
+  startRef.current = start
+
   /** Tapped while she speaks: she stops and listens. */
   const cutOff = useCallback(() => {
     if (modeRef.current !== 'speaking') return
@@ -350,17 +355,22 @@ export default function useConversation(data) {
 
   const clear = useCallback(() => setMessages(() => []), [setMessages])
 
-  /** Her voice on or off; off, she stops talking right away and answers in writing. */
-  const toggleVoice = useCallback(() => {
-    setVoiceOn(!voiceRef.current)
-    if (voiceRef.current || modeRef.current !== 'speaking') return
-    player.current.stop()
-    finish()
-  }, [finish, setVoiceOn])
+  /** Her voice on or off, at once: what she is saying goes on in silence, and is heard again from wherever it has got to. */
+  const toggleVoice = useCallback(() => setVoiceOn(!voiceRef.current), [setVoiceOn])
 
-  // Out of sight, or a phone call comes in: the microphone goes off
+  // Out of sight, or a phone call comes in: the microphone goes off. Back shortly after, the conversation carries on
+  // (on Android the phone's own questions, such as a permission, count as leaving the app).
   useEffect(() => {
-    const app = AppState.addEventListener('change', (s) => s === 'background' && micOnRef.current && end('Paused while the app was closed'))
+    let left = 0
+    const app = AppState.addEventListener('change', (s) => {
+      if (s === 'background' && micOnRef.current) {
+        end()
+        left = Date.now()
+      } else if (s === 'active') {
+        if (Date.now() - left < BACK_MS) startRef.current()
+        left = 0
+      }
+    })
     let call
     if (Platform.OS === 'ios') {
       AudioManager.observeAudioInterruptions(true)

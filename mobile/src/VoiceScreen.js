@@ -74,7 +74,7 @@ export default function VoiceScreen({ data, active }) {
     if (!aiAllowed()) return setAsking(true)
     c.start()
   }
-  const status = c.notice || STATUS[c.mode] || (c.micOn ? '' : 'Tap the mic to talk')
+  const status = c.notice || (c.mode === 'speaking' && !c.voiceOn ? 'Muted · tap the speaker to hear her' : STATUS[c.mode]) || (c.micOn ? '' : 'Tap the mic to talk')
   const talking = c.messages.length > 0 || c.interim
 
   return (

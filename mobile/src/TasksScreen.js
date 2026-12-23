@@ -1,11 +1,11 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useState } from 'react'
-import { Pressable, Text } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 import { formatDay, fromInputs, toDateInput } from '../../src/lib/date.js'
-import { Card, Choice, Empty, Field, IconButton, Screen, Sheet, When } from './ui.js'
+import { Card, Choice, Empty, Field, IconButton, Menu, Screen, Sheet, When } from './ui.js'
 import { styles, useColors } from './theme.js'
 
-const PRIORITY = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]
+const PRIORITY = [['high', 'Urgent'], ['medium', 'Normal'], ['low', 'Low']]
 const FILTERS = {
   Open: (t) => !t.done,
   Urgent: (t) => !t.done && t.priority === 'high',
@@ -36,6 +36,7 @@ export default function TasksScreen({ data }) {
   const color = useColors()
   const [filter, setFilter] = useState('Open')
   const [editing, setEditing] = useState(null) // a task, or {} for a new one
+  const [chosen, setChosen] = useState(null) // the task whose menu is open
   const today = toDateInput(new Date())
   const shown = data.tasks.filter(FILTERS[filter])
   return (
@@ -44,26 +45,39 @@ export default function TasksScreen({ data }) {
       {!shown.length && <Empty>{data.tasks.length ? 'Nothing here.' : 'No tasks yet. Tap Add, or ask Pamina.'}</Empty>}
       {shown.map((t) => {
         const overdue = !t.done && t.due && t.due < today
-        const lines = [t.due && `${overdue ? 'Overdue · ' : 'Due '}${formatDay(t.due)}`, t.priority === 'high' && 'High priority'].filter(Boolean)
+        const lines = [t.due && `${overdue ? 'Overdue · ' : 'Due '}${formatDay(t.due)}`, t.priority === 'high' && 'Urgent'].filter(Boolean)
         return (
           <Card key={t.id} style={s.row}>
             <Pressable
-              accessibilityRole="checkbox"
-              accessibilityLabel={[t.title, ...lines].join(', ')}
-              accessibilityState={{ checked: Boolean(t.done) }}
-              onPress={() => data.updateTask(t.id, { done: !t.done })}
-              style={s.check}
+              accessibilityRole="button"
+              accessibilityLabel={[t.title, t.done && 'Done', ...lines].filter(Boolean).join(', ')}
+              accessibilityHint="Opens what you can do with it"
+              onPress={() => setChosen(t)}
+              style={s.task}
             >
               <Ionicons name={t.done ? 'checkmark-circle' : 'ellipse-outline'} size={26} color={t.done ? color.accent : color.muted} />
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${t.title}`} onPress={() => setEditing(t)} style={s.what}>
-              <Text style={[s.title, t.done && s.done]}>{t.title}</Text>
-              {lines.length > 0 && <Text style={[s.due, overdue && { color: color.danger }]}>{lines.join(' · ')}</Text>}
+              <View style={s.what}>
+                <Text style={[s.title, t.done && s.done]}>{t.title}</Text>
+                {lines.length > 0 && <Text style={[s.due, overdue && { color: color.danger }]}>{lines.join(' · ')}</Text>}
+              </View>
             </Pressable>
             <IconButton icon="close" label={`Delete ${t.title}`} onPress={() => data.removeTask(t.id)} />
           </Card>
         )
       })}
+      {chosen && (
+        <Menu
+          title={chosen.title}
+          onClose={() => setChosen(null)}
+          options={[
+            { icon: 'ellipse-outline', label: 'Open', checked: !chosen.done && chosen.priority !== 'high', onPress: () => data.updateTask(chosen.id, { done: false, ...(chosen.priority === 'high' ? { priority: 'medium' } : {}) }) },
+            { icon: 'alert-circle-outline', label: 'Urgent', checked: !chosen.done && chosen.priority === 'high', onPress: () => data.updateTask(chosen.id, { done: false, priority: 'high' }) },
+            { icon: 'checkmark-circle-outline', label: 'Done', checked: Boolean(chosen.done), onPress: () => data.updateTask(chosen.id, { done: true }) },
+            { icon: 'create-outline', label: 'Edit', onPress: () => setEditing(chosen) },
+            { icon: 'trash-outline', label: 'Delete', danger: true, onPress: () => data.removeTask(chosen.id) },
+          ]}
+        />
+      )}
       {editing && (
         <EditTask task={editing.id ? editing : undefined} onSave={(t) => (editing.id ? data.updateTask(editing.id, t) : data.addTask(t))} onClose={() => setEditing(null)} />
       )}
@@ -73,8 +87,8 @@ export default function TasksScreen({ data }) {
 
 const useStyles = styles((color) => ({
   row: { flexDirection: 'row', alignItems: 'center', padding: 0, paddingRight: 4 },
-  check: { alignSelf: 'stretch', justifyContent: 'center', paddingLeft: 14, paddingRight: 12 },
-  what: { flex: 1, gap: 2, justifyContent: 'center', minHeight: 60, paddingVertical: 14 },
+  task: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, minHeight: 60 },
+  what: { flex: 1, gap: 2 },
   title: { color: color.text, fontSize: 17, fontWeight: '500' },
   done: { color: color.muted, textDecorationLine: 'line-through' },
   due: { color: color.muted, fontSize: 14 },
