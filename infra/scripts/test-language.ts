@@ -42,6 +42,14 @@ ok('just before midnight', when('Remind me right now', '23:59', '2026-12-23 23:5
 ok('an hour that passed', when('Remind me to call Ana at 9 AM', '09:00'), '2026-12-24 09:00')
 ok('an hour that passed, said now', when('Remind me at 9 AM, I am busy right now', '09:00'), '2026-12-24 09:00')
 ok('still ahead', when('Remind me at 5 PM', '17:00'), '2026-12-23 17:00')
+const every = (repeat: string) => {
+  const input = { title: 'x', date: '2026-12-23', time: '09:00', repeat }
+  fixPast({ name: 'add_reminder', input } as never, 'Now: Wednesday (2026-12-23 13:28)', 'Remind me at 9 AM')
+  return input.date
+}
+ok('every year on this day, its hour gone: still this day', every('yearly'), '2026-12-23')
+ok('every Wednesday: still Wednesday', every('weekly'), '2026-12-23')
+ok('every day: from tomorrow', every('daily'), '2026-12-24')
 console.log('Names, notes and repeats')
 const CTX = 'Now: Wednesday (2026-12-23 13:47)\nNames:\n- Genesis <gen@example.com>\n- Ana Ruiz <ana@example.com>\n'
 ok('her contact is Genesis', rightName('Happy birthday, Kinesis!', 'gen@example.com', CTX), 'Happy birthday, Genesis!')

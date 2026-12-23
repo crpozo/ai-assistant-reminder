@@ -510,7 +510,7 @@ const dayOf = (action: Action): Record<string, string> => {
 const RIGHT_NOW = /(?<!\p{L})(right now|right away|immediately|ahora mismo|ahorita( mismo)?|en este momento|inmediatamente|(now|ahora)[\s.!]*$)(?!\p{L})/iu
 export function fixPast(action: Action, context?: string, message = ''): void {
   if (action.name !== 'add_reminder') return
-  const input = action.input as { date?: string; time?: string }
+  const input = action.input as { date?: string; time?: string; repeat?: string }
   const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
   if (!now || !input.date || !input.time) return
   if (RIGHT_NOW.test(message) && !saidTimes(message).length) {
@@ -525,6 +525,8 @@ export function fixPast(action: Action, context?: string, message = ''): void {
     }
   }
   if (input.date !== now[1] || input.time > now[2]) return
+  // "Every December 23", "every Wednesday": its day is what she said, and it comes next in its own time
+  if (['weekly', 'monthly', 'yearly'].includes(input.repeat as string)) return
   const d = new Date(`${input.date}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + 1)
   input.date = d.toISOString().slice(0, 10)
@@ -1089,7 +1091,11 @@ export async function emailReminder(
   if (!found.address) return undefined
   if (i.mine !== true && typeof i.title === 'string') i.title = rightName(i.title, found.address, context)
   if (i.mine !== true && typeof i.note === 'string') i.note = rightName(i.note, found.address, context)
-  if (typeof i.title === 'string') i.note = usefulNote(i.note, i.title)
+  if (typeof i.title === 'string') {
+    // ("Reminder about the report for Genesis" says no more than the title does)
+    const who = i.mine === true ? '' : [...context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)].filter((p) => p[2].toLowerCase() === found.address).map((p) => p[1]).join(' ')
+    i.note = usefulNote(i.note, `${i.title} ${who}`)
+  }
   const said = spokenAddress(found.address, spanish)
   // "Yes" right after she heard this address read back is the confirmation, even if the model forgot to say so
   const yes =
