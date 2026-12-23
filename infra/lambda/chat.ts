@@ -66,6 +66,7 @@ If she says an hour without morning or evening ("a las siete", "at 8"), never as
 confirmation ("mañana a las tres de la tarde", "tomorrow at 10 AM") so she can correct you. Meetings, calls and errands: 7 to 11 is the morning,
 12 is noon, 1 to 6 is the afternoon. Lunch is at midday, dinner and going out are in the evening, breakfast is in the morning.
 For today, an hour that already passed means the next time it comes: this evening, or tomorrow morning.
+A reminder for "right now" / "ahora mismo" is for today, two minutes from now, never tomorrow.
 If she names today's weekday ("el jueves", on a Thursday) and that hour already passed, she means next week's: add it and say the date, don't ask.
 Never ask about a task's priority or due date, and never mention its priority: add it right away (medium unless it sounds urgent).
 To move an event or make it repeat ("cámbiala para todos los jueves a las 8", "make it every Monday"), call delete_item with its [e1] ref and
@@ -392,7 +393,8 @@ async function askModel(
         const notified = phone && action?.name === 'add_reminder' && !action.input.emailId && stillAhead(action.input, tz)
         if (notified) action.input.push = true // scheduled right below
         // We moved the time to the next one that's still ahead: she meant that, so no "I corrected it" talk
-        const moved = ok && JSON.stringify(action.input) !== before
+        const asked = call.input as { date?: unknown; time?: unknown } | undefined
+        const moved = ok && (JSON.stringify(action.input) !== before || (action.name === 'add_reminder' && (action.input.date !== asked?.date || action.input.time !== asked?.time)))
           ? ' This day and time is what she meant: confirm it plainly, never mention a correction or ask about another time.'
           : ''
         return {
@@ -506,13 +508,19 @@ export function fixPast(action: Action, context?: string, message = ''): void {
   if (action.name !== 'add_reminder') return
   const input = action.input as { date?: string; time?: string }
   const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
-  if (!now || !input.date || !input.time || input.date !== now[1] || input.time > now[2]) return
+  if (!now || !input.date || !input.time) return
   if (RIGHT_NOW.test(message) && !saidTimes(message).length) {
-    const soon = new Date(Date.parse(`${now[1]}T${now[2]}:00Z`) + 2 * 60_000).toISOString()
-    input.date = soon.slice(0, 10)
-    input.time = soon.slice(11, 16)
-    return
+    const at = Date.parse(`${now[1]}T${now[2]}:00Z`)
+    const late = at - Date.parse(`${input.date}T${input.time}:00Z`) // how long ago that was
+    // (or this very time tomorrow: the model moved it itself, because "now" had just passed)
+    if (late >= 0 || Math.abs(late + 86_400_000) <= 5 * 60_000) {
+      const soon = new Date(at + 2 * 60_000).toISOString()
+      input.date = soon.slice(0, 10)
+      input.time = soon.slice(11, 16)
+      return
+    }
   }
+  if (input.date !== now[1] || input.time > now[2]) return
   const d = new Date(`${input.date}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + 1)
   input.date = d.toISOString().slice(0, 10)
