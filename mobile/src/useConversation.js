@@ -121,7 +121,8 @@ export default function useConversation(data) {
       return setMode('listening')
     }
     setMode('idle')
-    listen()
+    if (micOnRef.current) listen()
+    else AudioManager.setAudioSessionActivity(false).catch(() => {}) // other apps get their sound back
   }, [end, listen, setMode])
 
   const interrupt = useCallback(() => {
@@ -134,7 +135,7 @@ export default function useConversation(data) {
     if (id) setMessages((m) => m.map((x) => (x.id === id ? { ...x, text: `${heard}…`, said: undefined } : x)))
     speaking.current = nothing
     barge.current = false
-    setMode('listening')
+    setMode(micOnRef.current ? 'listening' : 'idle')
   }, [setMessages, setMode])
 
   /** Changes her data, and says in the conversation what changed. */
@@ -229,7 +230,7 @@ export default function useConversation(data) {
       player.current.stop()
       player.current.warm()
       barge.current = false
-      speechRef.current.start() // what she adds after a pause belongs to this same sentence
+      if (micOnRef.current) speechRef.current.start() // what she adds after a pause belongs to this same sentence
       setNotice('')
       setMode('thinking')
       const half = continues ? messagesRef.current.findLast((m) => m.role === 'user') : null
@@ -339,8 +340,35 @@ export default function useConversation(data) {
     if (!micOnRef.current) return void speechRef.current.close() // ended meanwhile
     player.current.warm()
     setNotice('')
-    listen()
-  }, [listen, setMicOn])
+    // (she may be answering what was said before the microphone was turned off)
+    if (modeRef.current === 'speaking') startBarge()
+    else if (pending.current) speechRef.current.start()
+    else if (modeRef.current === 'idle') listen()
+  }, [listen, setMicOn, startBarge])
+
+  /** Microphone off, for example because of the noise around: what was already said is still answered. */
+  const micOff = useCallback(() => {
+    if (!micOnRef.current) return
+    const heard = speechRef.current.interim
+    setMicOn(false)
+    setNotice('')
+    barge.current = false
+    speechRef.current.cancel()
+    speechRef.current.close()
+    if (modeRef.current === 'speaking') return
+    const p = pending.current
+    if (p) {
+      p.continuing = false // (what came after the question may be that noise)
+      setMode('thinking')
+      return commitRef.current()
+    }
+    if (modeRef.current === 'thinking') return // its answer is being saved
+    // Tapped right after her last word, before the pause that ends a sentence
+    const text = heard && cutReply.current && Date.now() < cutAt.current + 4000 ? stripEcho(heard, cutReply.current) : heard
+    if (text && worthAnswering(text) && !STOP.test(text.trim())) return void respond(text)
+    setMode('idle')
+    AudioManager.setAudioSessionActivity(false).catch(() => {})
+  }, [respond, setMicOn, setMode])
 
   const startRef = useRef(start)
   startRef.current = start
@@ -363,9 +391,9 @@ export default function useConversation(data) {
   useEffect(() => {
     let left = 0
     const app = AppState.addEventListener('change', (s) => {
-      if (s === 'background' && micOnRef.current) {
+      if (s === 'background' && (micOnRef.current || modeRef.current !== 'idle')) {
+        if (micOnRef.current) left = Date.now()
         end()
-        left = Date.now()
       } else if (s === 'active') {
         if (Date.now() - left < BACK_MS) startRef.current()
         left = 0
@@ -374,7 +402,7 @@ export default function useConversation(data) {
     let call
     if (Platform.OS === 'ios') {
       AudioManager.observeAudioInterruptions(true)
-      call = AudioManager.addSystemEventListener('interruption', (e) => e.type === 'began' && micOnRef.current && end('Paused by another app or a call'))
+      call = AudioManager.addSystemEventListener('interruption', (e) => e.type === 'began' && (micOnRef.current || modeRef.current !== 'idle') && end('Paused by another app or a call'))
     }
     return () => {
       app.remove()
@@ -391,5 +419,5 @@ export default function useConversation(data) {
     []
   )
 
-  return { mode, micOn, messages, interim: speech.interim, notice, voiceOn, toggleVoice, start, end, cutOff, clear }
+  return { mode, micOn, messages, interim: speech.interim, notice, voiceOn, toggleVoice, start, micOff, end, cutOff, clear }
 }

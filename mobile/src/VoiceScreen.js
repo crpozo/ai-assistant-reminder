@@ -70,11 +70,11 @@ export default function VoiceScreen({ data, active }) {
   }, [who, clear, end])
 
   const toggleMic = () => {
-    if (c.micOn) return end('Mic off · tap it to talk')
+    if (c.micOn) return c.micOff()
     if (!aiAllowed()) return setAsking(true)
     c.start()
   }
-  const status = c.notice || (c.mode === 'speaking' && !c.voiceOn ? 'Muted · tap the speaker to hear her' : STATUS[c.mode]) || (c.micOn ? '' : 'Tap the mic to talk')
+  const status = c.notice || (c.mode === 'speaking' && !c.voiceOn ? 'Muted · tap the speaker to hear her' : c.mode === 'speaking' && !c.micOn ? 'Tap the orb to interrupt' : STATUS[c.mode]) || (c.micOn ? '' : 'Tap the mic to talk')
   const talking = c.messages.length > 0 || c.interim
 
   return (
