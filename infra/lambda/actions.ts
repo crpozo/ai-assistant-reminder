@@ -381,7 +381,7 @@ export function check(
           : ''
         : google
           ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'
-          : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas Google en el Dashboard, también lo pongo en tu calendario." / "If you connect Google on the Dashboard, I\'ll put it on your calendar too." Say nothing else about Google.'
+          : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas tu Google Calendar, también lo pongo ahí." / "If you connect your Google Calendar, I\'ll put it there too." Say nothing else about Google.'
       return {
         action: { name, input },
         note: emailId

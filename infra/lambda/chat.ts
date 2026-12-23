@@ -754,9 +754,12 @@ const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
 const ES_WORDS = word(
-  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso|adi[oó]s|perd[oó]n|tambi[eé]n|despu[eé]s|as[ií]'
+  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso|adi[oó]s|perd[oó]n|tambi[eé]n|despu[eé]s|as[ií]|o|se|lo|le|te|su|sus|hay|soy|estoy|eres|nuevo|nueva|otro|otra|este|esta|ese|esa|pero|porque|cuando|cu[aá]l|qui[eé]n|d[oó]nde|haz|hazme|crea|cambia|elimina|quita|manda|m[aá]ndame|recordar|recordarme|minutos|horas|semana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|buenos|buenas|tardes|noches'
 )
-const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
+// (not the ones Spanish has too, "a", "me" or "no", nor names such as Will)
+const EN_WORDS = word(
+  "the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with|i|my|we|our|they|this|that|these|those|an|in|from|by|about|but|or|if|not|yes|need|want|would|could|should|can|do|does|did|don['’]t|was|were|when|where|who|how|why|which|please|thanks|thank|hello|hi|hey|new|another|just|now|remind|add|delete|remove|change|send|create|make|give|tell|show|minutes?|hours?|week|month|next|every|morning|afternoon|evening|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+)
 /**
  * The text without what doesn't tell its language: names of people and places ("René", "Juan de la Cruz", "Los Angeles")
  * and words English borrowed with their accent. A capitalized word that opens a sentence may be Spanish ("Envíame…"), so
