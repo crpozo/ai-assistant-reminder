@@ -88,6 +88,7 @@ interface State {
   t: number // good until
   a?: number // back to the phone app
   c?: number // only connecting her calendar to the account she already has (signed in with Apple)
+  v?: string // the phone app: the one-time code is only good with the secret this is the fingerprint of
 }
 export const stateSecret = () => oauthClient().then((c) => c.secret)
 export function signState(payload: object, secret: string): string {
@@ -148,7 +149,10 @@ export function startRequest(event: APIGatewayProxyEventV2): State | undefined {
   const app = event.queryStringParameters?.app === '1'
   if (!ORIGINS.includes(origin) || !/^[\w-]{16,64}$/.test(nonce)) return undefined
   const connect = event.queryStringParameters?.connect === '1'
-  return { o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}), ...(connect ? { c: 1 } : {}) }
+  // Another app of the phone could claim the same link and be handed the code: without the secret it is worth nothing
+  const challenge = event.queryStringParameters?.challenge
+  if (challenge !== undefined && !/^[\w-]{43}$/.test(challenge)) return undefined
+  return { o: origin, n: nonce, t: seconds() + 600, ...(app ? { a: 1 } : {}), ...(connect ? { c: 1 } : {}), ...(challenge ? { v: challenge } : {}) }
 }
 /** Where she goes back to with the result: the web app, or the phone app through its own link. */
 export const returnTo = (state: State, params: Record<string, string>) => `${state.a ? APP_LINK : `${state.o}/`}?${new URLSearchParams({ ...params, nonce: state.n })}`
@@ -195,7 +199,7 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
     // session (see connect), so nobody can be led into connecting their calendar to somebody else's account
     if (!data.refresh_token) return back({ google_error: 'failed' })
     const code = b64(randomBytes(32))
-    const item = { pk: `LOGIN#${sha(code)}`, sk: 'CONNECT', refresh: await seal(data.refresh_token), google: who.email, scope: data.scope, ttl: seconds() + 120 }
+    const item = { pk: `LOGIN#${sha(code)}`, sk: 'CONNECT', refresh: await seal(data.refresh_token), google: who.email, scope: data.scope, v: state.v, ttl: seconds() + 120 }
     await db.send(new PutCommand({ TableName: TABLE, Item: item }))
     return back({ google_connect: code })
   }
@@ -212,15 +216,18 @@ async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyR
   // So a reminder somebody sets for this address finds her phone (see push.ts); only an address Google checked is hers
   if (who.email && who.email_verified) await saveAddress(userId, who.email)
   if (data.access_token) access.set(userId, { token: data.access_token, until: Date.now() + ((data.expires_in ?? 3600) - 120) * 1000 })
-  return back({ google_code: await loginCode(userId) })
+  return back({ google_code: await loginCode(userId, state.v) })
 }
 
 /** A one-time code, good for two minutes, that the app swaps for its session (a session token never rides in a URL). */
-export async function loginCode(userId: string): Promise<string> {
+export async function loginCode(userId: string, challenge?: string): Promise<string> {
   const code = b64(randomBytes(32))
-  await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, ttl: seconds() + 120 } }))
+  await db.send(new PutCommand({ TableName: TABLE, Item: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN', userId, v: challenge, ttl: seconds() + 120 } }))
   return code
 }
+/** Does whoever brings a one-time code have the secret it was asked for with? (the web asks without one) */
+const proven = (used: Record<string, unknown> | undefined, verifier: unknown) =>
+  !used?.v || (typeof verifier === 'string' && verifier.length <= 128 && createHash('sha256').update(verifier).digest('base64url') === used.v)
 export const isGoogle = (userId: string) => userId.startsWith('g-')
 const account = async (userId: string) => (await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))).Item
 /** Is there a Google Calendar? Always when she signed in with Google; with Apple, once she connected one. */
@@ -228,11 +235,11 @@ export const hasCalendar = async (userId: string) => isGoogle(userId) || Boolean
 
 /** POST /google/connect { code }: puts the calendar she just allowed on the account she is signed in with (Apple). */
 async function connect(event: APIGatewayProxyEventV2, userId: string): Promise<APIGatewayProxyResultV2> {
-  const code = body(event).code
+  const { code, verifier } = body(event)
   if (isGoogle(userId) || typeof code !== 'string' || code.length > 100) return json(400, { error: 'Bad code' })
   const used = (await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `LOGIN#${sha(code)}`, sk: 'CONNECT' }, ReturnValues: 'ALL_OLD' }))).Attributes
   const item = await account(userId)
-  if (!used || !item || (used.ttl as number) < seconds()) return json(401, { error: 'That took too long. Try again.' })
+  if (!used || !item || !proven(used, verifier) || (used.ttl as number) < seconds()) return json(401, { error: 'That took too long. Try again.' })
   await db.send(new PutCommand({ TableName: TABLE, Item: { ...item, refresh: used.refresh, scope: used.scope, google: used.google } }))
   return json(200, { google: used.google })
 }
@@ -246,11 +253,15 @@ async function disconnect(userId: string): Promise<void> {
 
 /** POST /google/session { code } → { token, email, name }: the app's session on this device. */
 async function session(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  const code = body(event).code
+  const { code, verifier } = body(event)
   if (typeof code !== 'string' || code.length > 100) return json(400, { error: 'Bad code' })
   const used = await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `LOGIN#${sha(code)}`, sk: 'LOGIN' }, ReturnValues: 'ALL_OLD' }))
   const userId = used.Attributes?.userId as string | undefined
-  if (!userId || (used.Attributes?.ttl as number) < seconds()) return json(401, { error: 'Sign-in expired. Try again.' })
+  if (!userId || !proven(used.Attributes, verifier) || (used.Attributes?.ttl as number) < seconds()) return json(401, { error: 'Sign-in expired. Try again.' })
+  return newSession(userId)
+}
+/** She is who she says: a session for this device. */
+export async function newSession(userId: string): Promise<APIGatewayProxyResultV2> {
   const profile = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${userId}`, sk: 'GOOGLE' } }))
   if (!profile.Item) return json(401, { error: 'Sign-in expired. Try again.' })
   const token = b64(randomBytes(32))

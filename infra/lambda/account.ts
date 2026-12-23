@@ -47,7 +47,7 @@ async function deleteAccount(userId: string, own: string): Promise<void> {
   // Google and Apple stop listing the app under her account. Neither being down keeps her from leaving.
   // (A Google Calendar on an Apple account may also be somebody's Google sign-in here: that one keeps working)
   const shared = !isGoogle(userId) && typeof profile?.google === 'string' && (await accountOf(profile.google))?.startsWith('g-')
-  await Promise.all([profile?.refresh && !shared && revokeGoogle(profile.refresh as string), profile?.appleRefresh && revokeApple(profile.appleRefresh as string)])
+  await Promise.all([profile?.refresh && !shared && revokeGoogle(profile.refresh as string), profile?.appleRefresh && revokeApple(profile.appleRefresh as string, profile.appleClient as string | undefined)])
 
   // Her other devices first, so none saves her data again. A closed session keeps no trace of who it was, only that the
   // account is gone: the device then clears its own copy. This one goes last: until then she can try again.
