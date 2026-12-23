@@ -55,8 +55,8 @@ jobs:
 
   ios:
     if: contains(github.event.head_commit.message, '[testflight]')
-    runs-on: macos-26
-    timeout-minutes: 60
+    runs-on: macos-26-intel # the arm64 Macs were full three times in a row (nobody took the job in 15 minutes)
+    timeout-minutes: 90
     env:
       ARCHIVE: ${{ github.workspace }}/build/App.xcarchive
       BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
