@@ -4,7 +4,7 @@ import { Alert, AppState, Linking, Pressable, Text, View } from 'react-native'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, repeatLabel, toDateInput, toTimeInput } from '../../src/lib/date.js'
 import { allowNotifications } from '../../src/lib/push.native.js'
 import useClock from '../../src/lib/useClock.js'
-import { Button, Card, Choice, Empty, Field, Heading, IconButton, Note, Screen, Sheet, When } from './ui.js'
+import { Button, Card, Choice, Empty, Field, Heading, IconButton, Note, Screen, Sheet, useDelete, When } from './ui.js'
 import { styles, useColors } from './theme.js'
 
 const REPEAT = [['', 'Doesn’t repeat'], ['daily', 'Every day'], ['weekdays', 'Monday to Friday'], ['weekly', 'Every week']]
@@ -37,7 +37,7 @@ function EditReminder({ r, onSave, onClose }) {
     }
   }
   return (
-    <Sheet open title={r ? 'Edit reminder' : 'New reminder'} saveLabel={r ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !past && !saving}>
+    <Sheet open title={r ? 'Edit reminder' : 'New reminder'} saveLabel={r ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !past && !saving} changed={title.trim() !== (r?.title ?? '') || detail.trim() !== (r?.detail ?? '')}>
       {error !== '' && <Note style={{ color: color.danger }}>{error}</Note>}
       <Field label="Remind me to" value={title} onChangeText={setTitle} autoFocus={!r} maxLength={140} returnKeyType="done" />
       <When label="Day" mode="date" value={at} text={formatDay(toDateInput(at))} onChange={setDay} />
@@ -68,7 +68,7 @@ function Reminder({ r, past, onEdit, onRemove }) {
           {lines.map((l) => <Note key={l}>{l}</Note>)}
         </View>
       </Pressable>
-      <IconButton icon="close" label={`Delete ${r.title}`} onPress={() => onRemove(r.id)} />
+      <IconButton icon="close" label={`Delete ${r.title}`} onPress={() => onRemove(r.id, r.title)} />
     </Card>
   )
 }
@@ -91,7 +91,8 @@ export default function RemindersScreen({ data }) {
   const now = useClock()
   const [editing, setEditing] = useState(null) // a reminder, or {} for a new one
   const [allowed, setAllowed] = useAllowed()
-  const all = data.reminders.map((r) => ({ ...r, at: fromInputs(isRepeat(r.repeat) ? nextRepeat(r, now) : r.date, r.time) }))
+  const { gone, deleted, del } = useDelete(data.removeReminder)
+  const all = data.reminders.filter((r) => r.id !== gone).map((r) => ({ ...r, at: fromInputs(isRepeat(r.repeat) ? nextRepeat(r, now) : r.date, r.time) }))
   const next = all.filter((r) => r.at > now).sort((a, b) => a.at - b.at)
   const past = all.filter((r) => !(r.at > now)).sort((a, b) => b.at - a.at)
   const save = async (r) => {
@@ -105,7 +106,7 @@ export default function RemindersScreen({ data }) {
   const edit = (r) => (r.email ? Alert.alert('Ask Pamina to change it', `This reminder also goes to ${r.email}. Tell Pamina what to change, for example “move it to five”.`) : setEditing(r))
 
   return (
-    <Screen title="Reminders" addLabel="Add reminder" onAdd={() => setEditing({})}>
+    <Screen title="Reminders" addLabel="Add reminder" deleted={deleted} onAdd={() => setEditing({})}>
       {allowed === false && (
         <Card style={s.warning}>
           <Note style={{ color: color.soft }}>Notifications are off for Hey Reminders, so nothing will ring on this phone.</Note>
@@ -113,9 +114,9 @@ export default function RemindersScreen({ data }) {
         </Card>
       )}
       {!all.length && <Empty>No reminders yet. Tap Add, or ask Pamina.</Empty>}
-      {next.map((r) => <Reminder key={r.id} r={r} onEdit={edit} onRemove={data.removeReminder} />)}
+      {next.map((r) => <Reminder key={r.id} r={r} onEdit={edit} onRemove={del} />)}
       {past.length > 0 && <Heading>Past</Heading>}
-      {past.map((r) => <Reminder key={r.id} r={r} past onEdit={edit} onRemove={data.removeReminder} />)}
+      {past.map((r) => <Reminder key={r.id} r={r} past onEdit={edit} onRemove={del} />)}
       {editing && <EditReminder r={editing.id ? editing : undefined} onSave={save} onClose={() => setEditing(null)} />}
     </Screen>
   )

@@ -1,7 +1,8 @@
 // The pieces every screen is made of.
 import Ionicons from '@expo/vector-icons/Ionicons'
 import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
-import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Alert, AppState, KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { styles, useColors } from './theme.js'
 
@@ -21,8 +22,41 @@ export function Button({ label, onPress, kind = 'ghost', disabled, style }) {
   )
 }
 
-/** A screen with its title, an "add" button and what it lists. */
-export function Screen({ title, onAdd, addLabel, children }) {
+const UNDO_MS = 6000
+/**
+ * Deleting that can be taken back: it goes from the screen at once, and is really deleted a few seconds later, or on
+ * leaving the screen. Returns { gone (its id), deleted (for Screen), del(id, name) }.
+ */
+export function useDelete(remove) {
+  const [deleted, setDeleted] = useState(null) // { id, name }
+  const waiting = useRef(null) // { id, timer }
+  const removeRef = useRef(remove)
+  removeRef.current = remove
+  const settle = useCallback((really) => {
+    const w = waiting.current
+    if (!w) return
+    clearTimeout(w.timer)
+    waiting.current = null
+    if (really) removeRef.current(w.id)
+    setDeleted(null)
+  }, [])
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => state === 'background' && settle(true))
+    return () => {
+      sub.remove()
+      settle(true)
+    }
+  }, [settle])
+  const del = (id, name) => {
+    settle(true)
+    waiting.current = { id, timer: setTimeout(() => settle(true), UNDO_MS) }
+    setDeleted({ id, name })
+  }
+  return { gone: deleted?.id, deleted: deleted && { name: deleted.name, undo: () => settle(false) }, del }
+}
+
+/** A screen with its title, an "add" button and what it lists. deleted: what can still be taken back (see useDelete). */
+export function Screen({ title, onAdd, addLabel, deleted, children }) {
   const s = useStyles()
   const color = useColors()
   return (
@@ -36,7 +70,15 @@ export function Screen({ title, onAdd, addLabel, children }) {
           </Pressable>
         )}
       </View>
-      <ScrollView contentContainerStyle={s.content}>{children}</ScrollView>
+      <ScrollView contentContainerStyle={[s.content, deleted && s.aboveUndo]}>{children}</ScrollView>
+      {deleted && (
+        <View accessibilityLiveRegion="polite" style={s.undoBar}>
+          <Text numberOfLines={1} style={s.undoText}>Deleted “{deleted.name}”</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel="Undo" onPress={deleted.undo} hitSlop={8} style={({ pressed }) => [s.undo, pressed && s.pressed]}>
+            <Text style={s.undoLabel}>Undo</Text>
+          </Pressable>
+        </View>
+      )}
     </View>
   )
 }
@@ -56,15 +98,19 @@ export const Note = ({ children, style }) => <Text style={[useStyles().note, sty
 export const Empty = ({ children }) => <Text style={useStyles().empty}>{children}</Text>
 export const Card = ({ children, style }) => <View style={[useStyles().card, style]}>{children}</View>
 
-/** Something to fill in, sliding up over the screen. */
-export function Sheet({ open, title, onClose, onSave, canSave, saveLabel = 'Add', children }) {
+/** Something to fill in, sliding up over the screen. changed: she wrote something that closing it would lose. */
+export function Sheet({ open, title, onClose, onSave, canSave, changed, saveLabel = 'Add', children }) {
   const s = useStyles()
+  const close = () =>
+    changed
+      ? Alert.alert('Discard what you wrote?', '', [{ text: 'Keep writing', style: 'cancel' }, { text: 'Discard', style: 'destructive', onPress: onClose }], { cancelable: true })
+      : onClose()
   return (
-    <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+    <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
       <SafeAreaProvider>
         <SafeAreaView style={s.sheet}>
           <View style={s.sheetBar}>
-            <Button label="Cancel" onPress={onClose} />
+            <Button label="Cancel" onPress={close} />
             <Text accessibilityRole="header" numberOfLines={1} style={s.sheetTitle}>{title}</Text>
             <Button label={saveLabel} kind="primary" disabled={!canSave} onPress={onSave} />
           </View>
@@ -164,6 +210,11 @@ const useStyles = styles((color) => ({
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 20, paddingRight: 12, minHeight: 60 },
   title: { color: color.text, fontSize: 28, fontWeight: '700' },
   content: { paddingHorizontal: 20, paddingBottom: 28, gap: 10 },
+  aboveUndo: { paddingBottom: 92 },
+  undoBar: { position: 'absolute', left: 16, right: 16, bottom: 14, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 52, borderRadius: 16, paddingLeft: 18, paddingRight: 6, backgroundColor: color.dark ? '#e2e8f0' : '#0f172a' },
+  undoText: { flex: 1, color: color.dark ? '#0f172a' : '#ffffff', fontSize: 15 },
+  undo: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
+  undoLabel: { color: color.dark ? '#0f172a' : '#ffffff', fontSize: 16, fontWeight: '700', textDecorationLine: 'underline' },
   icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   heading: { color: color.muted, fontSize: 14, fontWeight: '600', marginTop: 10 },
   note: { color: color.muted, fontSize: 14, lineHeight: 20 },

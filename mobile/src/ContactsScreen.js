@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Pressable, Text } from 'react-native'
-import { Card, Empty, Field, IconButton, Note, Screen, Sheet } from './ui.js'
+import { Card, Empty, Field, IconButton, Note, Screen, Sheet, useDelete } from './ui.js'
 import { styles } from './theme.js'
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i
@@ -20,7 +20,7 @@ function EditContact({ contact, onSave, onClose }) {
     onClose()
   }
   return (
-    <Sheet open title={contact ? 'Edit contact' : 'New contact'} saveLabel={contact ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(name.trim()) && (!mail || EMAIL.test(mail))}>
+    <Sheet open title={contact ? 'Edit contact' : 'New contact'} saveLabel={contact ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(name.trim()) && (!mail || EMAIL.test(mail))} changed={name.trim() !== start.name || mail !== start.email.toLowerCase()}>
       <Field label="Name" value={name} onChangeText={setName} autoFocus maxLength={40} autoCapitalize="words" textContentType="name" returnKeyType="next" />
       <Field label="Email" value={email} onChangeText={setEmail} maxLength={80} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="emailAddress" returnKeyType="done" />
     </Sheet>
@@ -30,15 +30,17 @@ function EditContact({ contact, onSave, onClose }) {
 export default function ContactsScreen({ data }) {
   const s = useStyles()
   const [editing, setEditing] = useState(null) // the contact as it is saved, '' for a new one
+  const { gone, deleted, del } = useDelete(data.removeName)
+  const names = data.names.filter((n) => n !== gone)
   const save = (to) => {
     if (editing) data.removeName(editing)
     data.addName(to)
   }
   return (
-    <Screen title="Contacts" addLabel="Add contact" onAdd={() => setEditing('')}>
+    <Screen title="Contacts" addLabel="Add contact" deleted={deleted} onAdd={() => setEditing('')}>
       <Note>Add a person with their email once, then just say “send Carlos a reminder…”.</Note>
-      {!data.names.length && <Empty>No contacts yet. Tap + to add one.</Empty>}
-      {data.names.map((n) => {
+      {!names.length && <Empty>No contacts yet. Tap Add.</Empty>}
+      {names.map((n) => {
         const { name, email } = parts(n)
         return (
           <Card key={n} style={s.row}>
@@ -46,7 +48,7 @@ export default function ContactsScreen({ data }) {
               <Text style={s.name}>{name || email}</Text>
               {name && email ? <Note>{email}</Note> : null}
             </Pressable>
-            <IconButton icon="close" label={`Remove ${name || email}`} onPress={() => data.removeName(n)} />
+            <IconButton icon="close" label={`Remove ${name || email}`} onPress={() => del(n, name || email)} />
           </Card>
         )
       })}

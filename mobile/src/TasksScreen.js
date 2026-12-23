@@ -2,7 +2,7 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useState } from 'react'
 import { Pressable, Text, View } from 'react-native'
 import { formatDay, fromInputs, toDateInput } from '../../src/lib/date.js'
-import { Card, Choice, Empty, Field, IconButton, Menu, Screen, Sheet, When } from './ui.js'
+import { Card, Choice, Empty, Field, IconButton, Menu, Screen, Sheet, useDelete, When } from './ui.js'
 import { styles, useColors } from './theme.js'
 
 const PRIORITY = [['high', 'Urgent'], ['medium', 'Normal'], ['low', 'Low']]
@@ -12,17 +12,17 @@ const FILTERS = {
   Done: (t) => t.done,
 }
 
-/** A new task, or changing `task`. */
-function EditTask({ task, onSave, onClose }) {
+/** A new task (`urgent`: added from the urgent ones), or changing `task`. */
+function EditTask({ task, urgent, onSave, onClose }) {
   const [title, setTitle] = useState(task?.title ?? '')
-  const [priority, setPriority] = useState(task?.priority ?? 'medium')
+  const [priority, setPriority] = useState(task?.priority ?? (urgent ? 'high' : 'medium'))
   const [due, setDue] = useState(() => (!task ? new Date() : task.due ? fromInputs(task.due, '12:00') : null))
   const save = () => {
     onSave({ title: title.trim(), priority, due: due ? toDateInput(due) : '' })
     onClose()
   }
   return (
-    <Sheet open title={task ? 'Edit task' : 'New task'} saveLabel={task ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim())}>
+    <Sheet open title={task ? 'Edit task' : 'New task'} saveLabel={task ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim())} changed={title.trim() !== (task?.title ?? '')}>
       <Field label="What needs to get done?" value={title} onChangeText={setTitle} autoFocus={!task} maxLength={140} returnKeyType="done" />
       <Choice label="Due" options={[[true, 'On a day'], [false, 'No date']]} value={Boolean(due)} onChange={(on) => setDue(on ? (due ?? new Date()) : null)} />
       {due && <When label="Day" mode="date" value={due} text={formatDay(toDateInput(due))} onChange={setDue} />}
@@ -37,10 +37,11 @@ export default function TasksScreen({ data }) {
   const [filter, setFilter] = useState('Open')
   const [editing, setEditing] = useState(null) // a task, or {} for a new one
   const [chosen, setChosen] = useState(null) // the task whose menu is open
+  const { gone, deleted, del } = useDelete(data.removeTask)
   const today = toDateInput(new Date())
-  const shown = data.tasks.filter(FILTERS[filter])
+  const shown = data.tasks.filter((t) => t.id !== gone && FILTERS[filter](t))
   return (
-    <Screen title="Tasks" addLabel="Add task" onAdd={() => setEditing({})}>
+    <Screen title="Tasks" addLabel="Add task" deleted={deleted} onAdd={() => setEditing({})}>
       <Choice options={Object.keys(FILTERS).map((f) => [f, f])} value={filter} onChange={setFilter} />
       {!shown.length && <Empty>{data.tasks.length ? 'Nothing here.' : 'No tasks yet. Tap Add, or ask Pamina.'}</Empty>}
       {shown.map((t) => {
@@ -61,7 +62,7 @@ export default function TasksScreen({ data }) {
                 {lines.length > 0 && <Text style={[s.due, overdue && { color: color.danger }]}>{lines.join(' · ')}</Text>}
               </View>
             </Pressable>
-            <IconButton icon="close" label={`Delete ${t.title}`} onPress={() => data.removeTask(t.id)} />
+            <IconButton icon="close" label={`Delete ${t.title}`} onPress={() => del(t.id, t.title)} />
           </Card>
         )
       })}
@@ -74,12 +75,21 @@ export default function TasksScreen({ data }) {
             { icon: 'alert-circle-outline', label: 'Urgent', checked: !chosen.done && chosen.priority === 'high', onPress: () => data.updateTask(chosen.id, { done: false, priority: 'high' }) },
             { icon: 'checkmark-circle-outline', label: 'Done', checked: Boolean(chosen.done), onPress: () => data.updateTask(chosen.id, { done: true }) },
             { icon: 'create-outline', label: 'Edit', onPress: () => setEditing(chosen) },
-            { icon: 'trash-outline', label: 'Delete', danger: true, onPress: () => data.removeTask(chosen.id) },
+            { icon: 'trash-outline', label: 'Delete', danger: true, onPress: () => del(chosen.id, chosen.title) },
           ]}
         />
       )}
       {editing && (
-        <EditTask task={editing.id ? editing : undefined} onSave={(t) => (editing.id ? data.updateTask(editing.id, t) : data.addTask(t))} onClose={() => setEditing(null)} />
+        <EditTask
+          task={editing.id ? editing : undefined}
+          urgent={filter === 'Urgent'}
+          onSave={(t) => {
+            if (editing.id) return data.updateTask(editing.id, t)
+            data.addTask(t)
+            if (!FILTERS[filter](t)) setFilter('Open') // where the new one is
+          }}
+          onClose={() => setEditing(null)}
+        />
       )}
     </Screen>
   )
