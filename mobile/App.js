@@ -6,6 +6,7 @@ import useGoogle, { askSignIn, ready, refreshEvents, settleSignIn } from '../src
 import { whileOnScreen } from '../src/lib/onScreen.js'
 import useUserData, { moveToGoogle } from '../src/lib/userData.js'
 import AccountScreen from './src/AccountScreen.js'
+import CalendarScreen from './src/CalendarScreen.js'
 import ContactsScreen from './src/ContactsScreen.js'
 import RemindersScreen from './src/RemindersScreen.js'
 import SignInScreen from './src/SignInScreen.js'
@@ -17,7 +18,7 @@ import { useColors } from './src/theme.js'
 
 const DATA = 'pamina' // where this phone keeps her data (the web uses the same name: src/App.jsx)
 const ASKED_KEY = 'ceo-assistant:asked-sign-in'
-const SCREENS = { reminders: RemindersScreen, tasks: TasksScreen, contacts: ContactsScreen, account: AccountScreen }
+const SCREENS = { calendar: CalendarScreen, reminders: RemindersScreen, tasks: TasksScreen, contacts: ContactsScreen, account: AccountScreen }
 
 export default function App() {
   const [tab, setTab] = useState('pamina')

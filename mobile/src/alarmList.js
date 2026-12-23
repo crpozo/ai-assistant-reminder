@@ -22,10 +22,14 @@ export function alarmsFor(reminders, now = new Date()) {
     at = fromInputs(nextRepeat(r, now), r.time)
     // The phone repeats it for ever by itself, but from now on: one that starts later waits as single days
     // until it starts (there are more of them each time the app opens)
-    const soonest = r.repeat === 'weekly' ? addDays(now, 7) : fromInputs(nextRepeat({ ...r, date: toDateInput(now) }, now), r.time)
+    const [year, month, day] = r.date.split('-')
+    const byDate = r.repeat === 'monthly' || r.repeat === 'yearly'
+    const soonest = byDate ? fromInputs(nextRepeat({ ...r, date: `${year - 8 * Math.ceil((Math.max(0, year - now.getFullYear()) + 1) / 8)}-${month}-${day}` }, now), r.time) : r.repeat === 'weekly' ? addDays(now, 7) : fromInputs(nextRepeat({ ...r, date: toDateInput(now) }, now), r.time)
     if (at <= soonest) {
       if (r.repeat === 'daily') add(at, { type: 'daily', hour, minute })
       else if (r.repeat === 'weekly') add(at, { type: 'weekly', weekday: at.getDay() + 1, hour, minute })
+      else if (r.repeat === 'monthly') add(at, { type: 'monthly', day: at.getDate(), hour, minute })
+      else if (r.repeat === 'yearly') add(at, { type: 'yearly', day: at.getDate(), month: at.getMonth(), hour, minute })
       else for (const weekday of [2, 3, 4, 5, 6]) add(at, { type: 'weekly', weekday, hour, minute })
     } else {
       for (let n = 0; n < 5; n++, at = fromInputs(nextRepeat(r, at), r.time)) add(at, { type: 'date', date: at.getTime() })

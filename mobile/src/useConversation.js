@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import { AudioManager } from 'react-native-audio-api'
-import { askAssistant, commitAnswer } from '../../src/lib/api.js'
-import { applyActions, buildContext } from '../../src/lib/assistantContext.js'
+import { askAssistant, commitAnswer, sendEmail } from '../../src/lib/api.js'
+import { applyActions, buildContext, changeDraft, draftContext } from '../../src/lib/assistantContext.js'
 import {
   COMMIT_INCOMPLETE_MS, COMMIT_MS, CONTINUE_STALL_MS, cutsIn, ECHO_TAIL_MS, HOLD_MAX_MS, incomplete, ownWords, STOP, stripEcho, tidy, VOICE_HOLD_MS, worthAnswering,
 } from '../../src/lib/turns.js'
@@ -22,8 +22,6 @@ const nothing = { id: null, text: '', said: '', startedAt: 0, ms: 0 }
 
 // What the web does and this app does not yet: she says so instead of letting it look done
 const NOT_YET = {
-  draft_email: 'Emails can’t be written in this app yet · use heyreminders.com',
-  send_email: 'Emails can’t be sent from this app yet · use heyreminders.com',
   quiet_mode: 'Quiet mode isn’t in this app yet · tap the mic to mute',
 }
 const VOICE_KEY = 'ceo-assistant:voice-on'
@@ -49,6 +47,12 @@ export default function useConversation(data) {
   const [messages, setMessagesState] = useState([]) // { id, role: 'user' | 'assistant' | 'note', text }
   const messagesRef = useRef(messages)
   const [notice, setNotice] = useState('')
+  const [draft, setDraftState] = useState(null) // the email on screen: { to, toName, subject, body, status, error }
+  const draftRef = useRef(null)
+  const setDraft = useCallback((next) => {
+    draftRef.current = typeof next === 'function' ? next(draftRef.current) : next
+    setDraftState(draftRef.current)
+  }, [])
 
   const speechRef = useRef(null)
   const speaking = useRef(nothing) // the answer being said
@@ -138,6 +142,21 @@ export default function useConversation(data) {
     setMode(micOnRef.current ? 'listening' : 'idle')
   }, [setMessages, setMode])
 
+  /** Sends the email on screen: with its button, or when she says "send it". */
+  const sendDraft = useCallback(async () => {
+    const d = draftRef.current
+    if (!d || d.status === 'sending') return
+    if (!d.to || !d.subject || !d.body) return setDraft({ ...d, error: `Tap Edit and write the ${!d.to ? 'address' : !d.subject ? 'subject' : 'message'}` })
+    setDraft({ ...d, status: 'sending', error: '' })
+    try {
+      await sendEmail({ to: d.to, subject: d.subject, body: d.body })
+      setDraft(null)
+      add('note', `Email sent · ${d.to} · ${d.subject}`)
+    } catch (err) {
+      setDraft((cur) => (cur ? { ...cur, status: 'draft', error: err.message } : cur))
+    }
+  }, [add, setDraft])
+
   /** Changes her data, and says in the conversation what changed. */
   const act = useCallback(({ actions = [], refs }) => {
     for (const line of applyActions(actions, refs, dataRef.current)) add('note', line)
@@ -150,9 +169,14 @@ export default function useConversation(data) {
         const { label, seconds } = input
         setTimer(label, seconds).catch(() => add('note', 'The timer could not be set'))
         add('note', `Timer · ${label}, ${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`)
+      } else if (name === 'draft_email') setDraft((cur) => changeDraft(cur, input))
+      else if (name === 'send_email') sendDraft()
+      else if (name === 'discard_email') {
+        setDraft(null)
+        add('note', 'Email draft discarded')
       } else if (NOT_YET[name]) add('note', NOT_YET[name])
     }
-  }, [add, setVoiceOn])
+  }, [add, sendDraft, setDraft, setVoiceOn])
 
   const answer = useCallback(
     async ({ res, controller, endedAt }) => {
@@ -254,7 +278,7 @@ export default function useConversation(data) {
         const res = await askAssistant({
           message: text.slice(0, 2000),
           // (what the web has at the top of its Dashboard is in this app's Account tab)
-          context: ctx.text.replace(/(with the link )?(at the top of|on) the Dashboard/g, 'in the Account tab of this app'),
+          context: (draftContext(draftRef.current) + ctx.text.replace(/(with the link )?(at the top of|on) the Dashboard/g, 'in the Account tab of this app')).slice(0, 24900),
           history,
           fallback: FALLBACK,
           eventIds,
@@ -381,7 +405,10 @@ export default function useConversation(data) {
     listen()
   }, [interrupt, listen])
 
-  const clear = useCallback(() => setMessages(() => []), [setMessages])
+  const clear = useCallback(() => {
+    setMessages(() => [])
+    setDraft(null)
+  }, [setDraft, setMessages])
 
   /** Her voice on or off, at once: what she is saying goes on in silence, and is heard again from wherever it has got to. */
   const toggleVoice = useCallback(() => setVoiceOn(!voiceRef.current), [setVoiceOn])
@@ -419,5 +446,5 @@ export default function useConversation(data) {
     []
   )
 
-  return { mode, micOn, messages, interim: speech.interim, notice, voiceOn, toggleVoice, start, micOff, end, cutOff, clear }
+  return { mode, micOn, messages, interim: speech.interim, notice, voiceOn, toggleVoice, start, micOff, end, cutOff, clear, draft, setDraft, sendDraft }
 }

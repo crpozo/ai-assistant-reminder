@@ -7,7 +7,7 @@ import useClock from '../../src/lib/useClock.js'
 import { firstName, greeting } from '../../src/lib/user.js'
 import Orb from './Orb.js'
 import { styles, useColors } from './theme.js'
-import { Button } from './ui.js'
+import { Button, Field, Note, Sheet } from './ui.js'
 import useConversation from './useConversation.js'
 
 const STATUS = { idle: '', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Talk or tap the orb to interrupt' }
@@ -36,6 +36,48 @@ function AiConsent({ open, onAllow, onClose }) {
         </View>
       </View>
     </Modal>
+  )
+}
+
+/** The email she asked for: nothing is sent until she taps Send or says "send it". */
+function EmailDraft({ draft, onChange, onSend, onDiscard }) {
+  const s = useStyles()
+  const color = useColors()
+  const [form, setForm] = useState(null)
+  const { to, toName, subject, body, status, error } = draft
+  const sending = status === 'sending'
+  const set = (key) => (v) => setForm((f) => ({ ...f, [key]: v }))
+  return (
+    <View style={s.draft}>
+      <Text accessibilityRole="header" style={s.strong}>Email draft</Text>
+      <Note>To: {to ? `${toName ? `${toName} · ` : ''}${to}` : 'no address yet'}</Note>
+      <Text style={s.strong}>{subject || 'No subject'}</Text>
+      <Text style={s.body}>{body}</Text>
+      {error ? <Text accessibilityLiveRegion="polite" style={[s.body, { color: color.danger }]}>{error}</Text> : null}
+      <View style={[s.row, s.wrap]}>
+        <Button label="Discard" disabled={sending} onPress={onDiscard} />
+        <Button label="Edit" disabled={sending} onPress={() => setForm({ to: to ?? '', subject: subject ?? '', body: body ?? '' })} />
+        <Button label={sending ? 'Sending…' : 'Send'} kind="primary" disabled={sending} onPress={onSend} />
+      </View>
+      {form && (
+        <Sheet
+          open
+          title="Edit email"
+          saveLabel="Save"
+          canSave
+          changed={form.to !== (to ?? '') || form.subject !== (subject ?? '') || form.body !== (body ?? '')}
+          onClose={() => setForm(null)}
+          onSave={() => {
+            onChange({ to: form.to.trim(), subject: form.subject.trim(), body: form.body.trim(), error: '' })
+            setForm(null)
+          }}
+        >
+          <Field label="To" value={form.to} onChangeText={set('to')} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" maxLength={120} />
+          <Field label="Subject" value={form.subject} onChangeText={set('subject')} maxLength={150} />
+          <Field label="Message" value={form.body} onChangeText={set('body')} multiline maxLength={3000} />
+        </Sheet>
+      )}
+    </View>
   )
 }
 
@@ -75,7 +117,7 @@ export default function VoiceScreen({ data, active }) {
     c.start()
   }
   const status = c.notice || (c.mode === 'speaking' && !c.voiceOn ? 'Muted · tap the speaker to hear her' : c.mode === 'speaking' && !c.micOn ? 'Tap the orb to interrupt' : STATUS[c.mode]) || (c.micOn ? '' : 'Tap the mic to talk')
-  const talking = c.messages.length > 0 || c.interim
+  const talking = c.messages.length > 0 || c.interim || c.draft
 
   return (
     <View style={s.screen}>
@@ -106,6 +148,7 @@ export default function VoiceScreen({ data, active }) {
               </View>
             )
           )}
+          {c.draft ? <EmailDraft draft={c.draft} onChange={(patch) => c.setDraft((d) => ({ ...d, ...patch }))} onSend={c.sendDraft} onDiscard={() => c.setDraft(null)} /> : null}
           {c.interim ? (
             <View style={[s.message, s.user, s.interim]}>
               <Text style={s.said}>{c.interim}</Text>
@@ -186,4 +229,6 @@ const useStyles = styles((color) => ({
   strong: { color: color.text, fontWeight: '600' },
   link: { color: color.accent, textDecorationLine: 'underline' },
   row: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
+  wrap: { flexWrap: 'wrap', gap: 8 },
+  draft: { gap: 6, borderRadius: 18, borderWidth: 1, borderColor: color.accent, backgroundColor: color.card, padding: 14 },
 }))

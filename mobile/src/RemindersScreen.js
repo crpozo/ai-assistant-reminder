@@ -1,13 +1,12 @@
 import * as Notifications from 'expo-notifications'
-import { useEffect, useState } from 'react'
-import { Alert, AppState, Linking, Pressable, Text, View } from 'react-native'
-import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, repeatLabel, toDateInput, toTimeInput } from '../../src/lib/date.js'
+import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Alert, AppState, BackHandler, Linking, Pressable, Text, View } from 'react-native'
+import { formatDay, formatMonth, formatTime, fromInputs, isRepeat, nextRepeat, REPEAT_OPTIONS, repeatLabel, startOfDay, toDateInput, toTimeInput } from '../../src/lib/date.js'
 import { allowNotifications } from '../../src/lib/push.native.js'
 import useClock from '../../src/lib/useClock.js'
 import { Button, Card, Choice, Empty, Field, Heading, IconButton, Note, Screen, Sheet, useDelete, When } from './ui.js'
 import { styles, useColors } from './theme.js'
 
-const REPEAT = [['', 'Doesn’t repeat'], ['daily', 'Every day'], ['weekdays', 'Monday to Friday'], ['weekly', 'Every week']]
 const nextHour = () => {
   const d = new Date()
   d.setHours(d.getHours() + 1, 0, 0, 0)
@@ -43,7 +42,8 @@ function EditReminder({ r, onSave, onClose }) {
       <When label="Day" mode="date" value={at} text={formatDay(toDateInput(at))} onChange={setDay} />
       <When label="Time" mode="time" value={at} text={formatTime(at)} onChange={setTime} />
       {past && <Note style={{ color: color.danger }}>That time has already passed.</Note>}
-      <Choice label="Repeat" options={REPEAT} value={repeat} onChange={setRepeat} />
+      <Choice label="Repeat" options={REPEAT_OPTIONS} value={repeat} onChange={setRepeat} />
+      {repeat ? <Note>{repeatLabel(repeat, toDateInput(at))}</Note> : null}
       <Field label="Note (optional)" value={detail} onChangeText={setDetail} maxLength={200} returnKeyType="done" />
     </Sheet>
   )
@@ -85,16 +85,44 @@ function useAllowed() {
   return [allowed, setAllowed]
 }
 
+/** The ones from other days that already came, by month. */
+function History({ list, deleted, onEdit, onRemove, onClear, onBack }) {
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => (onBack(), true))
+    return () => sub.remove()
+  }, [onBack])
+  const months = [...new Set(list.map((r) => formatMonth(r.at)))]
+  const clear = () =>
+    Alert.alert('Clear the history?', `${list.length === 1 ? 'One past reminder is' : `${list.length} past reminders are`} deleted for good. The ones still to come stay.`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: onClear }], { cancelable: true })
+  return (
+    <Screen title="History" onBack={onBack} deleted={deleted}>
+      {!list.length && <Empty>Nothing here.</Empty>}
+      {months.map((m) => (
+        <Fragment key={m}>
+          <Heading>{m}</Heading>
+          {list.filter((r) => formatMonth(r.at) === m).map((r) => <Reminder key={r.id} r={r} past onEdit={onEdit} onRemove={onRemove} />)}
+        </Fragment>
+      ))}
+      {list.length > 0 && <Button label="Clear history" onPress={clear} />}
+    </Screen>
+  )
+}
+
 export default function RemindersScreen({ data }) {
   const s = useStyles()
   const color = useColors()
   const now = useClock()
   const [editing, setEditing] = useState(null) // a reminder, or {} for a new one
+  const [history, setHistory] = useState(false)
+  const back = useCallback(() => setHistory(false), [])
   const [allowed, setAllowed] = useAllowed()
   const { gone, deleted, del } = useDelete(data.removeReminder)
   const all = data.reminders.filter((r) => r.id !== gone).map((r) => ({ ...r, at: fromInputs(isRepeat(r.repeat) ? nextRepeat(r, now) : r.date, r.time) }))
   const next = all.filter((r) => r.at > now).sort((a, b) => a.at - b.at)
   const past = all.filter((r) => !(r.at > now)).sort((a, b) => b.at - a.at)
+  // Only today's stay in sight: from the next day on they are in the history
+  const today = past.filter((r) => r.at >= startOfDay(now))
+  const older = past.filter((r) => r.at < startOfDay(now))
   const save = async (r) => {
     if (editing.id) {
       const but = await data.editReminder(editing.id, r)
@@ -105,6 +133,15 @@ export default function RemindersScreen({ data }) {
   // By email, or to somebody else: only the server can write that one again
   const edit = (r) => (r.email ? Alert.alert('Ask Pamina to change it', `This reminder also goes to ${r.email}. Tell Pamina what to change, for example “move it to five”.`) : setEditing(r))
 
+  const form = editing && <EditReminder r={editing.id ? editing : undefined} onSave={save} onClose={() => setEditing(null)} />
+  if (history)
+    return (
+      <>
+        <History list={older} deleted={deleted} onEdit={edit} onRemove={del} onClear={() => data.forgetReminders(older.map((r) => r.id))} onBack={back} />
+        {form}
+      </>
+    )
+
   return (
     <Screen title="Reminders" addLabel="Add reminder" deleted={deleted} onAdd={() => setEditing({})}>
       {allowed === false && (
@@ -113,11 +150,12 @@ export default function RemindersScreen({ data }) {
           <Button label="Open Settings" onPress={() => Linking.openSettings()} />
         </Card>
       )}
-      {!all.length && <Empty>No reminders yet. Tap Add, or ask Pamina.</Empty>}
+      {!next.length && !today.length && <Empty>Nothing coming up. Tap Add, or ask Pamina.</Empty>}
       {next.map((r) => <Reminder key={r.id} r={r} onEdit={edit} onRemove={del} />)}
-      {past.length > 0 && <Heading>Past</Heading>}
-      {past.map((r) => <Reminder key={r.id} r={r} past onEdit={edit} onRemove={del} />)}
-      {editing && <EditReminder r={editing.id ? editing : undefined} onSave={save} onClose={() => setEditing(null)} />}
+      {today.length > 0 && <Heading>Earlier today</Heading>}
+      {today.map((r) => <Reminder key={r.id} r={r} past onEdit={edit} onRemove={del} />)}
+      {older.length > 0 && <Button label={`History (${older.length})`} onPress={() => setHistory(true)} />}
+      {form}
     </Screen>
   )
 }

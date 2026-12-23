@@ -55,14 +55,15 @@ export function useDelete(remove) {
   return { gone: deleted?.id, deleted: deleted && { name: deleted.name, undo: () => settle(false) }, del }
 }
 
-/** A screen with its title, an "add" button and what it lists. deleted: what can still be taken back (see useDelete). */
-export function Screen({ title, onAdd, addLabel, deleted, children }) {
+/** A screen with its title, an "add" button (or one to go back) and what it lists. deleted: what can still be taken back (see useDelete). */
+export function Screen({ title, onAdd, addLabel, onBack, deleted, children }) {
   const s = useStyles()
   const color = useColors()
   return (
     <View style={s.screen}>
       <View style={s.header}>
-        <Text accessibilityRole="header" style={s.title}>{title}</Text>
+        {onBack && <IconButton icon="chevron-back" label="Back" size={26} tint={color.text} onPress={onBack} />}
+        <Text accessibilityRole="header" style={[s.title, onBack && s.fill]}>{title}</Text>
         {onAdd && (
           <Pressable accessibilityRole="button" accessibilityLabel={addLabel} onPress={onAdd} hitSlop={4} style={({ pressed }) => [s.button, s.primary, s.add, pressed && s.pressed]}>
             <Ionicons name="add" size={22} color={color.onAccent} />
@@ -162,7 +163,7 @@ export function Field({ label, ...props }) {
   return (
     <View style={s.field}>
       <Text style={s.label}>{label}</Text>
-      <TextInput accessibilityLabel={label} placeholderTextColor={color.muted} keyboardAppearance={color.dark ? 'dark' : 'light'} style={s.input} {...props} />
+      <TextInput accessibilityLabel={label} placeholderTextColor={color.muted} keyboardAppearance={color.dark ? 'dark' : 'light'} style={[s.input, props.multiline && s.tall]} {...props} />
     </View>
   )
 }
@@ -242,6 +243,7 @@ const useStyles = styles((color) => ({
   field: { gap: 8 },
   label: { color: color.soft, fontSize: 15, fontWeight: '500' },
   input: { color: color.text, fontSize: 17, backgroundColor: color.card, borderRadius: 12, borderWidth: 1, borderColor: color.line, paddingHorizontal: 14, minHeight: 50 },
+  tall: { minHeight: 140, paddingVertical: 12, textAlignVertical: 'top' },
   choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   choice: { minHeight: 44, justifyContent: 'center', borderRadius: 22, paddingHorizontal: 16, borderWidth: 1, borderColor: color.line, backgroundColor: color.card },
   chosen: { backgroundColor: color.accent, borderColor: color.accent },

@@ -4,6 +4,7 @@ import { styles, useColors } from './theme.js'
 
 const TABS = [
   ['pamina', 'Pamina', 'mic'],
+  ['calendar', 'Calendar', 'calendar'],
   ['reminders', 'Reminders', 'notifications'],
   ['tasks', 'Tasks', 'checkmark-circle'],
   ['contacts', 'Contacts', 'people'],

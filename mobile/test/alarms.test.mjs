@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { nextRepeat, repeatsOn } from '../../src/lib/date.js'
 import { alarmsFor } from '../src/alarmList.js'
 
 const now = new Date(2026, 11, 23, 15, 0) // a Wednesday, at three in the afternoon
@@ -20,6 +21,15 @@ test('every week: on its own weekday (Sunday is 1)', () => {
   assert.deepEqual(triggers(r({ repeat: 'weekly' })), [{ type: 'weekly', weekday: 5, hour: 9, minute: 30 }]) // tomorrow, Thursday
   assert.equal(triggers(r({ repeat: 'weekly', date: '2026-12-27' }))[0].weekday, 1)
   assert.equal(triggers(r({ repeat: 'weekly', date: '2026-12-23' }))[0].weekday, 4) // today, already passed: next Wednesday
+})
+test('every month and every year', () => {
+  assert.deepEqual(triggers(r({ repeat: 'monthly', date: '2026-01-05' })), [{ type: 'monthly', day: 5, hour: 9, minute: 30 }])
+  assert.deepEqual(triggers(r({ repeat: 'yearly', date: '2020-12-23' })), [{ type: 'yearly', day: 23, month: 11, hour: 9, minute: 30 }])
+  assert.equal(nextRepeat(r({ repeat: 'yearly', date: '2026-12-23' }), now), '2027-12-23')
+  assert.equal(nextRepeat(r({ repeat: 'monthly', date: '2026-08-31' }), new Date(2026, 8, 1)), '2026-10-31') // September has no 31
+  assert.equal(nextRepeat(r({ repeat: 'yearly', date: '2024-02-29' }), now), '2028-02-29')
+  assert.ok(repeatsOn(r({ repeat: 'yearly', date: '2026-12-23' }), '2027-12-23') && !repeatsOn(r({ repeat: 'yearly', date: '2026-12-23' }), '2027-01-23'))
+  assert.equal(triggers(r({ repeat: 'yearly', date: '2028-05-01' }))[0].type, 'date') // starts later: not before
 })
 test('one that starts later stays quiet until then', () => {
   for (const repeat of ['daily', 'weekdays', 'weekly']) {

@@ -5,7 +5,9 @@ import { formatDay, fromInputs, toDateInput } from '../../src/lib/date.js'
 import { Card, Choice, Empty, Field, IconButton, Menu, Screen, Sheet, useDelete, When } from './ui.js'
 import { styles, useColors } from './theme.js'
 
-const PRIORITY = [['high', 'Urgent'], ['medium', 'Normal'], ['low', 'Low']]
+// (Pamina may save one as low: on screen it is a normal one, as nothing tells them apart)
+const PRIORITY = [['medium', 'Normal'], ['high', 'Urgent']]
+const urgentFirst = (a, b) => (b.priority === 'high') - (a.priority === 'high')
 const FILTERS = {
   Open: (t) => !t.done,
   Urgent: (t) => !t.done && t.priority === 'high',
@@ -15,7 +17,7 @@ const FILTERS = {
 /** A new task (`urgent`: added from the urgent ones), or changing `task`. */
 function EditTask({ task, urgent, onSave, onClose }) {
   const [title, setTitle] = useState(task?.title ?? '')
-  const [priority, setPriority] = useState(task?.priority ?? (urgent ? 'high' : 'medium'))
+  const [priority, setPriority] = useState((task ? task.priority === 'high' : urgent) ? 'high' : 'medium')
   const [due, setDue] = useState(() => (!task ? new Date() : task.due ? fromInputs(task.due, '12:00') : null))
   const save = () => {
     onSave({ title: title.trim(), priority, due: due ? toDateInput(due) : '' })
@@ -39,19 +41,20 @@ export default function TasksScreen({ data }) {
   const [chosen, setChosen] = useState(null) // the task whose menu is open
   const { gone, deleted, del } = useDelete(data.removeTask)
   const today = toDateInput(new Date())
-  const shown = data.tasks.filter((t) => t.id !== gone && FILTERS[filter](t))
+  const shown = data.tasks.filter((t) => t.id !== gone && FILTERS[filter](t)).sort(urgentFirst)
   return (
-    <Screen title="Tasks" addLabel="Add task" deleted={deleted} onAdd={() => setEditing({})}>
+    <Screen title="Tasks" addLabel="Add task" deleted={deleted} onAdd={filter === 'Done' ? undefined : () => setEditing({})}>
       <Choice options={Object.keys(FILTERS).map((f) => [f, f])} value={filter} onChange={setFilter} />
       {!shown.length && <Empty>{data.tasks.length ? 'Nothing here.' : 'No tasks yet. Tap Add, or ask Pamina.'}</Empty>}
       {shown.map((t) => {
         const overdue = !t.done && t.due && t.due < today
-        const lines = [t.due && `${overdue ? 'Overdue · ' : 'Due '}${formatDay(t.due)}`, t.priority === 'high' && 'Urgent'].filter(Boolean)
+        const lines = [t.due && `${overdue ? 'Overdue · ' : 'Due '}${formatDay(t.due)}`].filter(Boolean)
+        const urgent = !t.done && t.priority === 'high'
         return (
           <Card key={t.id} style={s.row}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={[t.title, t.done && 'Done', ...lines].filter(Boolean).join(', ')}
+              accessibilityLabel={[t.title, t.done && 'Done', urgent && 'Urgent', ...lines].filter(Boolean).join(', ')}
               accessibilityHint="Opens what you can do with it"
               onPress={() => setChosen(t)}
               style={s.task}
@@ -59,6 +62,12 @@ export default function TasksScreen({ data }) {
               <Ionicons name={t.done ? 'checkmark-circle' : 'ellipse-outline'} size={26} color={t.done ? color.accent : color.muted} />
               <View style={s.what}>
                 <Text style={[s.title, t.done && s.done]}>{t.title}</Text>
+                {urgent && (
+                  <View style={s.urgent}>
+                    <Ionicons name="alert-circle" size={15} color={color.danger} />
+                    <Text style={s.urgentText}>Urgent</Text>
+                  </View>
+                )}
                 {lines.length > 0 && <Text style={[s.due, overdue && { color: color.danger }]}>{lines.join(' · ')}</Text>}
               </View>
             </Pressable>
@@ -101,5 +110,7 @@ const useStyles = styles((color) => ({
   what: { flex: 1, gap: 2 },
   title: { color: color.text, fontSize: 17, fontWeight: '500' },
   done: { color: color.muted, textDecorationLine: 'line-through' },
+  urgent: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  urgentText: { color: color.danger, fontSize: 14, fontWeight: '600' },
   due: { color: color.muted, fontSize: 14 },
 }))
