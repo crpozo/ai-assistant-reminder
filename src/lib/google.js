@@ -144,6 +144,7 @@ export async function addGoogleEvent(e) {
         allDay: Boolean(e.allDay),
         calendar: e.source,
         location: e.location,
+        repeat: e.repeat,
         guests: e.guests,
         meet: e.meet === true,
         tz: Intl.DateTimeFormat().resolvedOptions().timeZone,

@@ -1,7 +1,7 @@
 import Account from './Account.jsx'
 import ContactList from './ContactList.jsx'
 import CalendarCard from './calendar/CalendarCard.jsx'
-import { calendarCategories } from '../data/categories.js'
+import { calendarCategories } from '../lib/categories.js'
 import useUserData from '../lib/userData.js'
 import { askSignIn, connectCalendar, disconnectCalendar } from '../lib/google.js'
 

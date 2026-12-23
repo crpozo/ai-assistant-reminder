@@ -4,6 +4,21 @@
 import { addDays, formatDay, formatLongDate, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, repeatLabel, repeatsOn, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 
+/** The email draft on screen, as context for the model (ref [d1]). */
+export function draftContext(d) {
+  if (!d) return ''
+  const to = d.to ? `${d.to}${d.toName ? ` (${d.toName})` : ''}` : `(missing)${d.toName ? ` for ${d.toName}` : ''}`
+  return `Email draft on her screen, not sent yet:\n- [d1] To: ${to}\n  Subject: ${d.subject || '(none)'}\n  Body: ${(d.body || '(empty)').slice(0, 1500)}\n\n`
+}
+/** The draft on screen with what a draft_email action changes in it. */
+export function changeDraft(cur, input) {
+  const fields = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+  // An email for somebody else whose address isn't known yet never keeps the address of the draft before it
+  const other = fields.toName && !fields.to && (cur?.toName ? fields.toName.toLowerCase() !== cur.toName.toLowerCase() : Boolean(fields.body))
+  const { to: _to, ...kept } = cur ?? {}
+  return { ...(other ? kept : (cur ?? {})), ...fields, status: 'draft', error: '' }
+}
+
 export function buildContext(now, { tasks, reminders, events, memories = [], names = [], me = '', google = null }) {
   const refs = {}
   const today = toDateInput(now)
@@ -155,8 +170,9 @@ export function applyActions(actions = [], refs = {}, data) {
           end,
           allDay,
           location: i.location || undefined,
+          ...(isRepeat(i.repeat) ? { repeat: i.repeat } : {}),
         })
-        notes.push(`Added to calendar · ${i.title}, ${formatDay(i.date)}${allDay ? '' : ` ${clock(start)}`}`)
+        notes.push(`Added to calendar · ${i.title}, ${isRepeat(i.repeat) ? repeatLabel(i.repeat, i.date) : formatDay(i.date)}${allDay ? '' : ` ${clock(start)}`}`)
       } else if (name === 'add_task') {
         data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
         notes.push(`Task added · ${i.title}`)

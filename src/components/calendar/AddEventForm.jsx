@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { ghostBtn, inputClass, primaryBtn } from '../forms.js'
-import { fromInputs, toDateInput } from '../../lib/date.js'
+import { fromInputs, REPEAT_OPTIONS, toDateInput } from '../../lib/date.js'
 
 // New event on the given day; times default to the next full hour, one hour long
 export default function AddEventForm({ day, sources, onAdd, onClose }) {
@@ -9,7 +9,9 @@ export default function AddEventForm({ day, sources, onAdd, onClose }) {
   const pad = (n) => String(n).padStart(2, '0')
 
   const [title, setTitle] = useState('')
-  const [date, setDate] = useState(() => toDateInput(day))
+  const [chosen, setDate] = useState(null) // until she picks a day, it follows the calendar
+  const date = chosen ?? toDateInput(day)
+  const [repeat, setRepeat] = useState('')
   const [from, setFrom] = useState(`${pad(start.getHours())}:00`)
   const [to, setTo] = useState(`${pad(start.getHours() + 1)}:00`)
   const [allDay, setAllDay] = useState(false)
@@ -32,7 +34,7 @@ export default function AddEventForm({ day, sources, onAdd, onClose }) {
       setError('End time must be after the start time.')
       return
     }
-    onAdd({ title: title.trim(), source, start: s, end, allDay, location: location.trim() || undefined })
+    onAdd({ title: title.trim(), source, start: s, end, allDay, location: location.trim() || undefined, ...(repeat ? { repeat } : {}) })
     onClose()
   }
 
@@ -59,6 +61,13 @@ export default function AddEventForm({ day, sources, onAdd, onClose }) {
         <input type="checkbox" checked={allDay} onChange={(e) => setAllDay(e.target.checked)} className="h-4 w-4 accent-cyan-400" />
         All day
       </label>
+      <select value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Repeat" className={`${inputClass} col-span-2`}>
+        {REPEAT_OPTIONS.map(([id, name]) => (
+          <option key={id} value={id}>
+            {name}
+          </option>
+        ))}
+      </select>
       <select value={source} onChange={(e) => setSource(e.target.value)} aria-label="Calendar" className={`${inputClass} col-span-2`}>
         {sources.map((s) => (
           <option key={s.id} value={s.id}>

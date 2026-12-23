@@ -3,7 +3,7 @@
 // Google Calendar (see google.js) and the rest is kept on the server under her account (see "The same on every device").
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
-import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
+import { addMonths, formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
 import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 import { unregisterPush } from './push.js'
 import { AI_KEY } from './aiConsent.js'
@@ -223,6 +223,34 @@ const subscribe = (l) => {
   return () => listeners.delete(l)
 }
 
+const EXPANDED = new WeakMap()
+/** Events kept on this device that repeat, as one event for each time they come (two years ahead; ten, once a year). */
+export function eachTime(events, now = new Date()) {
+  if (!events.some((e) => isRepeat(e.repeat))) return events
+  const day = toDateInput(now)
+  const made = EXPANDED.get(events)
+  if (made?.day === day) return made.list
+  const list = events
+    .flatMap((e) => {
+      if (!isRepeat(e.repeat)) return [e]
+      const out = []
+      const until = addMonths(now, e.repeat === 'yearly' ? 120 : 24)
+      const byDate = e.repeat === 'yearly' || e.repeat === 'monthly' // (counted from its first day: the 31st stays the 31st)
+      let r = { repeat: e.repeat, date: toDateInput(e.start), time: toTimeInput(e.start) }
+      let start = new Date(e.start.getTime() - 1)
+      for (;;) {
+        const date = nextRepeat(r, start)
+        start = fromInputs(date, r.time)
+        if (start > until && out.length) return out
+        out.push({ ...e, id: `${e.id}@${date}`, start, end: new Date(start.getTime() + (e.end - e.start)), repeats: true })
+        if (!byDate) r = { ...r, date }
+      }
+    })
+    .sort(byStart)
+  EXPANDED.set(events, { day, list })
+  return list
+}
+
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()))
 const byStart = (a, b) => a.start - b.start
 const byTime = (a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.date || ''} ${b.time || ''}`)
@@ -235,9 +263,14 @@ const byTime = (a, b) => `${a.date || ''} ${a.time || ''}`.localeCompare(`${b.da
 export function toCarryOver(now, data, googleEvents, { withReminders = false, me = '' } = {}) {
   const same = (title, start) => googleEvents.find((g) => g.title === title && g.start.getTime() === start.getTime())
   const events = data.events
+    .map((e) => {
+      if (!isRepeat(e.repeat)) return { ...e, local: e }
+      const start = fromInputs(nextRepeat({ repeat: e.repeat, date: toDateInput(e.start), time: toTimeInput(e.start) }, new Date(now.getTime() - 1)), toTimeInput(e.start))
+      return { ...e, local: e, start, end: new Date(start.getTime() + (e.end - e.start)) }
+    })
     .filter((e) => (e.allDay ? e.start >= startOfDay(now) : e.end >= now))
     .map((e) => ({
-      local: e,
+      local: e.local,
       same: same(e.title, e.start),
       body: {
         title: e.title,
@@ -247,6 +280,7 @@ export function toCarryOver(now, data, googleEvents, { withReminders = false, me
         allDay: Boolean(e.allDay),
         calendar: e.source,
         location: e.location,
+        ...(isRepeat(e.repeat) ? { repeat: e.repeat } : {}),
       },
     }))
   const reminders = !withReminders
@@ -374,7 +408,10 @@ export default function useUserData(email) {
     (e) => change((d) => ({ ...d, events: [...d.events, { id: newId(), allDay: false, ...e }].sort(byStart) })),
     [change]
   )
-  const removeEvent = useCallback((id) => change((d) => ({ ...d, events: d.events.filter((e) => e.id !== id) })), [change])
+  // (one that repeats goes whole: see eachTime)
+  const removeEvent = useCallback((id) => change((d) => ({ ...d, events: d.events.filter((e) => e.id !== String(id).split('@')[0]) })), [change])
+  /** Past reminders off her list. What they left on her Google Calendar stays there. */
+  const forgetReminders = useCallback((ids) => change((d) => ({ ...d, reminders: d.reminders.filter((r) => !ids.includes(r.id)) })), [change])
 
   const addMemory = useCallback(
     (fact) => change((d) => ({ ...d, memories: [...(d.memories ?? []), { id: newId(), fact }].slice(-50) })),
@@ -412,7 +449,7 @@ export default function useUserData(email) {
         refreshEvents,
         myEmail: data.myEmail || google.profile.email,
       }
-    : { addEvent, removeEvent, myEmail: data.myEmail || google.profile?.email || '' }
+    : { events: eachTime(data.events), addEvent, removeEvent, myEmail: data.myEmail || google.profile?.email || '' }
 
   return {
     ...data,
@@ -425,6 +462,7 @@ export default function useUserData(email) {
     updateReminder,
     editReminder,
     removeReminder,
+    forgetReminders,
     addMemory,
     removeMemory,
     addName,

@@ -5,7 +5,7 @@ import { CheckIcon, MicIcon, MicOffIcon, SpeakerIcon, SpeakerOffIcon } from './I
 import { firstName, greeting } from '../lib/user.js'
 import useClock from '../lib/useClock.js'
 import { formatDay, formatTime as clock, fromInputs, isRepeat, isSameDay, nextRepeat, toDateInput } from '../lib/date.js'
-import { applyActions, buildContext } from '../lib/assistantContext.js'
+import { applyActions, buildContext, changeDraft, draftContext } from '../lib/assistantContext.js'
 import { fixNames } from '../lib/names.js'
 import {
   COMMIT_INCOMPLETE_MS, COMMIT_MS, CONTINUE_STALL_MS, cutsIn, ECHO_TAIL_MS, HOLD_MAX_MS, incomplete, ownWords, STOP, stripEcho, tidy, VOICE_HOLD_MS, worthAnswering,
@@ -96,12 +96,6 @@ function saveTalk(email, messages) {
   }
 }
 
-// The email draft on screen, as context for the model (ref [d1])
-function draftContext(d) {
-  if (!d) return ''
-  const to = d.to ? `${d.to}${d.toName ? ` (${d.toName})` : ''}` : `(missing)${d.toName ? ` for ${d.toName}` : ''}`
-  return `Email draft on her screen, not sent yet:\n- [d1] To: ${to}\n  Subject: ${d.subject || '(none)'}\n  Body: ${(d.body || '(empty)').slice(0, 1500)}\n\n`
-}
 const mmss = (ms) => {
   const s = Math.max(0, Math.ceil(ms / 1000))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
@@ -313,13 +307,7 @@ export default function AssistantPanel({ user, active = true }) {
           setCountdowns((c) => [...c, { id: String(Date.now() + Math.random()), label: i.label, endsAt: Date.now() + i.seconds * 1000 }])
           lines.push(`Timer · ${i.label}, ${mmss(i.seconds * 1000)}`)
         } else if (name === 'draft_email') {
-          const fields = Object.fromEntries(Object.entries(i).filter(([, v]) => v !== undefined && v !== null && v !== ''))
-          // An email for somebody else whose address isn't known yet never keeps the address of the draft before it
-          setDraft((cur) => {
-            const other = fields.toName && !fields.to && (cur?.toName ? fields.toName.toLowerCase() !== cur.toName.toLowerCase() : Boolean(fields.body))
-            const { to: _to, ...kept } = cur ?? {}
-            return { ...(other ? kept : (cur ?? {})), ...fields, status: 'draft', error: '' }
-          })
+          setDraft((cur) => changeDraft(cur, i))
         } else if (name === 'send_email') {
           sendDraft()
         } else if (name === 'discard_email') {
