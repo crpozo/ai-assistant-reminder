@@ -5,7 +5,7 @@
 //   npx tsx scripts/test-google.ts          sign-in, calendar and sync checks (no AWS, no cost)
 //   npx tsx scripts/test-google.ts talk     …plus a conversation with the real model (needs AWS
 //                                            credentials that can use the AI role in config.local.json)
-import { generateKeyPairSync, verify } from 'node:crypto'
+import { createHash, generateKeyPairSync, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
@@ -70,7 +70,7 @@ const appleParams: Record<string, string> = {}
     .map((Name) => ({ Name, Value: /google-client/.test(Name) ? (Name.endsWith('id') ? 'fake-client-id' : 'fake-client-secret') : appleParams[Name.split('/').pop() as string] }))
     .filter((p) => p.Value),
 })
-const apple = { who: {} as Record<string, unknown>, signedWell: false, revoked: '' }
+const apple = { who: {} as Record<string, unknown>, signedWell: false, revoked: '', client: '' }
 const cancelled: string[] = []
 let schedulerDown = false
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -132,12 +132,14 @@ globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => 
     const p = new URLSearchParams(String(init?.body))
     const [head, claims, sig] = (p.get('client_secret') ?? '').split('.')
     const c = JSON.parse(Buffer.from(claims, 'base64url').toString())
-    apple.signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), { key: appleKeys.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')) && c.iss === 'TEAM' && c.sub === 'web.test' && JSON.parse(Buffer.from(head, 'base64url').toString()).kid === 'KID'
+    apple.signedWell = verify('sha256', Buffer.from(`${head}.${claims}`), { key: appleKeys.publicKey, dsaEncoding: 'ieee-p1363' }, Buffer.from(sig, 'base64url')) && c.iss === 'TEAM' && c.sub === p.get('client_id') && JSON.parse(Buffer.from(head, 'base64url').toString()).kid === 'KID'
+    apple.client = c.sub
     if (p.get('code') !== 'apple-code') return reply(400, { error: 'invalid_grant' })
     return reply(200, { refresh_token: 'apple-refresh', id_token: `x.${Buffer.from(JSON.stringify(apple.who)).toString('base64url')}.y` })
   }
   if (url.host === 'appleid.apple.com' && url.pathname === '/auth/revoke') {
     apple.revoked = new URLSearchParams(String(init?.body)).get('token') ?? ''
+    apple.client = new URLSearchParams(String(init?.body)).get('client_id') ?? ''
     return reply(200)
   }
   if (url.host === 'oauth2.googleapis.com' && url.pathname === '/revoke') {
@@ -370,6 +372,26 @@ async function main() {
   ok(table.get('EMAIL#ceo@example.com|USER')?.userId === 'g-1234567890', 'an address of a Google account stays with it')
   ok((await api('POST /data', { token: ap.session.token, body: { base: 0, data: { tasks: [], events: [] } } })).status === 200 && !table.has('USER#g-1234567890|DATA'), 'her data is kept in her own account')
   ok((await api('GET /calendar/events', { token: ap.session.token, query: { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000).toISOString() } })).status === 401, "and she sees nobody's Google Calendar")
+  // The iPhone app asks Apple itself
+  ok((await api('POST /apple/native', { body: {} })).status === 400 && (await api('POST /apple/native', { body: { code: 'wrong' } })).status === 401, 'iPhone app: a missing or refused code signs nobody in')
+  ok((await api('POST /apple/native', { body: { code: 'apple-code' } })).status === 401, "iPhone app: a code Apple gave the website is not the app's")
+  apple.who = { ...apple.who, aud: 'com.heyreminders.app' }
+  const inApp = await api('POST /apple/native', { body: { code: 'apple-code' } })
+  ok(inApp.data.provider === 'apple' && inApp.data.name === 'Paula Example' && apple.signedWell && apple.client === 'com.heyreminders.app', 'iPhone app: signed in, under its own id')
+  ok((await api('GET /data', { token: inApp.data.token })).data.version === (await api('GET /data', { token: ap.session.token })).data.version && [...table.keys()].filter((k) => k.startsWith('USER#a-') && k.endsWith('|GOOGLE')).length === 1, 'and it is the same account as on the web')
+  apple.who = { ...apple.who, aud: 'web.test' }
+
+  // The code handed to the phone app is only good with the secret it was asked for with
+  const secret = 'a-secret-only-this-phone-has-0123456789'
+  const challenge = createHash('sha256').update(secret).digest('base64url')
+  const phoneCode = async () => {
+    const s = new URL((await api('GET /apple/start', { query: { ...from, app: '1', challenge } })).location ?? 'http://x').searchParams.get('state') ?? ''
+    return new URL((await api('POST /apple/callback', { form: { code: 'apple-code', state: s } })).location ?? 'http://x').searchParams.get('google_code')
+  }
+  ok((await api('GET /apple/start', { query: { ...from, challenge: 'short' } })).status === 400, 'a malformed fingerprint is refused')
+  ok((await api('POST /google/session', { body: { code: await phoneCode() } })).status === 401 && (await api('POST /google/session', { body: { code: await phoneCode(), verifier: 'x' } })).status === 401, 'without the secret the code is worth nothing')
+  ok(Boolean((await api('POST /google/session', { body: { code: await phoneCode(), verifier: secret } })).data.token), 'with it she is signed in')
+
   // Her Google Calendar on the Apple account
   const T = ap.session.token as string
   const range = { from: new Date().toISOString(), to: new Date(Date.now() + 86_400_000 * 3).toISOString() }
