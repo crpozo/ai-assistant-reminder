@@ -70,8 +70,11 @@ export function formatDay(date, now = new Date()) {
   return fmt({ month: 'short', day: 'numeric' }).format(day)
 }
 
-// Reminders that repeat: every day, Monday to Friday, or every week on the weekday of their date
-export const REPEATS = ['daily', 'weekdays', 'weekly']
+// Reminders that repeat: every day, Monday to Friday, every week on the weekday of their date, every month on its day
+// (months that have it) or every year
+export const REPEATS = ['daily', 'weekdays', 'weekly', 'monthly', 'yearly']
+/** To choose from, in a form. */
+export const REPEAT_OPTIONS = [['', 'Doesn’t repeat'], ['daily', 'Every day'], ['weekdays', 'Monday to Friday'], ['weekly', 'Every week'], ['monthly', 'Every month'], ['yearly', 'Every year']]
 export const isRepeat = (repeat) => REPEATS.includes(repeat)
 
 /** "Every day", "Monday to Friday", "Every Friday" ('' when it doesn't repeat). */
@@ -79,6 +82,8 @@ export function repeatLabel(repeat, date) {
   if (repeat === 'daily') return 'Every day'
   if (repeat === 'weekdays') return 'Monday to Friday'
   if (repeat === 'weekly') return `Every ${fmt({ weekday: 'long' }).format(fromInputs(date))}`
+  if (repeat === 'monthly') return `Every month on day ${fromInputs(date).getDate()}`
+  if (repeat === 'yearly') return `Every ${fmt({ month: 'long', day: 'numeric' }).format(fromInputs(date))}`
   return ''
 }
 
@@ -87,6 +92,12 @@ const onRepeatDay = (repeat, d) => repeat !== 'weekdays' || (d.getDay() >= 1 && 
 /** The day ("YYYY-MM-DD") a repeating reminder comes next, after `after` (its own day while that is still ahead). */
 export function nextRepeat(r, after = new Date()) {
   let at = fromInputs(r.date, r.time)
+  if (r.repeat === 'monthly' || r.repeat === 'yearly') {
+    const first = at
+    for (let n = 1; n < 1200 && (at <= after || at.getDate() !== first.getDate()); n++)
+      at = new Date(first.getFullYear(), first.getMonth() + n * (r.repeat === 'yearly' ? 12 : 1), first.getDate(), first.getHours(), first.getMinutes())
+    return toDateInput(at)
+  }
   const step = r.repeat === 'weekly' ? 7 : 1
   for (let n = 0; n < 4000 && (at <= after || !onRepeatDay(r.repeat, at)); n++) at = addDays(at, step)
   return toDateInput(at)
@@ -97,5 +108,7 @@ export function repeatsOn(r, day) {
   if (!isRepeat(r.repeat) || day < r.date) return false
   const d = fromInputs(day)
   if (r.repeat === 'weekly') return d.getDay() === fromInputs(r.date).getDay()
+  if (r.repeat === 'monthly') return day.slice(8) === r.date.slice(8)
+  if (r.repeat === 'yearly') return day.slice(5) === r.date.slice(5)
   return onRepeatDay(r.repeat, d)
 }

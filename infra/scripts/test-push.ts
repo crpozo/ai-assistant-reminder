@@ -168,11 +168,12 @@ async function main() {
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
   const today = new Date().toISOString().slice(0, 10)
   const context = `Current time: x (${today} 00:00).\n\nHer own email (for reminders or emails to herself): ana@example.com\n\nNames:\n- Mom <mom@example.com>\n- Bob <bob@example.com>\n- Zoe <zoe@example.com>\n\nGoogle Calendar: not connected.`
-  const ask = async (input: object, message: string, who: string | undefined = 'ana', during?: () => void) => {
+  const YES = [{ role: 'assistant', text: 'It says “Take the pill”, tomorrow at 9 AM. Should I set it?' }]
+  const ask = async (input: object, message: string, who: string | undefined = 'ana', during?: () => void, history: object[] = []) => {
     schedules = new Map()
     mails = []
     toolCall = { name: 'add_reminder', input: { title: 'Take the pill', date: tomorrow, time: '09:00', ...input } }
-    const a = await call('POST /chat', who, { message, context, speak: false, hold: true, tz: 'America/New_York' })
+    const a = await call('POST /chat', who, { message, context, history, speak: false, hold: true, tz: 'America/New_York' })
     const before = schedules.size
     during?.()
     const done = a.commit ? await call('POST /chat', who, { commit: a.commit, reply: a.reply, actions: a.actions, tz: 'America/New_York' }) : a
@@ -208,12 +209,14 @@ async function main() {
   ok('by email to herself: email and notification', r.job?.reminder.both && r.job.reminder.userId === 'ana' && /say both/.test(toolSaid), toolSaid)
   const both = r.job
   r = await ask({ email: 'Mom' }, 'send Mom a reminder tomorrow at 9 AM to take the pill')
+  ok('to somebody else: nothing is set before her yes', !r.job && !r.reminder && mails.length === 0 && /Should I set it/.test(toolSaid), toolSaid)
+  r = await ask({ email: 'Mom', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who has her as a contact: notification', r.job?.reminder.userId === 'mom' && r.job.reminder.from === 'ana' && r.reminder.push && /as a notification on their phone/.test(toolSaid), toolSaid)
   ok('…and no email with a link', mails.length === 0)
   const toMom = r.job
-  r = await ask({ email: 'Bob' }, 'send Bob a reminder tomorrow at 9 AM to take the pill')
+  r = await ask({ email: 'Bob', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who does not: email with the link', r.job && !r.job.reminder.userId && r.job.reminder.link && !r.reminder.push && mails[0]?.to === 'bob@example.com' && /by email/.test(toolSaid), { toolSaid, mails })
-  r = await ask({ email: 'Zoe' }, 'send Zoe a reminder tomorrow at 9 AM to take the pill')
+  r = await ask({ email: 'Zoe', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody without the app: email with the link', r.job && !r.job.reminder.userId && mails[0]?.to === 'zoe@example.com')
 
   // ---------- When the time comes ----------

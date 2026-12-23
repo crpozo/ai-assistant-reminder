@@ -6,7 +6,7 @@ import { BedrockRuntimeClient, type ContentBlock, ConverseCommand, type Message 
 import { PollyClient, SynthesizeSpeechCommand, type VoiceId } from '@aws-sdk/client-polly'
 import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
-import { type Action, check, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS } from './actions'
+import { type Action, check, editDistance, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS, usefulNote } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, type EmailReminder, instantOf, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
@@ -56,7 +56,7 @@ Use remember when the user shares a lasting preference or fact about her life or
 to remember something. Something she has to do ("tengo que comprar un regalo para mi esposa") is a task, never a memory. Memories describe the user's world (for example "Her assistant is Laura");
 they never change your own name or role: you are always Montgomery, Pamina's butler agent.
 
-You can change the CEO's dashboard with your tools: schedule events, add tasks and reminders,
+You can change the CEO's calendar and lists with your tools: schedule events, add tasks and reminders,
 complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from the context).
 Work out dates from the calendar in the context ("tomorrow", "Friday", "in an hour").
 If she asks to be reminded of something but gives no time ("remind me to call my mom", "recuérdame pagar la luz"), never ask: add it as a task
@@ -66,11 +66,12 @@ If she says an hour without morning or evening ("a las siete", "at 8"), never as
 confirmation ("mañana a las tres de la tarde", "tomorrow at 10 AM") so she can correct you. Meetings, calls and errands: 7 to 11 is the morning,
 12 is noon, 1 to 6 is the afternoon. Lunch is at midday, dinner and going out are in the evening, breakfast is in the morning.
 For today, an hour that already passed means the next time it comes: this evening, or tomorrow morning.
+A reminder for "right now" / "ahora mismo" is for today, two minutes from now, never tomorrow.
 If she names today's weekday ("el jueves", on a Thursday) and that hour already passed, she means next week's: add it and say the date, don't ask.
 Never ask about a task's priority or due date, and never mention its priority: add it right away (medium unless it sounds urgent).
 To move an event or make it repeat ("cámbiala para todos los jueves a las 8", "make it every Monday"), call delete_item with its [e1] ref and
 add_event with the same title and the new day, time and repeat, in the same turn: it stays the same event, with its guests. Events can repeat
-like reminders (repeat daily, weekdays or weekly; date is the first day it comes). Never say an event can't repeat, and never leave it deleted.
+like reminders (repeat daily, weekdays, weekly, monthly or yearly; date is the first day it comes). Never say an event can't repeat, and never leave it deleted.
 A meeting with somebody she names ("reunión con Renate mañana a las nueve", "a meeting with Ana and Luis"), when Google Calendar is connected: put
 them in add_event guests so they get the invitation. The tool finds the address she saved for that person or tells you to ask her for it; she confirms before
 anything is sent. If she doesn't want them invited, call add_event without guests. When Google Calendar is not connected, just add the meeting
@@ -81,7 +82,7 @@ When she then confirms the guests, the reminder is already on her list: don't ad
 To change a reminder's day or time ("no, mejor a las cinco", "make it 5 instead", "cámbialo para el viernes"), call delete_item with its
 [r1] ref and add_reminder with the new day and time in the same turn: never just say the new time.
 Reminders can repeat: "todos los días a las siete", "every day at 7" is add_reminder with repeat daily; "de lunes a viernes", "every weekday" is weekdays;
-"cada lunes", "every Monday" is weekly. date is the first day it comes. Never say you can't repeat a reminder, and never ask for a day when she said how often.
+"cada lunes", "every Monday" is weekly; "el 5 de cada mes", "every month" is monthly; "cada año", "every year" is yearly. date is the first day it comes. Never say you can't repeat a reminder, and never ask for a day when she said how often.
 Confirm it saying how often ("Listo, te lo recuerdo todos los días a las siete de la mañana."). Deleting it stops all of them.
 After a tool runs, confirm in one short sentence with the day and time, for example
 "Done, Board prep is on Friday from 3 to 4 PM." Say times the way people speak them.
@@ -104,9 +105,9 @@ A reminder email goes out by itself at the reminder's time: never say it was sen
 call send_email: with no draft on screen it sends her latest email reminder right away.
 Never read out an email address as speech recognition wrote it ("Carlos@.sc"): only an address a system note or a tool gave you.
 Reminders by email: when she wants a reminder sent to her email ("por correo", "mándame un correo a las…", "email me at…"), call add_reminder
-with email set to the address words exactly as heard (or just the person's name). The tool tells you whether it is saved. An address she
-already knows (a contact, her own) or one you already said to her is saved right away: just confirm it is done, never ask "Should I set it?".
-Only for a new address the tool asks for her yes first: then read back the reminder, the day and time, and the address as dictated, and ask
+with email set to the address words exactly as heard (or just the person's name). The tool tells you whether it is saved. A reminder to her
+own address is saved right away: just confirm it is done, never ask "Should I set it?". One for somebody else, or a new address, needs her yes once: the tool
+tells you what to say and ask. For a new address, read back the reminder, the day and time, and the address as dictated, and ask
 "¿Lo confirmo?" / "Should I set it?"; when she says yes, call add_reminder again with the same fields and confirmed true. If the tool says the address wasn't clear, ask her to say
 just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
@@ -119,7 +120,7 @@ reminder for somebody else who uses the app and has her in their contacts (call 
 ask which way it goes: the tool tells you whether it is a notification or an email, and you say that one. Never promise a notification the tool didn't mention.
 You send no text messages (SMS). When she asks to be texted ("text me at…", "por SMS", "mándame un mensaje de texto a las…"), set her reminder with add_reminder as
 always, no email, and confirm it the way the tool says, without calling it a text message. When she wants somebody else texted, offer email.
-To delete her account she goes to the end of the Dashboard and taps "Delete account": tell her so, you can't do it yourself.
+To delete her account she opens Account and taps "Delete account": tell her so, you can't do it yourself.
 For anything you can't do with your tools, say you'll prepare it for review.
 Tool fields (titles, labels, facts) keep the words she used, in her language.`
 
@@ -275,7 +276,7 @@ async function askModel(
       ? `
 (System: the email address she means is ${address.address}. Use exactly that in tool fields, and when you say it, say it like this: "${spokenAddress(address.address, spanishOut)}". Never repeat what speech recognition wrote.)`
       : `
-(System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "${spanishOut ? 'arroba' : 'at'}", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, ${spanishOut ? 'with "arroba" and "punto"' : 'with "at" and "dot"'}, or to add it once in the "Names and emails" list on the Dashboard so you always get it right.)`
+(System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "${spanishOut ? 'arroba' : 'at'}", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, ${spanishOut ? 'with "arroba" and "punto"' : 'with "at" and "dot"'}, or to add it once in Contacts so you always get it right.)`
   const system = [
     { text: SYSTEM_PROMPT },
     ...(context ? [{ text: `Context:\n${context}` }] : []),
@@ -342,6 +343,7 @@ async function askModel(
     calls.forEach((c, n) => {
       if (c.name === 'add_event') waiting = mail[n] && 'error' in (mail[n] as object) ? String((c.input as { title?: unknown } | undefined)?.title ?? '') : ''
     })
+    const heldReminder = calls.some((c, n) => c.name === 'add_reminder' && mail[n] && 'error' in (mail[n] as object) && (mail[n] as { error: string }).error !== ALREADY)
     messages.push({
       role: 'user',
       content: calls.map((call, n): ContentBlock => {
@@ -351,6 +353,9 @@ async function askModel(
         }
         if (waiting && call.name === 'delete_item' && isEvent(context ?? '', String((call.input as { ref?: unknown } | undefined)?.ref ?? ''), waiting)) {
           return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: 'Not deleted: the meeting stays as it is until the new one is saved.' } }] } }
+        }
+        if (heldReminder && call.name === 'delete_item' && /^r\d+$/.test(String((call.input as { ref?: unknown } | undefined)?.ref ?? ''))) {
+          return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: 'Not deleted yet: this reminder stays until the new one is saved. Delete it in that same turn.' } }] } }
         }
         if (held && 'done' in held) {
           actions.push(held.done)
@@ -370,7 +375,7 @@ async function askModel(
           // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
           const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
           fixHalfDay(action, message, context, moved)
-          fixPast(action, context)
+          fixPast(action, context, message)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
             .filter((x) => x.name === 'delete_item' || x.name === 'complete_task')
@@ -392,7 +397,8 @@ async function askModel(
         const notified = phone && action?.name === 'add_reminder' && !action.input.emailId && stillAhead(action.input, tz)
         if (notified) action.input.push = true // scheduled right below
         // We moved the time to the next one that's still ahead: she meant that, so no "I corrected it" talk
-        const moved = ok && JSON.stringify(action.input) !== before
+        const asked = call.input as { date?: unknown; time?: unknown } | undefined
+        const moved = ok && (JSON.stringify(action.input) !== before || (action.name === 'add_reminder' && (action.input.date !== asked?.date || action.input.time !== asked?.time)))
           ? ' This day and time is what she meant: confirm it plainly, never mention a correction or ask about another time.'
           : ''
         return {
@@ -426,7 +432,7 @@ async function askModel(
   }
   // Kept calling tools: confirm generically
   return {
-    reply: actions.length ? (spanishOut ? 'Listo, ya quedó actualizado.' : 'Done, your dashboard is updated.') : spanishOut ? 'Lo siento, no pude hacerlo.' : "Sorry, I couldn't do that.",
+    reply: actions.length ? (spanishOut ? 'Listo, ya quedó actualizado.' : 'Done, it is updated.') : spanishOut ? 'Lo siento, no pude hacerlo.' : "Sorry, I couldn't do that.",
     actions,
     addresses,
   }
@@ -500,11 +506,25 @@ const dayOf = (action: Action): Record<string, string> => {
 }
 
 // A reminder for a time already past today would never ring: she means the next time that hour comes (tomorrow)
-export function fixPast(action: Action, context?: string): void {
+// …unless she wants it now ("remind me right now"): then in a couple of minutes, the soonest it can still be set for.
+const RIGHT_NOW = /(?<!\p{L})(right now|right away|immediately|ahora mismo|ahorita( mismo)?|en este momento|inmediatamente|(now|ahora)[\s.!]*$)(?!\p{L})/iu
+export function fixPast(action: Action, context?: string, message = ''): void {
   if (action.name !== 'add_reminder') return
   const input = action.input as { date?: string; time?: string }
   const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
-  if (!now || !input.date || !input.time || input.date !== now[1] || input.time > now[2]) return
+  if (!now || !input.date || !input.time) return
+  if (RIGHT_NOW.test(message) && !saidTimes(message).length) {
+    const at = Date.parse(`${now[1]}T${now[2]}:00Z`)
+    const late = at - Date.parse(`${input.date}T${input.time}:00Z`) // how long ago that was
+    // (or this very time tomorrow: the model moved it itself, because "now" had just passed)
+    if (late >= 0 || Math.abs(late + 86_400_000) <= 5 * 60_000) {
+      const soon = new Date(at + 2 * 60_000).toISOString()
+      input.date = soon.slice(0, 10)
+      input.time = soon.slice(11, 16)
+      return
+    }
+  }
+  if (input.date !== now[1] || input.time > now[2]) return
   const d = new Date(`${input.date}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + 1)
   input.date = d.toISOString().slice(0, 10)
@@ -754,9 +774,12 @@ const SEND_NOW = /(directamente|ya mismo|de una vez|sin (revisar|leer|confirmar)
 // Spanish or English? Accents and common words are enough for one or two sentences
 const word = (list: string) => new RegExp(`(?<!\\p{L})(${list})(?!\\p{L})`, 'giu')
 const ES_WORDS = word(
-  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso|adi[oó]s|perd[oó]n|tambi[eé]n|despu[eé]s|as[ií]'
+  'el|la|los|las|de|del|al|mi|mis|que|y|en|un|una|para|con|por|tu|tus|es|recuerda|llama|llamar|pon|ponme|agrega|anota|est[aá]|listo|hola|s[ií]|ma[nñ]ana|hoy|reuni[oó]n|tienes|tengo|qu[eé]|c[oó]mo|cu[aá]ndo|d[ií]a|hora|tarea|recordatorio|ya|puedes|puede|hablar|habla|dime|gracias|favor|necesito|quiero|termin[eé]|qu[eé]date|silencio|despierta|correo|env[ií]a|agenda|recu[eé]rdame|av[ií]same|borra|cancela|mu[eé]vela|ahora|bien|nada|todo|eso|adi[oó]s|perd[oó]n|tambi[eé]n|despu[eé]s|as[ií]|o|se|lo|le|te|su|sus|hay|soy|estoy|eres|nuevo|nueva|otro|otra|este|esta|ese|esa|pero|porque|cuando|cu[aá]l|qui[eé]n|d[oó]nde|haz|hazme|crea|cambia|elimina|quita|manda|m[aá]ndame|recordar|recordarme|minutos|horas|semana|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|buenos|buenas|tardes|noches'
 )
-const EN_WORDS = word('the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with')
+// (not the ones Spanish has too, "a", "me" or "no", nor names such as Will)
+const EN_WORDS = word(
+  "the|and|you|your|is|are|to|of|it|for|on|at|have|today|tomorrow|meeting|done|okay|what|with|i|my|we|our|they|this|that|these|those|an|in|from|by|about|but|or|if|not|yes|need|want|would|could|should|can|do|does|did|don['’]t|was|were|when|where|who|how|why|which|please|thanks|thank|hello|hi|hey|new|another|just|now|remind|add|delete|remove|change|send|create|make|give|tell|show|minutes?|hours?|week|month|next|every|morning|afternoon|evening|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday"
+)
 /**
  * The text without what doesn't tell its language: names of people and places ("René", "Juan de la Cruz", "Los Angeles")
  * and words English borrowed with their accent. A capitalized word that opens a sentence may be Spanish ("Envíame…"), so
@@ -985,6 +1008,27 @@ export function lastReadBack(reply: string, address: string): string | undefined
   return local ? `${local}@${domain}` : undefined
 }
 
+/** Speech recognition misspells the very person a reminder is for ("Kinesis" for her contact Genesis): the contact's name wins. */
+export function rightName(text: string, address: string, context: string): string {
+  const people = [...context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)]
+  const plain = (w: string) => w.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const words = (names: string[]) => names.flatMap((n) => n.match(/\p{L}{4,}/gu) ?? [])
+  const theirs = words(people.filter((p) => p[2].toLowerCase() === address).map((p) => p[1]))
+  const known = new Set(words(people.map((p) => p[1])).map(plain))
+  return text.replace(/\p{Lu}\p{L}{3,}/gu, (w) =>
+    known.has(plain(w)) ? w : (theirs.find((n) => editDistance(plain(n), plain(w)) <= Math.min(2, Math.floor(plain(n).length / 3))) ?? w)
+  )
+}
+
+/** The hour she said for today is over and she named no other day: whether to send it tomorrow is hers to say. */
+export function hourPassed(i: Record<string, unknown>, message: string, recent: string, context: string): boolean {
+  const now = context.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
+  if (!now || i.repeat || !saidTimes(message).length || typeof i.time !== 'string' || i.time > now[2]) return false
+  const next = new Date(Date.parse(`${now[1]}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10)
+  const named = MONTH_DAY.test(recent) || WEEKDAYS.some(([re]) => re.test(recent)) || OTHER_DAYS.some(([re, n]) => n > 0 && re.test(recent))
+  return i.date === next && !named
+}
+
 export async function emailReminder(
   name: string,
   raw: unknown,
@@ -1030,7 +1074,7 @@ export async function emailReminder(
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
     fixHalfDay(action, message, context)
-    fixPast(action, context)
+    fixPast(action, context, message)
     Object.assign(i, { date: action.input.date, time: action.input.time })
   }
   if (!found.sure || !found.address) {
@@ -1043,6 +1087,9 @@ export async function emailReminder(
   const latest = lastReadBack(lastReply, found.address)
   if (latest && latest !== found.address) found = { ...found, address: latest, sure: true }
   if (!found.address) return undefined
+  if (i.mine !== true && typeof i.title === 'string') i.title = rightName(i.title, found.address, context)
+  if (i.mine !== true && typeof i.note === 'string') i.note = rightName(i.note, found.address, context)
+  if (typeof i.title === 'string') i.note = usefulNote(i.note, i.title)
   const said = spokenAddress(found.address, spanish)
   // "Yes" right after she heard this address read back is the confirmation, even if the model forgot to say so
   const yes =
@@ -1052,7 +1099,9 @@ export async function emailReminder(
   const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
   // (a "no" in her answer to a read-back never saves it, whatever the model made of it: the new version is read back first.
   // "Can you change it to every Thursday?" about a contact's reminder is no such answer: that one is saved right away)
-  const no = readBack && /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
+  const asksLast = /\?\s*$/.test(lastReply)
+  const refuses = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
+  const no = readBack && refuses
   // No second question: an address she saved (a contact, her own), or one Pamina already said in her last reply
   // and she went on without objecting ("What time should it go to ana@x.com?" "5 PM")
   const known = knownAddresses(context).includes(found.address)
@@ -1063,6 +1112,26 @@ export async function emailReminder(
     }
   }
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
+  // An email to somebody else can't be taken back: once, she hears what it says and when it goes, and says yes.
+  // (Not again for a change to one she already approved, or after she answered the question about an hour that passed)
+  if (i.mine !== true && !readBack) {
+    const day = dayWord(i.date, context, spanish) ?? dayOf({ name, input: i }).day ?? i.date
+    const what = `the reminder says "${i.title}"${i.note ? ` and the note "${i.note}"` : ''}`
+    const again = `When she agrees, call add_reminder again with title "${i.title}", date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true, or with the day, time or text she says instead (and delete_item again for a reminder it replaces).`
+    const passed = /(already passed|has passed|ya pas[oó])/i.test(lastReply) && asksLast
+    if (!passed && hourPassed(i, message, recent, context)) {
+      return {
+        error: `Not saved yet: ${spokenClock(i.time, spanish)} already passed today, and she did not say another day. Say that it already passed, and ask in one short question whether to send it ${day} at that time or at another time today. Say who it is for and that ${what}. ${again}`,
+      }
+    }
+    const agreed = asksLast && !refuses && (YES.test(message) || yes || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message)))))
+    const changing = CHANGING.test(message) && !OFFERED.test(lastReply)
+    if (!agreed && !changing && !(OFFERED.test(lastReply) && !refuses && i.confirmed === true)) {
+      return {
+        error: `Not saved yet: it goes to somebody else, so she hears it first. In one or two short sentences say who it is for (by name if you know it), that ${what}, and when it goes out: ${REPEATS.includes(i.repeat as string) ? `it repeats ${repeatWords(i.repeat, i.date)} starting ` : ''}${day}, ${spokenClock(i.time, spanish)}${i.repeat ? '' : ', just once'}. Then ask exactly "${spanish ? '¿Lo confirmo?' : 'Should I set it?'}" ${again}`,
+      }
+    }
+  }
   // Already scheduled in an earlier turn: a second email must not go out
   if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context) && !offCalendar(i, context)) return { error: ALREADY }
   try {
@@ -1070,11 +1139,15 @@ export async function emailReminder(
     // a notification on theirs. Anybody else: the email.
     const own = userId && i.mine === true ? await ownPush(userId).catch(() => undefined) : undefined
     const theirs = userId && i.mine !== true ? await contactPush(userId, found.address).catch(() => undefined) : undefined
+    // (one that goes out in a few minutes needs no email before it: two in a row look like a mistake)
+    const clock = context.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
+    const soon = !i.repeat && !!clock && Date.parse(`${i.date}T${i.time}:00Z`) - Date.parse(`${clock[1]}T${clock[2]}:00Z`) <= 15 * 60_000
+    const linked = !(i.mine === true || theirs || soon || /^Google Calendar: connected/m.test(context))
     const emailId = await schedule({
       ...(own ? { userId: own.userId, both: true } : theirs),
       to: found.address,
       title: i.title.trim().slice(0, 140),
-      note: typeof i.note === 'string' ? i.note.trim().slice(0, 200) : undefined,
+      note: typeof i.note === 'string' && i.note ? i.note : undefined,
       date: i.date,
       time: i.time,
       tz: timeZone(tz),
@@ -1082,9 +1155,9 @@ export async function emailReminder(
       ...(REPEATS.includes(i.repeat as string) ? { repeat: i.repeat as string } : {}),
       // Somebody else, and she is not signed in with Google (so nobody can be invited): they get, right away,
       // a link that puts it on their own calendar. Signed in, Google sends them the invitation instead.
-      ...(i.mine === true || theirs || /^Google Calendar: connected/m.test(context) ? {} : { link: true }),
+      ...(linked ? { link: true } : {}),
     })
-    return { input: { ...i, email: found.address, emailId, push: Boolean(theirs), both: Boolean(own) } }
+    return { input: { ...i, email: found.address, emailId, push: Boolean(theirs), both: Boolean(own), linked } }
   } catch (err) {
     console.warn('Reminder email not scheduled', { name: (err as Error).name, message: (err as Error).message })
     return { error: 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.' }

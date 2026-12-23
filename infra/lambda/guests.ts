@@ -58,14 +58,14 @@ export async function inviteGuests(
     if (!INVITE.test(message)) return undefined
     return {
       error:
-        'She is not signed in with Google, so invitations cannot be sent. Tell her that in one sentence, and that she can sign in with Google on the Dashboard; offer to put the meeting on her calendar without inviting anyone (then call add_event without guests).',
+        'She is not signed in with Google, so invitations cannot be sent. Tell her that in one sentence, and that she can sign in with Google in Account; offer to put the meeting on her calendar without inviting anyone (then call add_event without guests).',
     }
   }
   const found = await Promise.all(asked.map((g) => resolveAddress(g, context)))
   const unknown = asked.filter((_, n) => !found[n].sure || !found[n].address)
   if (unknown.length) {
     return {
-      error: `Not saved. There is no email address for: ${unknown.join(', ')}. Ask her in one short question for the address (said slowly, with "${spanish ? 'arroba' : 'at'}" and "${spanish ? 'punto' : 'dot'}"), or to add the person to "Names and emails" on the Dashboard. Do not say any address you were not given. If she answers that she doesn't want to invite them ("no", "sin invitar", "just put it on my calendar"), call add_event again without guests.`,
+      error: `Not saved. There is no email address for: ${unknown.join(', ')}. Ask her in one short question for the address (said slowly, with "${spanish ? 'arroba' : 'at'}" and "${spanish ? 'punto' : 'dot'}"), or to add the person in Contacts. Do not say any address you were not given. If she answers that she doesn't want to invite them ("no", "sin invitar", "just put it on my calendar"), call add_event again without guests.`,
     }
   }
   const guests = [...new Set(found.map((f) => (f.address as string).toLowerCase()))]

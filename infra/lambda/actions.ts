@@ -16,13 +16,26 @@ const spec = (name: string, description: string, properties: Record<string, any>
 })
 
 // Reminders that come again and again
-export const REPEATS = ['daily', 'weekdays', 'weekly']
+export const REPEATS = ['daily', 'weekdays', 'weekly', 'monthly', 'yearly']
 /** "every day", "Monday to Friday", "every Friday" (the weekday of its first day), as the app's list says it. */
 export function repeatWords(repeat: unknown, date: unknown): string {
   if (repeat === 'daily') return 'every day'
   if (repeat === 'weekdays') return 'Monday to Friday'
-  if (repeat !== 'weekly' || typeof date !== 'string') return ''
-  return `every ${new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' })}`
+  if (typeof date !== 'string') return ''
+  const on = (o: Intl.DateTimeFormatOptions) => new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { ...o, timeZone: 'UTC' })
+  if (repeat === 'monthly') return `every month on day ${Number(date.slice(8))}`
+  if (repeat === 'yearly') return `every ${on({ month: 'long', day: 'numeric' })}`
+  if (repeat !== 'weekly') return ''
+  return `every ${on({ weekday: 'long' })}`
+}
+
+const FILLER = new Set('a an the of for to in on at s is are it her his my your reminder remind recordatorio recordar recuerda recuerdo un una el la los las de del al para por en que es su sus tu mi'.split(' '))
+/** A note that adds nothing to the title ("Happy birthday, Ana!" / "Reminder of Ana's birthday") is left out. */
+export function usefulNote(note: unknown, title: string): string {
+  const words = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\d]+/u).filter(Boolean)
+  const text = typeof note === 'string' ? note.trim().slice(0, 200) : ''
+  const said = new Set(words(title))
+  return words(text).every((w) => said.has(w) || FILLER.has(w)) ? '' : text
 }
 
 export const TOOLS: Tool[] = [
@@ -49,9 +62,9 @@ export const TOOLS: Tool[] = [
       meet: { type: 'boolean', description: 'true when she wants a video call link ("con enlace de Meet", "a video call", "virtual").' },
       repeat: {
         type: 'string',
-        enum: ['daily', 'weekdays', 'weekly'],
+        enum: REPEATS,
         description:
-          'Only when it happens again and again: daily ("todos los días"), weekdays ("de lunes a viernes") or weekly ("todos los jueves", "every Monday"). ' +
+          'Only when it happens again and again: daily ("todos los días"), weekdays ("de lunes a viernes"), weekly ("todos los jueves", "every Monday"), monthly ("cada mes") or yearly ("cada año", birthdays). ' +
           'date is then the first day it comes (for weekly, the next such weekday). Leave it out for an event that happens once.',
       },
       confirmed: { type: 'boolean', description: 'true only when calling it again after she said yes to your read-back of the guests.' },
@@ -76,13 +89,13 @@ export const TOOLS: Tool[] = [
       title: { type: 'string' },
       date: DATE,
       time: TIME,
-      note: { type: 'string' },
+      note: { type: 'string', description: 'Only details she gave that the title does not say. Leave it out otherwise: never the title in other words.' },
       repeat: {
         type: 'string',
-        enum: ['daily', 'weekdays', 'weekly'],
+        enum: REPEATS,
         description:
-          'Only when she wants it again and again: daily ("todos los días", "every day"), weekdays ("de lunes a viernes", "every weekday") or weekly ' +
-          '("cada lunes", "every Monday"). date is then the first day it comes (for weekly, the next such weekday). Leave it out for a reminder that comes once.',
+          'Only when she wants it again and again: daily ("todos los días", "every day"), weekdays ("de lunes a viernes", "every weekday"), weekly ' +
+          '("cada lunes", "every Monday"), monthly ("el 5 de cada mes") or yearly ("cada año", "every December 23"). date is then the first day it comes (for weekly, the next such weekday). Leave it out for a reminder that comes once.',
       },
       email: {
         type: 'string',
@@ -324,13 +337,9 @@ export function check(
       // Invitations and video links are Google's: only when she is signed in with Google
       const google = /^Google Calendar: connected/m.test(context)
       const meet = i.meet === true && google
-      // Only her Google Calendar can repeat an event; on this device it is saved once
-      const repeat = REPEATS.includes(i.repeat as string) && google ? (i.repeat as string) : undefined
+      const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
       const said = [
         repeat ? `It repeats ${repeatWords(repeat, i.date)}: say so.` : '',
-        REPEATS.includes(i.repeat as string) && !google
-          ? `It was saved only for ${i.date}: an event repeats only on Google Calendar, and she is not signed in with Google. Say so in a few words and offer a reminder that repeats instead.`
-          : '',
         guests.length && google ? `Google emails the invitation to ${guests.join(', ')}: say who was invited, by name.` : '',
         meet ? 'It has a Google Meet link: say so.' : '',
         i.meet === true && !google ? 'No video link was added: she is not signed in with Google. Say so in a few words.' : '',
@@ -366,7 +375,7 @@ export function check(
       const emailId = email && typeof i.emailId === 'string' && /^pamina-[0-9a-f-]{36}$/.test(i.emailId) ? i.emailId : undefined
       const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
       const sent: Record<string, unknown> = emailId ? { email, emailId, ...(i.push === true ? { push: true } : {}), ...(i.mine === true ? { mine: true } : {}) } : {}
-      const input = { title, date: i.date, time: i.time, note: text(i.note, 200), ...(repeat ? { repeat } : {}), ...sent }
+      const input = { title, date: i.date, time: i.time, note: usefulNote(i.note, title), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
       // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
       const hers = forHerself(input)
@@ -377,11 +386,13 @@ export function check(
             ? ''
             : google
             ? ` It is also put on her Google Calendar at that time with ${email} invited: Google sends that person the calendar invitation, to accept or not. Say so in a few words ("y le mandé la invitación de calendario", "and I sent them the calendar invitation").`
-            : ` ${email} also gets an email now with a link that puts it on their own calendar: say so in a few words ("y le mandé un enlace para ponerlo en su calendario", "and I sent them a link to add it to their calendar").`
+            : i.linked === false
+              ? ''
+              : ` ${email} also gets an email now with a link that puts it on their own calendar: say so in a few words ("y le mandé un enlace para ponerlo en su calendario", "and I sent them a link to add it to their calendar").`
           : ''
         : google
           ? ' It is also put on her Google Calendar at that time: say so in a few words ("y lo puse en tu calendario de Google", "and it is on your Google Calendar too").'
-          : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas Google en el Dashboard, también lo pongo en tu calendario." / "If you connect Google on the Dashboard, I\'ll put it on your calendar too." Say nothing else about Google.'
+          : ' After your confirmation add exactly one short sentence, unless you already said it earlier in this conversation: "Si conectas tu Google Calendar, también lo pongo ahí." / "If you connect your Google Calendar, I\'ll put it there too." Say nothing else about Google.'
       return {
         action: { name, input },
         note: emailId

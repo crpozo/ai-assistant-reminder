@@ -1,30 +1,21 @@
-// Backend calls. The API URL comes from /config.json (written at publish time),
-// or VITE_API_URL during local development.
-let configPromise
-
-function getConfig() {
-  configPromise ??= fetch('/config.json', { cache: 'no-store' })
-    .then((r) => (r.ok ? r.json() : {}))
-    .catch(() => ({}))
-    .then((c) => ({ ...c, apiUrl: import.meta.env.VITE_API_URL || c.apiUrl }))
-  return configPromise
-}
+// Backend calls.
+import { getConfig } from './config.js'
+import { dropSession, readSession, writeSession } from './sessionStore.js'
 
 export const apiUrl = () => getConfig().then((c) => c.apiUrl)
 
 // Signed in with Google: this app's own session token ({ token, email, name }), sent with each call
-const GOOGLE_KEY = 'ceo-assistant:google'
 export function loadGoogleSession() {
   try {
-    return JSON.parse(localStorage.getItem(GOOGLE_KEY))
+    return JSON.parse(readSession())
   } catch {
     return null
   }
 }
 export function saveGoogleSession(session) {
   try {
-    if (session) localStorage.setItem(GOOGLE_KEY, JSON.stringify(session))
-    else localStorage.removeItem(GOOGLE_KEY)
+    if (session) writeSession(JSON.stringify(session))
+    else dropSession()
   } catch {
     // storage blocked: signed in for this visit only
   }
@@ -83,7 +74,8 @@ const timeZone = () => {
 export async function cancelReminderEmail(id) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) return
-  await fetch(`${apiUrl}/reminder-email/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await fetch(`${apiUrl}/reminder-email/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok) throw new Error(`Not cancelled (${res.status})`)
 }
 
 /**

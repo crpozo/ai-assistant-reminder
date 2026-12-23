@@ -21,6 +21,8 @@ const events = []
 const audio = [] // { t, rms, state, pcm }
 
 export const diagOn = () => on
+/** The phone app's voice test keeps the record without being asked in the address. */
+export const turnOn = () => (on = true)
 
 /** Something that happened (a turn began, results arrived, a turn was delivered…). */
 export function note(type, data = {}) {
@@ -53,25 +55,32 @@ const base64 = (bytes) => {
   return btoa(s)
 }
 
-/** The record so far, as a file to save. */
-export function download() {
+/** The record so far. `about`: where it was made (page, build, userAgent, language). */
+export function record(about) {
   const total = audio.reduce((n, a) => n + a.pcm.length, 0)
   const pcm = new Uint8Array(total)
   let at = 0
   for (const a of audio) (pcm.set(a.pcm, at), (at += a.pcm.length))
-  const record = {
+  return {
     kind: 'pamina-voice-diagnostics',
     version: 1,
     savedAt: new Date().toISOString(),
-    page: window.location.origin,
-    build: [...document.scripts].map((s) => s.src.split('/').pop()).filter((s) => /^index-/.test(s))[0] ?? null,
-    userAgent: navigator.userAgent,
-    language: navigator.language,
+    ...about,
     events,
     chunks: audio.map((a) => ({ t: a.t, rms: a.rms, state: a.state })),
     audio: { format: 'pcm_s16le', rate: 16000, base64: base64(pcm) },
   }
-  const url = URL.createObjectURL(new Blob([JSON.stringify(record)], { type: 'application/json' }))
+}
+
+/** The record so far, as a file to save. */
+export function download() {
+  const data = record({
+    page: window.location.origin,
+    build: [...document.scripts].map((s) => s.src.split('/').pop()).filter((s) => /^index-/.test(s))[0] ?? null,
+    userAgent: navigator.userAgent,
+    language: navigator.language,
+  })
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }))
   const a = document.createElement('a')
   a.href = url
   a.download = `pamina-diagnostico-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.json`

@@ -1,4 +1,4 @@
-import { formatLongDate, formatRelative, formatTime } from '../../lib/date.js'
+import { formatLongDate, formatRelative, formatTime, repeatLabel, toDateInput } from '../../lib/date.js'
 import { MapPinIcon } from '../Icons.jsx'
 import { SOURCE_STYLES } from './sourceStyles.js'
 
@@ -34,6 +34,7 @@ export default function EventDetail({ event, source, now, isNext, empty, onDelet
           <span className={`h-2.5 w-2.5 rounded-full ${style.dot}`} />
           {source?.name ?? 'Calendar'}
         </li>
+        {event.repeats && <li className="text-tone-400">{event.repeat ? repeatLabel(event.repeat, toDateInput(event.start)) : 'Repeats'}</li>}
         {event.location && (
           <li className="flex items-center gap-2.5">
             <MapPinIcon width={15} height={15} className="text-tone-500" />
@@ -56,7 +57,7 @@ export default function EventDetail({ event, source, now, isNext, empty, onDelet
           onClick={() => onDelete(event.id)}
           className="rounded-lg border border-fg/10 bg-fg/[0.04] px-3 py-2 text-sm font-semibold text-tone-300 transition-ui hover:border-rose-400/30 hover:bg-rose-500/10 hover:text-danger"
         >
-          Delete event
+          {event.repeats ? 'Delete every time it repeats' : 'Delete event'}
         </button>
       </div>
     </div>

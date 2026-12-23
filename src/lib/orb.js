@@ -1,7 +1,8 @@
+// Pamina's sphere, the same on the web (components/Orb.jsx) and in the phone app (mobile/src/Orb.js).
 // Fluid orb shader: domain-warped fractal noise inside a circle, with soft
 // spherical shading and film grain. Plain WebGL, no libraries.
 
-export const VERTEX = /* glsl */ `
+const VERTEX = /* glsl */ `
 attribute vec2 aPos;
 varying vec2 vUv;
 void main() {
@@ -10,7 +11,7 @@ void main() {
 }
 `
 
-export const FRAGMENT = /* glsl */ `
+const FRAGMENT = /* glsl */ `
 precision PRECISION float;
 varying vec2 vUv;
 uniform float uGrain;   // film grain strength (off on GPUs without high precision)
@@ -102,7 +103,95 @@ void main() {
 `
 
 // Colour palettes (deep, mid, light, glow)
-export const PALETTES = {
+const PALETTES = {
   ocean: ['#1e3a8a', '#2f7bf5', '#7dd3fc', '#eaf8ff'],
   ember: ['#a3240a', '#ec5418', '#f9a066', '#ffe4c8'],
+}
+
+// How each state moves: flow speed, base energy and how it oscillates
+const MODES = {
+  idle: { speed: 0.16, energy: (t) => 0.12 + 0.05 * Math.sin(t * 0.9) },
+  listening: { speed: 0.26, energy: (t) => 0.4 + 0.12 * Math.sin(t * 2.6) },
+  // Pseudo voice envelope (used when there is no live audio level)
+  speaking: {
+    speed: 0.28,
+    energy: (t) => 0.4 + 0.25 * Math.abs(Math.sin(t * 5.2) * Math.sin(t * 2.3 + 1.2)) * (0.7 + 0.3 * Math.sin(t * 0.9)),
+  },
+}
+
+const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+
+function compile(gl, type, src) {
+  const s = gl.createShader(type)
+  gl.shaderSource(s, src)
+  gl.compileShader(s)
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s))
+  return s
+}
+
+/** Everything the sphere needs on a WebGL context. high: this GPU has high precision; grain: film grain on it. */
+export function createProgram(gl, palette, { high, grain }) {
+  const prog = gl.createProgram()
+  gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VERTEX))
+  gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT.replace('PRECISION', high ? 'highp' : 'mediump')))
+  gl.linkProgram(prog)
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog))
+  gl.useProgram(prog)
+
+  const buf = gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW)
+  const loc = gl.getAttribLocation(prog, 'aPos')
+  gl.enableVertexAttribArray(loc)
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
+
+  const u = Object.fromEntries(
+    ['uTime', 'uWarp', 'uEnergy', 'uPx', 'uDeep', 'uMid', 'uLight', 'uGlow', 'uGrain'].map((n) => [n, gl.getUniformLocation(prog, n)])
+  )
+  gl.uniform1f(u.uGrain, grain ? 0.055 : 0)
+  const [deep, mid, light, glow] = PALETTES[palette].map(hexToRgb)
+  gl.uniform3fv(u.uDeep, deep)
+  gl.uniform3fv(u.uMid, mid)
+  gl.uniform3fv(u.uLight, light)
+  gl.uniform3fv(u.uGlow, glow)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
+  return {
+    size: (w, h) => gl.uniform2f(u.uPx, w, h),
+    draw(time, warp, energy) {
+      gl.uniform1f(u.uTime, time)
+      gl.uniform1f(u.uWarp, warp)
+      gl.uniform1f(u.uEnergy, energy)
+      gl.clearColor(0, 0, 0, 0)
+      gl.clear(gl.COLOR_BUFFER_BIT)
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+    },
+    // Free GPU resources but keep the context: React may remount on the same canvas
+    dispose() {
+      gl.deleteBuffer(buf)
+      gl.deleteProgram(prog)
+    },
+  }
+}
+
+/** How the sphere moves from frame to frame: smoothed, so state changes blend instead of jumping. */
+export function createMotion(reduced = false) {
+  let speed = MODES.idle.speed
+  let energy = 0.12
+  return {
+    phase: Math.random() * 100,
+    /** dt: seconds since the last frame; t: now, in seconds; live: the sound level (0..1), if there is one. */
+    step(dt, t, mode, live) {
+      const m = MODES[mode] ?? MODES.idle
+      // Live audio level wins over the built-in motion when available
+      const target = mode !== 'idle' && live >= 0 ? live : m.energy(t)
+      // Gentle attack and release so speech swells instead of jumping
+      energy += (target - energy) * (1 - Math.exp(-dt * (target > energy ? 7 : 3.5)))
+      speed += (m.speed - speed) * (1 - Math.exp(-dt * 6))
+      // Louder = a little faster flow and folding
+      this.phase += dt * (speed + energy * 0.45) * (reduced ? 0.25 : 1)
+      return energy
+    },
+  }
 }

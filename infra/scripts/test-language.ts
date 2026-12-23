@@ -1,6 +1,9 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
-import { languageHint, languageOf } from '../lambda/chat'
+import { usefulNote } from '../lambda/actions'
+import { emailReminder, fixPast, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { withButton } from '../lambda/mail'
+import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
 
 let failed = 0
@@ -13,12 +16,64 @@ for (const t of ['René with just one E.', 'René with just one E at the end.', 
   ok(t, languageHint(t) === 'es', false)
 console.log('English replies are read by the English voice')
 for (const t of ['Got it, I will email René at 5 PM.', "Done. I'll remind you to call José María tomorrow."]) ok(t, languageOf(t), 'en')
+console.log('English, short and with none of the most usual words')
+for (const t of ['I need that reminder.', 'No, no, I need a new reminder.', 'Need to testing on Android in 3 minutes.', 'Thank you.', 'Hello', 'Create a task', 'Delete that', 'Can we change this?', 'Remind me', 'I want another one', 'Monday morning', 'Yes, please']) ok(t, languageHint(t), 'en')
+ok('Hola. Hello.', languageOf('Hola. Hello.'), 'en')
+console.log('Either: the conversation decides')
+for (const t of ['No', 'Ok', 'René', 'Will', 'Reminder']) ok(t, languageHint(t), undefined)
+console.log('Spanish with English words in it')
+for (const t of ['Agenda un meeting con el equipo', 'Ponme un reminder para mañana', 'Mándale un email a Will', 'Necesito un nuevo reminder', 'Crea una task', 'Cámbialo a las tres', 'Borra ese reminder', 'El lunes', 'En cinco minutos', 'Quita esa task', 'Recuérdame el follow up con Send Grid']) ok(t, languageHint(t), 'es')
 console.log('Spanish')
 for (const t of ['Recuérdame llamar a René', 'Envíame eso', 'Envíame un correo', 'Llévame a casa', '¿Qué tengo mañana?', 'Hola', 'Adiós', 'Llama a María de la Cruz', 'René necesita una reunión', 'Agéndame una cita con José', 'Mañana a las nueve', 'Sí, gracias', 'Reunión con Juan de la Torre', 'Perdón', 'Ahora en español, por favor'])
   ok(t, languageHint(t), 'es')
+console.log('A reminder for right now (it is 1:28 PM)')
+const when = (message: string, time = '13:28', now = '2026-12-23 13:28', date = now.slice(0, 10)) => {
+  const input = { title: 'x', date, time }
+  fixPast({ name: 'add_reminder', input } as never, `Now: Wednesday (${now})`, message)
+  return `${input.date} ${input.time}`
+}
+ok('right now', when('This is a reminder to send the picture of the mountain right now.'), '2026-12-23 13:30')
+ok('now', when('Send Genesis a reminder to take a picture of her now.'), '2026-12-23 13:30')
+ok('ahora mismo', when('Recuérdame llamar a Ana ahora mismo'), '2026-12-23 13:30')
+ok('right now, as an answer', when('Right now.'), '2026-12-23 13:30')
+ok('right now, moved to tomorrow by the model', when('Right now.', '13:28', '2026-12-23 13:28', '2026-12-24'), '2026-12-23 13:30')
+ok('tomorrow at another hour', when('Remind me tomorrow morning, not right now', '09:00', '2026-12-23 13:28', '2026-12-24'), '2026-12-24 09:00')
+ok('just before midnight', when('Remind me right now', '23:59', '2026-12-23 23:59'), '2026-12-24 00:01')
+ok('an hour that passed', when('Remind me to call Ana at 9 AM', '09:00'), '2026-12-24 09:00')
+ok('an hour that passed, said now', when('Remind me at 9 AM, I am busy right now', '09:00'), '2026-12-24 09:00')
+ok('still ahead', when('Remind me at 5 PM', '17:00'), '2026-12-23 17:00')
+console.log('Names, notes and repeats')
+const CTX = 'Now: Wednesday (2026-12-23 13:47)\nNames:\n- Genesis <gen@example.com>\n- Ana Ruiz <ana@example.com>\n'
+ok('her contact is Genesis', rightName('Happy birthday, Kinesis!', 'gen@example.com', CTX), 'Happy birthday, Genesis!')
+ok('another contact stays', rightName('Call Ana Ruiz about Business', 'gen@example.com', CTX), 'Call Ana Ruiz about Business')
+ok('the title in other words is no note', usefulNote("Reminder of Kinesis's birthday", 'Happy birthday, Kinesis!'), '')
+ok('a note that says more', usefulNote('Bring the blue folder', 'Meeting with Ana'), 'Bring the blue folder')
+const cron = (repeat: string, date: string) => scheduleOf({ date, time: '13:50', tz: 'America/Guayaquil', repeat }, new Date('2026-12-23T12:00:00Z')).expression
+ok('every month', cron('monthly', '2026-12-05'), 'cron(50 13 5 * ? *)')
+ok('every year', cron('yearly', '2026-12-23'), 'cron(50 13 23 12 ? *)')
+ok('the link is a button', withButton('A <b>\n\nhttps://x.y/?a=1&b=2\n', { url: 'https://x.y/?a=1&b=2', label: 'Add' }).includes('A &#60;b&#62;<br><br><a href="https://x.y/?a=1&#38;b=2"'), true)
+console.log('A reminder for somebody else')
+const late = (message: string, recent = message, date = '2026-12-24') => hourPassed({ date, time: '13:00' }, message, recent, CTX)
+ok('1 PM passed, no day said', late('Remind Genesis at 1 PM'), true)
+ok('she said tomorrow', late('Remind Genesis tomorrow at 1 PM'), false)
+ok('she had said Thursday', late('At 1 PM', 'Remind Genesis on Thursday. At 1 PM'), false)
+const other = async (message: string, last = '', input = {}) => {
+  const r = await emailReminder('add_reminder', { title: 'Happy birthday, Kinesis!', date: '2026-12-24', time: '13:00', email: 'Genesis', ...input }, message, CTX, 'America/Guayaquil', undefined, false, last)
+  return r && 'error' in r ? (/already passed today/.test(r.error) ? 'asks the day' : /hears it first/.test(r.error) && /Happy birthday, Genesis!/.test(r.error) ? 'reads it back' : r.error) : 'goes on'
+}
+const run = async () => {
+ok('an hour that passed', await other('Send Genesis a birthday reminder at 1 PM'), 'asks the day')
+ok('still ahead', await other('Send Genesis a birthday reminder at 5 PM', '', { date: '2026-12-23', time: '17:00' }), 'reads it back')
+// (saying yes goes on to schedule it, which these tests have no AWS for)
+const YES_ERROR = 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.'
+ok('yes', await other('Yes', 'It says "Happy birthday, Genesis!", tomorrow at 1 PM. Should I set it?', { confirmed: true }), YES_ERROR)
+ok('no', await other('No, change the text', 'It says "Happy birthday, Genesis!". Should I set it?', { confirmed: true }), 'reads it back')
+ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
 console.log('Voice for a title')
 ok('Call René', isSpanish('Call René', 1), false)
 ok('Llamar a René', isSpanish('Llamar a René', 1), true)
 ok('Reunión', isSpanish('Reunión', 1), true)
 console.log(failed ? `\n${failed} failed` : '\nAll good')
 process.exit(failed ? 1 : 0)
+}
+run()

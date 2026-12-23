@@ -15,6 +15,7 @@ import {
   formatWeekRange,
   isSameDay,
   startOfDay,
+  startOfMonth,
   startOfWeek,
 } from '../../lib/date.js'
 
@@ -66,6 +67,9 @@ export default function CalendarCard({ events, sources, onAdd, onDelete }) {
       next.has(id) ? next.delete(id) : next.add(id)
       return next
     })
+
+  // A new event goes on what is on screen: today when it is there, otherwise the first day of that month or week
+  const newDay = view === 'Day' ? cursor : (view === 'Week' ? days.some((d) => isSameDay(d, now)) : cursor.getMonth() === now.getMonth() && cursor.getFullYear() === now.getFullYear()) ? startOfDay(now) : view === 'Week' ? days[0] : startOfMonth(cursor)
 
   const openDay = (day) => {
     setCursor(startOfDay(day))
@@ -161,7 +165,7 @@ export default function CalendarCard({ events, sources, onAdd, onDelete }) {
           <div className="rounded-xl border border-fg/[0.06] bg-sunken p-4">
             {adding ? (
               <AddEventForm
-                day={view === 'Day' ? cursor : now}
+                day={newDay}
                 sources={sources}
                 onAdd={(e) => {
                   onAdd(e)
