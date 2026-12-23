@@ -3,9 +3,9 @@
 import { useSyncExternalStore } from 'react'
 import { apiUrl, googleFetch, loadGoogleSession, saveGoogleSession } from './api.js'
 import { registerPush, unregisterPush } from './push.js'
+import { isPhoneApp, onReturn, onWeb, openPage, origin, startProof, takeProof, takeReturn } from './signInPage.js'
 import { addDays, fromInputs, startOfDay, toDateInput, toTimeInput } from './date.js'
 
-const NONCE_KEY = 'ceo-assistant:google-nonce'
 const ASKED_KEY = 'ceo-assistant:asked-sign-in'
 const ERRORS = {
   denied: 'Sign-in was cancelled.',
@@ -52,15 +52,26 @@ export const closeSignIn = () => state.asking && set({ asking: false })
 /** Send her to the sign-in page of 'google' or 'apple'; she comes back to this same page. */
 export async function signIn(provider, extra = '') {
   set({ asking: false, error: '' })
-  const api = await apiUrl()
-  if (!api) return set({ error: 'The server is not configured.' })
-  const nonce = crypto.randomUUID().replaceAll('-', '')
-  sessionStorage.setItem(NONCE_KEY, nonce)
-  const url = `${api}/${provider}/start?origin=${encodeURIComponent(window.location.origin)}&nonce=${nonce}${extra}`
-  // In the phone app that page opens in the phone's browser (Google does not show it inside an app);
-  // the app is handed the result back (see the appUrlOpen listener below)
-  if (native()) return native().Browser.open({ url: `${url}&app=1` })
-  window.location.assign(url)
+  const api = await apiUrl().catch(() => '')
+  if (!api) return set({ error: 'The server could not be reached. Try again.', asking: true })
+  const { nonce, extra: proof } = await startProof()
+  const back = await openPage(`${api}/${provider}/start?origin=${encodeURIComponent(origin())}&nonce=${nonce}${proof}${extra}`)
+  if (back) await finishSignIn(back)
+}
+
+/** The iPhone app: Apple answered in its own window (no page), and its code becomes the session. */
+export async function signInWithAppleCode(code, name) {
+  set({ error: '' })
+  try {
+    enter(await googleFetch('/apple/native', { method: 'POST', body: { code, name } }))
+  } catch {
+    set({ error: ERRORS.apple, asking: true })
+  }
+}
+function enter(session) {
+  saveGoogleSession(session)
+  set({ profile: profileOf(session), events: [], loaded: false, error: '', fresh: true, asking: false })
+  return ready()
 }
 
 /** Signed in with Apple: put a Google Calendar on that account. */
@@ -87,9 +98,7 @@ async function checkCalendar() {
   if (me && me.google !== state.profile?.google) setCalendar(me.google)
 }
 
-/** The phone app's own plugins (see capacitor.config.json), or undefined on the web. */
-export const isPhoneApp = () => Boolean(native())
-const native = () => (typeof window !== 'undefined' && window.Capacitor?.isNativePlatform?.() ? window.Capacitor.Plugins : undefined)
+export { isPhoneApp }
 
 /** Sign out on this device; `everywhere` also disconnects Pamina from her Google account. */
 export async function signOutOfGoogle({ everywhere = false } = {}) {
@@ -165,49 +174,44 @@ export const settleSignIn = () => state.fresh && set({ fresh: false })
 /** Take an event off the screen that the server already deleted in Google. */
 export const dropEvent = (id) => set({ events: state.events.filter((e) => e.id !== id) })
 
-// Back from Google's or Apple's page: ?google_code=…&nonce=… (or ?google_error=…)
-async function finishSignIn() {
-  const q = new URLSearchParams(window.location.search)
+// Back from Google's or Apple's page with its answer: google_code=…&nonce=… (or google_error=…)
+async function finishSignIn(q) {
   const connect = q.get('google_connect')
   const code = q.get('google_code') ?? connect
   const error = q.get('google_error')
-  if (!code && !error) return
-  const nonce = sessionStorage.getItem(NONCE_KEY)
-  sessionStorage.removeItem(NONCE_KEY)
-  window.history.replaceState(null, '', window.location.pathname + window.location.hash)
-  // Only a sign-in this browser started counts
+  const { nonce, verifier } = takeProof()
+  // Only a sign-in this device started counts
   if (!nonce || q.get('nonce') !== nonce) return
   // (already signed in: it was only her calendar)
   if (error) return set({ error: ERRORS[error] ?? ERRORS.failed, asking: error !== 'denied' && !state.profile })
   try {
-    if (connect) return setCalendar((await googleFetch('/google/connect', { method: 'POST', body: { code } })).google, { fresh: true })
-    const session = await googleFetch('/google/session', { method: 'POST', body: { code } })
-    saveGoogleSession(session)
-    set({ profile: profileOf(session), events: [], loaded: false, error: '', fresh: true, asking: false })
+    if (connect) {
+      setCalendar((await googleFetch('/google/connect', { method: 'POST', body: { code, verifier } })).google, { fresh: true })
+      return ready()
+    }
+    await enter(await googleFetch('/google/session', { method: 'POST', body: { code, verifier } }))
   } catch {
     set(connect ? { error: 'Google Calendar could not be connected. Try again.' } : { error: ERRORS.failed, asking: true })
   }
 }
 
-if (typeof window !== 'undefined') {
-  const ready = async () => {
-    await checkCalendar()
-    refreshEvents()
-    if (state.profile) registerPush() // the phone app: reminders as notifications
-  }
-  finishSignIn().then(ready)
+/** Signed in (or the app just opened): what comes from the server. */
+export async function ready() {
+  await checkCalendar()
+  refreshEvents()
+  if (state.profile) registerPush() // the phone app: reminders as notifications
+}
+
+if (onWeb) {
+  const back = takeReturn()
+  // (a sign-in that worked has already read everything)
+  Promise.resolve(back && finishSignIn(back)).then(() => state.fresh || ready())
   // The phone app, the first time: without an account it has no notifications and keeps everything on the phone
-  if (native() && !state.profile && !localStorage.getItem(ASKED_KEY)) {
+  if (isPhoneApp() && !state.profile && !localStorage.getItem(ASKED_KEY)) {
     localStorage.setItem(ASKED_KEY, '1')
     set({ asking: true })
   }
-  // The phone app: back from the sign-in page in the phone's browser through heyreminders://signin?google_code=…
-  native()?.App?.addListener('appUrlOpen', ({ url }) => {
-    if (!/^heyreminders:\/\/signin/.test(url ?? '')) return
-    native().Browser.close().catch(() => {})
-    window.history.replaceState(null, '', `${window.location.pathname}?${url.split('?')[1] ?? ''}${window.location.hash}`)
-    finishSignIn().then(ready)
-  })
+  onReturn(finishSignIn)
   // Changes made in Google Calendar or on another device show up here within a minute, or on coming back
   setInterval(() => document.visibilityState === 'visible' && refreshEvents(), 60_000)
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && refreshEvents())

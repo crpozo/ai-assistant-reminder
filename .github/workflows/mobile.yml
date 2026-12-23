@@ -1,6 +1,7 @@
 # Builds the native app (mobile/, React Native + Expo) for the phones, from its own branch: nothing here
 # touches the website or the current app.
-# Every push that touches it leaves a test APK in the run's artifacts (it installs beside the current app).
+# Every push that touches it leaves a test APK in the run's artifacts. It takes the place of the current app, which has
+# to be uninstalled first (each is signed with another key).
 # With [testflight] in the commit message it also goes to TestFlight, with the same secrets as ios-testflight.yml.
 name: Native app
 
@@ -42,6 +43,16 @@ jobs:
           distribution: temurin
           java-version: 21
       - run: npm ci
+      - run: npm test
+      # Without it the app could not ask for notifications, so there is no build without it (see docs/android.md)
+      - name: Firebase settings
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > google-services.json
+          jq -e '.client[].client_info.android_client_info | select(.package_name == "com.heyreminders.app")' google-services.json > /dev/null \
+            || { echo "::error::GOOGLE_SERVICES_JSON is missing or is for another app. See docs/android.md."; exit 1; }
+          jq --argjson code "$GITHUB_RUN_NUMBER" '.expo.android += {googleServicesFile: "./google-services.json", versionCode: $code}' app.json > app.tmp && mv app.tmp app.json
       - run: npx expo prebuild --platform android --no-install
       - name: Build the test version
         working-directory: mobile/android
@@ -82,7 +93,17 @@ jobs:
             -workspace ios/*.xcworkspace -scheme "$(basename ios/*.xcworkspace .xcworkspace)" -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" \
             CODE_SIGNING_ALLOWED=NO
-      - name: Sign and upload to TestFlight
+      # The export asks Apple only for the capabilities written in the app's signature, and an unsigned app has
+      # none: without this there would be no notifications and no Sign in with Apple
+      - name: Write the app's capabilities into it
+        run: |
+          APP="$(echo "$ARCHIVE"/Products/Applications/*.app)"
+          for lib in "$APP"/Frameworks/*; do
+            [ -e "$lib" ] || continue
+            codesign --force --sign - "$lib"
+          done
+          codesign --force --sign - --entitlements ios/*/*.entitlements "$APP"
+      - name: Sign, check and upload to TestFlight
         env:
           KEY: ${{ secrets.APPSTORE_API_KEY }}
           KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
@@ -91,15 +112,26 @@ jobs:
         run: |
           trap 'rm -f "$RUNNER_TEMP/appstore.p8"' EXIT
           (umask 077 && printf '%s\n' "$KEY" > "$RUNNER_TEMP/appstore.p8")
-          plist="$RUNNER_TEMP/upload.plist"
-          plutil -create xml1 "$plist"
-          plutil -insert method -string app-store-connect "$plist"
-          plutil -insert destination -string upload "$plist"
-          plutil -insert teamID -string "$TEAM" "$plist"
-          plutil -insert signingStyle -string automatic "$plist"
-          plutil -insert manageAppVersionAndBuildNumber -bool false "$plist"
-          xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$RUNNER_TEMP/upload" \
-            -exportOptionsPlist "$plist" -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/appstore.p8" \
-            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+          export_to() {
+            plist="$RUNNER_TEMP/$1.plist"
+            plutil -create xml1 "$plist"
+            plutil -insert method -string app-store-connect "$plist"
+            plutil -insert destination -string "$1" "$plist"
+            plutil -insert teamID -string "$TEAM" "$plist"
+            plutil -insert signingStyle -string automatic "$plist"
+            plutil -insert manageAppVersionAndBuildNumber -bool false "$plist"
+            xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$RUNNER_TEMP/$1" \
+              -exportOptionsPlist "$plist" -allowProvisioningUpdates \
+              -authenticationKeyPath "$RUNNER_TEMP/appstore.p8" \
+              -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER"
+          }
+          export_to export
+          unzip -q "$RUNNER_TEMP"/export/*.ipa -d "$RUNNER_TEMP/ipa"
+          codesign -d --entitlements - --xml "$RUNNER_TEMP"/ipa/Payload/*.app 2>/dev/null > "$RUNNER_TEMP/signed.plist"
+          found="$(plutil -extract aps-environment raw "$RUNNER_TEMP/signed.plist" || true)"
+          if [ "$found" != production ] || ! grep -q com.apple.developer.applesignin "$RUNNER_TEMP/signed.plist"; then
+            echo "::error::The signed app lacks notifications (aps-environment: ${found:-none}) or Sign in with Apple. Nothing was uploaded."
+            exit 1
+          fi
+          export_to upload
           echo "Uploaded build $BUILD. TestFlight shows it once Apple has processed it." >> "$GITHUB_STEP_SUMMARY"

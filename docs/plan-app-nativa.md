@@ -69,7 +69,12 @@ reajustar esos niveles con grabaciones reales.
 - Tareas, recordatorios y contactos sincronizados con el servidor.
 - Notificaciones con la app cerrada.
 - Servidor: aceptar el inicio de sesión nativo de Apple y mantener la misma cuenta que ya tiene cada persona.
-- La vuelta desde Google con un enlace verificado, en lugar de `heyreminders://`.
+- La vuelta desde Google sigue siendo `heyreminders://`, pero el código que trae solo sirve junto con un secreto que nunca
+  sale del teléfono. Protege igual que un enlace verificado, sin publicar nada en la web.
+- Los recordatorios que no envía el servidor los programa el propio teléfono, también sin cuenta y sin internet
+  (adelantado de la fase 4).
+- En Google Play habrá que declarar el permiso de alarmas exactas (`USE_EXACT_ALARM`), permitido para apps de recordatorios
+  y calendario.
 
 **Terminada cuando** una cuenta que ya existe entra y ve sus datos, y un recordatorio suena con el teléfono bloqueado.
 
@@ -93,7 +98,7 @@ Es lo que mejor demuestra a Apple que no es una web:
 
 - **Widget** con los próximos recordatorios.
 - **Sin conexión:** la agenda guardada se puede ver y los cambios se envían al volver internet.
-- **Avisos sin cuenta:** el teléfono los programa él mismo. Hoy, sin cuenta, no hay notificaciones.
+- **Avisos sin cuenta:** hecho en la fase 1.
 
 Para después de la primera versión: "Oye Siri…" y Apple Watch.
 

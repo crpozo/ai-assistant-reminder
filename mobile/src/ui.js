@@ -1,0 +1,147 @@
+// The pieces every screen is made of.
+import Ionicons from '@expo/vector-icons/Ionicons'
+import DateTimePicker, { DateTimePickerAndroid } from '@react-native-community/datetimepicker'
+import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+
+export const color = {
+  bg: '#05080f', card: '#0f1626', line: '#263248', text: '#fff', soft: '#cbd5e1', muted: '#94a3b8', accent: '#67e8f9', danger: '#fda4af',
+}
+
+/** kind: ghost, primary or danger. */
+export function Button({ label, onPress, kind = 'ghost', disabled, style }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ disabled: Boolean(disabled) }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [s.button, s[kind], disabled && s.disabled, pressed && s.pressed, style]}
+    >
+      <Text style={[s.buttonText, s[`${kind}Text`]]}>{label}</Text>
+    </Pressable>
+  )
+}
+
+/** A screen with its title, an "add" button and what it lists. */
+export function Screen({ title, onAdd, addLabel, children }) {
+  return (
+    <View style={s.screen}>
+      <View style={s.header}>
+        <Text accessibilityRole="header" style={s.title}>{title}</Text>
+        {onAdd && <IconButton icon="add" label={addLabel} onPress={onAdd} tint={color.accent} size={30} />}
+      </View>
+      <ScrollView contentContainerStyle={s.content}>{children}</ScrollView>
+    </View>
+  )
+}
+
+export const IconButton = ({ icon, label, onPress, tint = color.muted, size = 20 }) => (
+  <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} hitSlop={4} style={({ pressed }) => [s.icon, pressed && s.pressed]}>
+    <Ionicons name={icon} size={size} color={tint} />
+  </Pressable>
+)
+
+export const Heading = ({ children }) => <Text accessibilityRole="header" style={s.heading}>{children}</Text>
+export const Note = ({ children, style }) => <Text style={[s.note, style]}>{children}</Text>
+export const Empty = ({ children }) => <Text style={s.empty}>{children}</Text>
+export const Card = ({ children, style }) => <View style={[s.card, style]}>{children}</View>
+
+/** Something to fill in, sliding up over the screen. */
+export function Sheet({ open, title, onClose, onSave, canSave, saveLabel = 'Add', children }) {
+  return (
+    <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+      <SafeAreaProvider>
+        <SafeAreaView style={s.sheet}>
+          <View style={s.sheetBar}>
+            <Button label="Cancel" onPress={onClose} />
+            <Text accessibilityRole="header" numberOfLines={1} style={s.sheetTitle}>{title}</Text>
+            <Button label={saveLabel} kind="primary" disabled={!canSave} onPress={onSave} />
+          </View>
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={s.fill}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.form}>{children}</ScrollView>
+          </KeyboardAvoidingView>
+        </SafeAreaView>
+      </SafeAreaProvider>
+    </Modal>
+  )
+}
+
+export function Field({ label, ...props }) {
+  return (
+    <View style={s.field}>
+      <Text style={s.label}>{label}</Text>
+      <TextInput accessibilityLabel={label} placeholderTextColor={color.muted} keyboardAppearance="dark" style={s.input} {...props} />
+    </View>
+  )
+}
+
+/** One of a few options: [[value, label], …]. */
+export function Choice({ label, options, value, onChange }) {
+  return (
+    <View style={s.field}>
+      {label && <Text style={s.label}>{label}</Text>}
+      <View accessibilityRole="radiogroup" style={s.choices}>
+        {options.map(([v, text]) => (
+          <Pressable key={v} accessibilityRole="radio" accessibilityState={{ checked: v === value }} onPress={() => onChange(v)} style={[s.choice, v === value && s.chosen]}>
+            <Text style={[s.choiceText, v === value && s.primaryText]}>{text}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  )
+}
+
+/** A day or a time, with the phone's own picker. `value` is a Date; `text` how it reads. mode: date or time. */
+export function When({ label, mode, value, text, onChange }) {
+  const picker = { mode, value, onValueChange: (_, date) => onChange(date) }
+  return (
+    <View style={[s.field, s.when]}>
+      <Text style={s.label}>{label}</Text>
+      {Platform.OS === 'ios' ? (
+        <DateTimePicker {...picker} display="compact" themeVariant="dark" accentColor={color.accent} />
+      ) : (
+        <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${text}`} onPress={() => DateTimePickerAndroid.open(picker)} style={s.pick}>
+          <Text style={s.pickText}>{text}</Text>
+        </Pressable>
+      )}
+    </View>
+  )
+}
+
+const s = StyleSheet.create({
+  fill: { flex: 1 },
+  screen: { flex: 1 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 20, paddingRight: 12, minHeight: 60 },
+  title: { color: color.text, fontSize: 28, fontWeight: '700' },
+  content: { paddingHorizontal: 20, paddingBottom: 28, gap: 10 },
+  icon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  heading: { color: color.muted, fontSize: 14, fontWeight: '600', marginTop: 10 },
+  note: { color: color.muted, fontSize: 14, lineHeight: 20 },
+  empty: { color: color.muted, fontSize: 16, lineHeight: 23, textAlign: 'center', paddingVertical: 48, paddingHorizontal: 16 },
+  card: { backgroundColor: color.card, borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, borderColor: color.line, padding: 14 },
+  button: { minHeight: 44, justifyContent: 'center', alignItems: 'center', borderRadius: 22, paddingHorizontal: 18, borderWidth: 1, borderColor: '#334155' },
+  ghost: {},
+  buttonText: { color: '#e2e8f0', fontSize: 15, fontWeight: '500' },
+  ghostText: {},
+  primary: { backgroundColor: color.accent, borderColor: color.accent },
+  primaryText: { color: color.bg, fontWeight: '600' },
+  danger: { backgroundColor: '#be123c', borderColor: '#be123c' },
+  dangerText: { color: '#fff', fontWeight: '600' },
+  disabled: { opacity: 0.4 },
+  pressed: { opacity: 0.7 },
+  sheet: { flex: 1, backgroundColor: color.bg },
+  sheetBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 14 },
+  sheetTitle: { color: color.text, fontSize: 17, fontWeight: '600', flexShrink: 1 },
+  form: { padding: 20, gap: 20 },
+  field: { gap: 8 },
+  label: { color: color.soft, fontSize: 15, fontWeight: '500' },
+  input: { color: color.text, fontSize: 17, backgroundColor: color.card, borderRadius: 12, borderWidth: 1, borderColor: color.line, paddingHorizontal: 14, minHeight: 50 },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  choice: { minHeight: 44, justifyContent: 'center', borderRadius: 22, paddingHorizontal: 16, borderWidth: 1, borderColor: color.line, backgroundColor: color.card },
+  chosen: { backgroundColor: color.accent, borderColor: color.accent },
+  choiceText: { color: color.soft, fontSize: 15, fontWeight: '500' },
+  when: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44 },
+  pick: { minHeight: 44, justifyContent: 'center', borderRadius: 12, paddingHorizontal: 16, backgroundColor: color.card, borderWidth: 1, borderColor: color.line },
+  pickText: { color: color.accent, fontSize: 17 },
+})

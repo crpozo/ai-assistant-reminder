@@ -1,21 +1,21 @@
 // Backend calls.
 import { getConfig } from './config.js'
+import { dropSession, readSession, writeSession } from './sessionStore.js'
 
 export const apiUrl = () => getConfig().then((c) => c.apiUrl)
 
 // Signed in with Google: this app's own session token ({ token, email, name }), sent with each call
-const GOOGLE_KEY = 'ceo-assistant:google'
 export function loadGoogleSession() {
   try {
-    return JSON.parse(localStorage.getItem(GOOGLE_KEY))
+    return JSON.parse(readSession())
   } catch {
     return null
   }
 }
 export function saveGoogleSession(session) {
   try {
-    if (session) localStorage.setItem(GOOGLE_KEY, JSON.stringify(session))
-    else localStorage.removeItem(GOOGLE_KEY)
+    if (session) writeSession(JSON.stringify(session))
+    else dropSession()
   } catch {
     // storage blocked: signed in for this visit only
   }

@@ -7,6 +7,8 @@ import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, to
 import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
 import { unregisterPush } from './push.js'
 import { AI_KEY } from './aiConsent.js'
+import { onWeb, startOver } from './signInPage.js'
+import { whileOnScreen } from './onScreen.js'
 
 // memories: lasting facts the assistant was asked to remember ({ id, fact })
 // names: how she writes the people, clients and companies she mentions ("Helixona"), so misheard ones get fixed
@@ -165,7 +167,7 @@ export function sync(email) {
       }
     } catch (err) {
       // She deleted the account on another device: this one keeps nothing of it either
-      if (err.code === 'deleted') return wipe(email).then(() => window.location.reload())
+      if (err.code === 'deleted') return wipe(email).then(startOver)
       // With Google the calendar says so (see refreshEvents)
       if (err.code === 'reconnect' && apple) forget('Sign in again to keep your data on every device.')
       // offline, or her session ended: this device keeps working and tries again shortly
@@ -201,8 +203,9 @@ export async function deleteAccount(email) {
 const watched = new Set()
 /** Keep it up to date: on opening, on coming back to the app, and every 20 seconds while it is on screen. */
 function watch(email) {
-  if (watched.has(email) || typeof window === 'undefined') return
+  if (watched.has(email)) return
   watched.add(email)
+  if (!onWeb) return void whileOnScreen(() => sync(email), 20_000)
   const visible = () => document.visibilityState === 'visible' && sync(email)
   setInterval(visible, 20_000)
   document.addEventListener('visibilitychange', visible)
