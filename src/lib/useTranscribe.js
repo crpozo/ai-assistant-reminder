@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getListenToken } from './api.js'
-import { workletModule } from './transcribeStream.js'
+import { micSupported, openMic } from './mic.js'
+import { whileOnScreen } from './onScreen.js'
 import * as diag from './voiceDiag.js'
 
 // End of turn: how long a pause means "I'm probably done". The app then asks the assistant, but only
@@ -122,9 +123,7 @@ export function callsPamina(text) {
   return found ? out.replace(HOLA_SCRAP, '$1Hola Pamina') : null
 }
 
-const supportedHere =
-  typeof window !== 'undefined' &&
-  Boolean(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode && window.WebSocket)
+const supportedHere = micSupported
 
 /**
  * Speech-to-text with AssemblyAI (one stream, English and Spanish), from an always-open microphone.
@@ -143,7 +142,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
   cbs.current = { onFinal, onError, onPartial, onLevel, terms }
   const [interim, setInterim] = useState('')
   const eng = useRef({
-    mic: null, // { stream, ctx, node }
+    mic: null, // { settings, close }
     opening: null,
     socks: [], // the live stream: { lang, ws, open, pending, sent }
     wsState: 'closed', // closed | connecting | open
@@ -568,14 +567,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
   // Ready before the first tap, and kept fresh while the app is on screen
   useEffect(() => {
     if (!supportedHere) return
-    const refresh = () => document.visibilityState === 'visible' && prefetchUrls()
-    refresh()
-    const timer = setInterval(refresh, 60000)
-    document.addEventListener('visibilitychange', refresh)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', refresh)
-    }
+    return whileOnScreen(prefetchUrls, 60000)
   }, [prefetchUrls])
 
   const openSock = (lang, url, pending, tries = 0) => {
@@ -744,38 +736,22 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     [connect, endStream]
   )
 
+  const onChunkRef = useRef(onChunk)
+  onChunkRef.current = onChunk
+
   const open = useCallback(() => {
     const e = eng.current
     if (e.mic) return Promise.resolve(true)
     if (e.opening) return e.opening
     if (!supportedHere) return Promise.resolve(false)
-    // Created inside the tap, so iPhone lets it run
-    const ctx = new (window.AudioContext || window.webkitAudioContext)()
-    ctx.resume().catch(() => {})
     e.opening = (async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          // No automatic gain: it turns the room up whenever she pauses, so far-off music sounds as close as her voice
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: false, channelCount: 1 },
-        })
-        await ctx.audioWorklet.addModule(workletModule())
-        const source = ctx.createMediaStreamSource(stream)
-        const node = new AudioWorkletNode(ctx, 'pcm-16k')
-        const mute = ctx.createGain()
-        mute.gain.value = 0
-        source.connect(node)
-        node.connect(mute).connect(ctx.destination) // keeps the worklet running, silently
-        node.port.onmessage = ({ data }) => onChunk(data.pcm, data.rms)
-        if (ctx.state !== 'running') await ctx.resume().catch(() => {})
-        e.mic = { stream, ctx, node }
-        if (diag.diagOn()) {
-          const { autoGainControl, echoCancellation, noiseSuppression, sampleRate, channelCount } = stream.getAudioTracks()[0]?.getSettings?.() ?? {}
-          diag.note('mic-open', { settings: { autoGainControl, echoCancellation, noiseSuppression, sampleRate, channelCount }, contextRate: ctx.sampleRate })
-        }
+        // (asked for inside the tap, so iPhone lets it run)
+        e.mic = await openMic((pcm, rms) => onChunkRef.current(pcm, rms))
+        diag.note('mic-open', { settings: e.mic.settings })
         prefetchUrls()
         return true
       } catch (err) {
-        ctx.close().catch(() => {})
         cbs.current.onError?.(err?.name === 'NotAllowedError' || err?.name === 'SecurityError' ? 'not-allowed' : 'transcribe-unavailable')
         return false
       } finally {
@@ -783,7 +759,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
       }
     })()
     return e.opening
-  }, [onChunk, prefetchUrls])
+  }, [prefetchUrls])
 
   // ---------- Turns
 
@@ -865,11 +841,7 @@ export default function useTranscribe({ onFinal, onError, onPartial, onLevel, te
     e.faintEnd = null
     const m = e.mic
     e.mic = null
-    if (m) {
-      m.node.port.onmessage = null
-      m.stream.getTracks().forEach((tr) => tr.stop())
-      m.ctx.close().catch(() => {})
-    }
+    m?.close()
   }, [cancel, endStream])
 
   useEffect(() => close, [close])
