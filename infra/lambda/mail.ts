@@ -17,7 +17,15 @@ export class MailError extends Error {
   }
 }
 
-export async function sendMail({ to, subject, body }: { to?: string; subject?: string; body?: string }): Promise<{ id: string }> {
+const html = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+/** The same text for mail apps that show formatted email: its long address is a button. */
+export function withButton(body: string, link: { url: string; label: string }): string {
+  const button = `<a href="${html(link.url)}" style="display:inline-block;padding:12px 20px;border-radius:22px;background:#0e7490;color:#ffffff;text-decoration:none;font-weight:600">${html(link.label)}</a>`
+  return `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5">${body.split(link.url).map(html).join(button).replace(/\n/g, '<br>')}</div>`
+}
+
+/** link: an address in the body, shown as a button where the mail app can. */
+export async function sendMail({ to, subject, body, link }: { to?: string; subject?: string; body?: string; link?: { url: string; label: string } }): Promise<{ id: string }> {
   if (!FROM) throw new MailError('Email is not set up yet', 503)
   const address = (to ?? '').trim().toLowerCase()
   if (!EMAIL.test(address)) throw new MailError('The recipient address is not valid')
@@ -32,7 +40,7 @@ export async function sendMail({ to, subject, body }: { to?: string; subject?: s
         Content: {
           Simple: {
             Subject: { Data: subject.trim().slice(0, 150), Charset: 'UTF-8' },
-            Body: { Text: { Data: body.trim().slice(0, 5000), Charset: 'UTF-8' } },
+            Body: { Text: { Data: body.trim().slice(0, 5000), Charset: 'UTF-8' }, ...(link ? { Html: { Data: withButton(body.trim(), link), Charset: 'UTF-8' } } : {}) },
           },
         },
       })

@@ -477,10 +477,10 @@ interface NewEvent {
   location?: unknown
   guests?: unknown // addresses to invite: Google emails them the invitation
   meet?: unknown // true: with a Google Meet link
-  repeat?: unknown // 'daily' | 'weekdays' | 'weekly': a reminder that repeats is a repeating event
+  repeat?: unknown // 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly': a reminder that repeats is a repeating event
 }
 
-const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY' }
+const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY', monthly: 'RRULE:FREQ=MONTHLY', yearly: 'RRULE:FREQ=YEARLY' }
 /** Google makes the first day an occurrence, so Monday to Friday never starts on a weekend. */
 export function firstDay(date: string, repeat: unknown): string {
   if (repeat !== 'weekdays') return date

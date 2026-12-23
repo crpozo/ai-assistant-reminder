@@ -1,6 +1,9 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
-import { fixPast, languageHint, languageOf } from '../lambda/chat'
+import { usefulNote } from '../lambda/actions'
+import { emailReminder, fixPast, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { withButton } from '../lambda/mail'
+import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
 
 let failed = 0
@@ -39,9 +42,38 @@ ok('just before midnight', when('Remind me right now', '23:59', '2026-12-23 23:5
 ok('an hour that passed', when('Remind me to call Ana at 9 AM', '09:00'), '2026-12-24 09:00')
 ok('an hour that passed, said now', when('Remind me at 9 AM, I am busy right now', '09:00'), '2026-12-24 09:00')
 ok('still ahead', when('Remind me at 5 PM', '17:00'), '2026-12-23 17:00')
+console.log('Names, notes and repeats')
+const CTX = 'Now: Wednesday (2026-12-23 13:47)\nNames:\n- Genesis <gen@example.com>\n- Ana Ruiz <ana@example.com>\n'
+ok('her contact is Genesis', rightName('Happy birthday, Kinesis!', 'gen@example.com', CTX), 'Happy birthday, Genesis!')
+ok('another contact stays', rightName('Call Ana Ruiz about Business', 'gen@example.com', CTX), 'Call Ana Ruiz about Business')
+ok('the title in other words is no note', usefulNote("Reminder of Kinesis's birthday", 'Happy birthday, Kinesis!'), '')
+ok('a note that says more', usefulNote('Bring the blue folder', 'Meeting with Ana'), 'Bring the blue folder')
+const cron = (repeat: string, date: string) => scheduleOf({ date, time: '13:50', tz: 'America/Guayaquil', repeat }, new Date('2026-12-23T12:00:00Z')).expression
+ok('every month', cron('monthly', '2026-12-05'), 'cron(50 13 5 * ? *)')
+ok('every year', cron('yearly', '2026-12-23'), 'cron(50 13 23 12 ? *)')
+ok('the link is a button', withButton('A <b>\n\nhttps://x.y/?a=1&b=2\n', { url: 'https://x.y/?a=1&b=2', label: 'Add' }).includes('A &#60;b&#62;<br><br><a href="https://x.y/?a=1&#38;b=2"'), true)
+console.log('A reminder for somebody else')
+const late = (message: string, recent = message, date = '2026-12-24') => hourPassed({ date, time: '13:00' }, message, recent, CTX)
+ok('1 PM passed, no day said', late('Remind Genesis at 1 PM'), true)
+ok('she said tomorrow', late('Remind Genesis tomorrow at 1 PM'), false)
+ok('she had said Thursday', late('At 1 PM', 'Remind Genesis on Thursday. At 1 PM'), false)
+const other = async (message: string, last = '', input = {}) => {
+  const r = await emailReminder('add_reminder', { title: 'Happy birthday, Kinesis!', date: '2026-12-24', time: '13:00', email: 'Genesis', ...input }, message, CTX, 'America/Guayaquil', undefined, false, last)
+  return r && 'error' in r ? (/already passed today/.test(r.error) ? 'asks the day' : /hears it first/.test(r.error) && /Happy birthday, Genesis!/.test(r.error) ? 'reads it back' : r.error) : 'goes on'
+}
+const run = async () => {
+ok('an hour that passed', await other('Send Genesis a birthday reminder at 1 PM'), 'asks the day')
+ok('still ahead', await other('Send Genesis a birthday reminder at 5 PM', '', { date: '2026-12-23', time: '17:00' }), 'reads it back')
+// (saying yes goes on to schedule it, which these tests have no AWS for)
+const YES_ERROR = 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.'
+ok('yes', await other('Yes', 'It says "Happy birthday, Genesis!", tomorrow at 1 PM. Should I set it?', { confirmed: true }), YES_ERROR)
+ok('no', await other('No, change the text', 'It says "Happy birthday, Genesis!". Should I set it?', { confirmed: true }), 'reads it back')
+ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
 console.log('Voice for a title')
 ok('Call René', isSpanish('Call René', 1), false)
 ok('Llamar a René', isSpanish('Llamar a René', 1), true)
 ok('Reunión', isSpanish('Reunión', 1), true)
 console.log(failed ? `\n${failed} failed` : '\nAll good')
 process.exit(failed ? 1 : 0)
+}
+run()
