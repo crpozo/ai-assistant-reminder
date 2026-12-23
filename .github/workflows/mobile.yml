@@ -6,6 +6,7 @@
 name: Native app
 
 on:
+  workflow_dispatch: # the signed version for Google Play (docs/android.md says which secrets it needs)
   push:
     branches: [native-app]
     paths:
@@ -55,9 +56,37 @@ jobs:
           jq --argjson code "$GITHUB_RUN_NUMBER" '.expo.android += {googleServicesFile: "./google-services.json", versionCode: $code}' app.json > app.tmp && mv app.tmp app.json
       - run: npx expo prebuild --platform android --no-install
       - name: Build the test version
+        if: github.event_name == 'push'
         working-directory: mobile/android
         run: bash ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a -Pandroid.enableMinifyInReleaseBuilds=false
+      # Expo's project signs with a test key: that signature is taken off and ours put on
+      - name: Build the version for Google Play
+        if: github.event_name == 'workflow_dispatch'
+        working-directory: mobile/android
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD. See docs/android.md."
+            exit 1
+          fi
+          bash ./gradlew --no-daemon bundleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64
+          trap 'rm -f "$RUNNER_TEMP/upload.p12"' EXIT
+          (umask 077 && printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/upload.p12")
+          AAB=app/build/outputs/bundle/release/app-release.aab
+          zip -q -d "$AAB" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/MANIFEST.MF'
+          jarsigner -keystore "$RUNNER_TEMP/upload.p12" -storetype PKCS12 -storepass:env KEYSTORE_PASSWORD -digestalg SHA-256 -sigalg SHA256withRSA "$AAB" upload > /dev/null
+          jarsigner -verify "$AAB" | grep -q 'jar verified'
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: hey-reminders-google-play
+          path: mobile/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: hey-reminders-native-apk
           path: mobile/android/app/build/outputs/apk/release/app-release.apk
