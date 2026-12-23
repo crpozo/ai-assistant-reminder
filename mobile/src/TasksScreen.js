@@ -1,8 +1,9 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 import { formatDay, toDateInput } from '../../src/lib/date.js'
-import { Card, Choice, color, Empty, Field, IconButton, Screen, Sheet, When } from './ui.js'
+import { Card, Choice, Empty, Field, IconButton, Screen, Sheet, When } from './ui.js'
+import { styles, useColors } from './theme.js'
 
 const PRIORITY = [['high', 'High'], ['medium', 'Medium'], ['low', 'Low']]
 const FILTERS = {
@@ -29,6 +30,8 @@ function AddTask({ onAdd, onClose }) {
 }
 
 export default function TasksScreen({ data }) {
+  const s = useStyles()
+  const color = useColors()
   const [filter, setFilter] = useState('Open')
   const [adding, setAdding] = useState(false)
   const today = toDateInput(new Date())
@@ -64,11 +67,11 @@ export default function TasksScreen({ data }) {
   )
 }
 
-const s = StyleSheet.create({
+const useStyles = styles((color) => ({
   row: { flexDirection: 'row', alignItems: 'center', padding: 0, paddingRight: 4 },
   task: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, minHeight: 60 },
   what: { flex: 1, gap: 2 },
   title: { color: color.text, fontSize: 17, fontWeight: '500' },
   done: { color: color.muted, textDecorationLine: 'line-through' },
   due: { color: color.muted, fontSize: 14 },
-})
+}))

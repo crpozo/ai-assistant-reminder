@@ -8,7 +8,9 @@ const TOKEN_KEY = 'ceo-assistant:push-token'
 export const CHANNEL = 'reminders' // the server names it too (infra/lambda/push.ts)
 
 /** May this phone show notifications? Asks her the first time (the phone shows its question once). */
-export async function allowNotifications() {
+let asking
+export const allowNotifications = () => (asking ??= allow().finally(() => (asking = undefined)))
+async function allow() {
   // Android only: what its settings call these notifications, and that they pop up and ring
   if (Platform.OS === 'android')
     await Notifications.setNotificationChannelAsync(CHANNEL, { name: 'Reminders', importance: Notifications.AndroidImportance.MAX, vibrationPattern: [0, 250, 250, 250] })

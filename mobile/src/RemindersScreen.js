@@ -1,10 +1,11 @@
 import * as Notifications from 'expo-notifications'
 import { useEffect, useState } from 'react'
-import { AppState, Linking, StyleSheet, Text, View } from 'react-native'
+import { AppState, Linking, Text, View } from 'react-native'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, repeatLabel, toDateInput, toTimeInput } from '../../src/lib/date.js'
 import { allowNotifications } from '../../src/lib/push.native.js'
 import useClock from '../../src/lib/useClock.js'
-import { Button, Card, Choice, color, Empty, Field, Heading, IconButton, Note, Screen, Sheet, When } from './ui.js'
+import { Button, Card, Choice, Empty, Field, Heading, IconButton, Note, Screen, Sheet, When } from './ui.js'
+import { styles, useColors } from './theme.js'
 
 const REPEAT = [['', 'Doesn’t repeat'], ['daily', 'Every day'], ['weekdays', 'Monday to Friday'], ['weekly', 'Every week']]
 const nextHour = () => {
@@ -14,6 +15,7 @@ const nextHour = () => {
 }
 
 function AddReminder({ onAdd, onClose }) {
+  const color = useColors()
   const [title, setTitle] = useState('')
   const [at, setAt] = useState(nextHour)
   const [repeat, setRepeat] = useState('')
@@ -38,6 +40,7 @@ function AddReminder({ onAdd, onClose }) {
 }
 
 function Reminder({ r, past, onRemove }) {
+  const s = useStyles()
   const lines = [
     r.detail,
     isRepeat(r.repeat) && repeatLabel(r.repeat, r.date),
@@ -71,6 +74,8 @@ function useAllowed() {
 }
 
 export default function RemindersScreen({ data }) {
+  const s = useStyles()
+  const color = useColors()
   const now = useClock()
   const [adding, setAdding] = useState(false)
   const [allowed, setAllowed] = useAllowed()
@@ -99,7 +104,7 @@ export default function RemindersScreen({ data }) {
   )
 }
 
-const s = StyleSheet.create({
+const useStyles = styles((color) => ({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingRight: 4 },
   when: { minWidth: 74 },
   time: { color: color.accent, fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
@@ -108,4 +113,4 @@ const s = StyleSheet.create({
   title: { color: color.text, fontSize: 17, fontWeight: '500' },
   old: { color: color.muted },
   warning: { gap: 12 },
-})
+}))

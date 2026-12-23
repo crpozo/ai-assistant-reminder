@@ -1,25 +1,43 @@
 // The hands-free conversation (listen → answer → listen, and she can be interrupted), with the same rules as the
-// web app's AssistantPanel. Voice test: nothing she is asked for is saved, it only shows what would be.
+// web app's AssistantPanel.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState, Platform } from 'react-native'
 import { AudioManager } from 'react-native-audio-api'
-import { askAssistant } from '../../src/lib/api.js'
-import { buildContext } from '../../src/lib/assistantContext.js'
+import { askAssistant, commitAnswer } from '../../src/lib/api.js'
+import { applyActions, buildContext } from '../../src/lib/assistantContext.js'
 import {
   COMMIT_INCOMPLETE_MS, COMMIT_MS, CONTINUE_STALL_MS, cutsIn, ECHO_TAIL_MS, HOLD_MAX_MS, incomplete, ownWords, STOP, stripEcho, tidy, VOICE_HOLD_MS, worthAnswering,
 } from '../../src/lib/turns.js'
 import useTranscribe from '../../src/lib/useTranscribe.js'
 import { note as diagNote, turnOn } from '../../src/lib/voiceDiag.js'
+import { setTimer } from './alarms.js'
 import { createPlayer } from './player.js'
 
-turnOn() // this app is the test: the record of the last minute and a half can always be shared
+turnOn() // while it is being tested: the record of the last minute and a half can always be shared
 
 const FALLBACK = "I can't answer right now. Please try again."
 let nextId = 0
 const newId = () => String(++nextId)
 const nothing = { id: null, text: '', said: '', startedAt: 0, ms: 0 }
 
-export default function useConversation() {
+// What the web does and this app does not yet: she says so instead of letting it look done
+const NOT_YET = {
+  draft_email: 'Emails can’t be written in this app yet · use heyreminders.com',
+  send_email: 'Emails can’t be sent from this app yet · use heyreminders.com',
+  quiet_mode: 'Quiet mode isn’t in this app yet · tap the mic to mute',
+}
+const VOICE_KEY = 'ceo-assistant:voice-on'
+
+export default function useConversation(data) {
+  const dataRef = useRef(data)
+  dataRef.current = data
+  const [voiceOn, setVoiceOnState] = useState(() => localStorage.getItem(VOICE_KEY) !== '0')
+  const voiceRef = useRef(voiceOn)
+  const setVoiceOn = useCallback((on) => {
+    voiceRef.current = on
+    setVoiceOnState(on)
+    localStorage.setItem(VOICE_KEY, on ? '1' : '0')
+  }, [])
   const [mode, setModeState] = useState('idle') // idle | listening | thinking | speaking
   const modeRef = useRef('idle')
   const [micOn, setMicOnState] = useState(false)
@@ -27,7 +45,6 @@ export default function useConversation() {
   const [messages, setMessagesState] = useState([]) // { id, role: 'user' | 'assistant' | 'note', text }
   const messagesRef = useRef(messages)
   const [notice, setNotice] = useState('')
-  const [stats, setStats] = useState({ answers: 0, last: 0, waits: [], cuts: 0, echo: 0 })
 
   const player = useRef(null)
   player.current ??= createPlayer()
@@ -67,7 +84,7 @@ export default function useConversation() {
     if (speechRef.current.start()) return
     setMicOn(false)
     setMode('idle')
-    setNotice('Tap the button to talk')
+    setNotice('')
   }, [setMicOn, setMode])
 
   const startBarge = useCallback(() => {
@@ -96,7 +113,7 @@ export default function useConversation() {
     cutReply.current = speaking.current.said
     cutAt.current = Date.now()
     speaking.current = nothing
-    if (hangUp.current) return end('Call ended')
+    if (hangUp.current) return end('Call ended · tap the mic to talk again')
     if (barge.current) {
       barge.current = false
       return setMode('listening')
@@ -118,23 +135,51 @@ export default function useConversation() {
     setMode('listening')
   }, [setMessages, setMode])
 
+  /** Changes her data, and says in the conversation what changed. */
+  const act = useCallback(({ actions = [], refs }) => {
+    for (const line of applyActions(actions, refs, dataRef.current)) add('note', line)
+    for (const { name, input = {} } of actions) {
+      if (name === 'end_conversation') hangUp.current = true
+      else if (name === 'voice_settings' && typeof input.textOnly === 'boolean') {
+        setVoiceOn(!input.textOnly)
+        add('note', input.textOnly ? 'Text only · answers on screen' : 'Voice on')
+      } else if (name === 'set_timer') {
+        const { label, seconds } = input
+        setTimer(label, seconds).catch(() => add('note', 'The timer could not be set'))
+        add('note', `Timer · ${label}, ${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`)
+      } else if (NOT_YET[name]) add('note', NOT_YET[name])
+    }
+  }, [add, setVoiceOn])
+
   const answer = useCallback(
     async ({ res, controller, endedAt }) => {
-      for (const { name, input = {} } of res.actions ?? []) {
-        if (name === 'end_conversation') hangUp.current = true
-        else add('note', `Would do: ${name.replaceAll('_', ' ')}${input.title ? ` · ${input.title}` : ''}${input.date ? ` · ${input.date}` : ''}${input.time ? ` ${input.time}` : ''}`)
+      if (res.commit) {
+        // Only now does the server write what the answer implies (her Google Calendar, notifications, emails):
+        // one she talked over was dropped before this and left nothing behind
+        try {
+          const done = await commitAnswer({ commit: res.commit, reply: res.reply, actions: res.actions, eventIds: res.eventIds })
+          res = { ...res, actions: done.actions, ...(done.reply ? { reply: done.reply, say: undefined } : {}) }
+        } catch (err) {
+          if (controller.signal.aborted) return
+          const es = res.lang === 'es'
+          const reply = err?.gone
+            ? es ? 'Tardé demasiado y no se guardó nada. Por favor, dilo otra vez.' : 'That took too long, so nothing was saved. Please say that again.'
+            : es ? 'No pude conectarme. Puede que no se haya guardado: revísalo, por favor.' : 'I couldn’t connect. It may not have been saved: please check.'
+          res = { lang: res.lang, reply }
+        }
       }
+      act(res)
       const said = res.say || res.reply
       const id = add('assistant', res.reply, res.say ? { said } : {})
+      if (controller.signal.aborted) return // she asked something else meanwhile: done, but not said over her
+      if (!voiceRef.current) return finish()
       setMode('speaking')
       speaking.current = { id, text: res.reply, said, startedAt: Date.now(), ms: 0 }
       try {
         const ms = await player.current.say(said, res.lang, { onEnd: finish, signal: controller.signal })
         if (controller.signal.aborted || speaking.current.id !== id) return
         speaking.current = { ...speaking.current, startedAt: Date.now(), ms }
-        const wait = Date.now() - endedAt
-        diagNote('answer', { text: res.reply, wait })
-        setStats((s) => ({ ...s, answers: s.answers + 1, last: wait, waits: [...s.waits, wait].slice(-50) }))
+        diagNote('answer', { text: res.reply, wait: Date.now() - endedAt })
         startBarge()
       } catch (err) {
         if (controller.signal.aborted || err?.name === 'Stopped') return
@@ -143,7 +188,7 @@ export default function useConversation() {
         finish()
       }
     },
-    [add, finish, setMode, startBarge]
+    [act, add, finish, setMode, startBarge]
   )
 
   // The answer is in: it only counts if she has stayed quiet
@@ -199,17 +244,22 @@ export default function useConversation() {
         commitAt: Date.now() - quietFor + (incomplete(text) ? COMMIT_INCOMPLETE_MS : COMMIT_MS),
       }
       pending.current = p
+      const ctx = buildContext(new Date(), { ...dataRef.current, me: dataRef.current.myEmail })
+      // With Google Calendar: the Google event behind each [e1] ref, so the server changes that one
+      const eventIds = dataRef.current.google?.profile?.calendar ? Object.fromEntries(Object.entries(ctx.refs).filter(([ref]) => ref[0] === 'e')) : undefined
       try {
         const res = await askAssistant({
           message: text.slice(0, 2000),
-          context: buildContext(new Date(), { tasks: [], reminders: [], events: [] }).text,
+          // (what the web has at the top of its Dashboard is in this app's Account tab)
+          context: ctx.text.replace(/(with the link )?(at the top of|on) the Dashboard/g, 'in the Account tab of this app'),
           history,
           fallback: FALLBACK,
+          eventIds,
           speak: false, // her voice is always made here
           signal: controller.signal,
         })
         if (controller.signal.aborted || pending.current !== p) return
-        p.res = res
+        p.res = { ...res, refs: ctx.refs, eventIds }
       } catch (err) {
         if (controller.signal.aborted || pending.current !== p) return
         p.err = err
@@ -236,12 +286,7 @@ export default function useConversation() {
       const stopWord = [heard, alt, ...raw.split(/(?<=[.!?])\s+/)].some((x) => STOP.test(x.trim()) && !ownWords(x, reply))
       const cut = stopWord || cutsIn(heard, reply, level)
       diagNote('heard-while-speaking', { heard, level, cut })
-      if (!speaking.current.echoed && ownWords(heard, reply)) {
-        speaking.current.echoed = true
-        setStats((s) => ({ ...s, echo: s.echo + 1 }))
-      }
       if (!cut) return
-      setStats((s) => ({ ...s, cuts: s.cuts + 1 }))
       interrupt()
     },
     onFinal: (heard, other = '', meta = {}) => {
@@ -269,7 +314,6 @@ export default function useConversation() {
       const stripped = reply ? stripEcho(heard, reply) : heard
       if (wasBarge && modeRef.current === 'speaking') {
         if (heard && !ownWords(heard, reply) && (cutsIn(heard, reply, meta) || STOP.test(stripped.trim()))) {
-          setStats((s) => ({ ...s, cuts: s.cuts + 1 }))
           interrupt()
           if (STOP.test(stripped.trim())) listen()
           else respond(stripped, meta)
@@ -304,6 +348,16 @@ export default function useConversation() {
     listen()
   }, [interrupt, listen])
 
+  const clear = useCallback(() => setMessages(() => []), [setMessages])
+
+  /** Her voice on or off; off, she stops talking right away and answers in writing. */
+  const toggleVoice = useCallback(() => {
+    setVoiceOn(!voiceRef.current)
+    if (voiceRef.current || modeRef.current !== 'speaking') return
+    player.current.stop()
+    finish()
+  }, [finish, setVoiceOn])
+
   // Out of sight, or a phone call comes in: the microphone goes off
   useEffect(() => {
     const app = AppState.addEventListener('change', (s) => s === 'background' && micOnRef.current && end('Paused while the app was closed'))
@@ -327,5 +381,5 @@ export default function useConversation() {
     []
   )
 
-  return { mode, micOn, messages, interim: speech.interim, notice, setNotice, stats, start, end, cutOff }
+  return { mode, micOn, messages, interim: speech.interim, notice, voiceOn, toggleVoice, start, end, cutOff, clear }
 }

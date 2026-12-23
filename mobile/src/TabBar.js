@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { color } from './ui.js'
+import { styles, useColors } from './theme.js'
 
 const TABS = [
   ['pamina', 'Pamina', 'mic'],
@@ -11,6 +11,8 @@ const TABS = [
 ]
 
 export default function TabBar({ tab, onChange }) {
+  const s = useStyles()
+  const color = useColors()
   return (
     <View accessibilityRole="tablist" style={s.bar}>
       {TABS.map(([id, label, icon]) => {
@@ -26,9 +28,9 @@ export default function TabBar({ tab, onChange }) {
   )
 }
 
-const s = StyleSheet.create({
+const useStyles = styles((color) => ({
   bar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.line },
   tab: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 2, minHeight: 56 },
   label: { color: color.muted, fontSize: 11 },
   on: { color: color.accent },
-})
+}))

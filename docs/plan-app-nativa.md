@@ -82,13 +82,15 @@ reajustar esos niveles con grabaciones reales.
 
 - Pantalla del asistente: esfera, conversación, interrumpir, silencio, temporizadores y borrador de correo.
 - Permiso de IA antes de usar el micrófono por primera vez.
+- Hecho con la fase 1: saludo, esfera, conversación, interrumpir, silencio, temporizadores (los hace sonar el teléfono) y
+  guardar recordatorios, tareas, eventos y notas. Falta: borrador de correo y modo silencioso.
 
 **Terminada cuando** pasa entera la [guía de pruebas](guia-de-pruebas.md) en los dos teléfonos.
 
 ### Fase 3: panel
 
 - Calendario (mes, semana y día), tareas, recordatorios, contactos y cuenta.
-- Tema claro y oscuro, y textos grandes del sistema.
+- Tema claro (por defecto) y oscuro, y colores: hecho con la fase 1. Falta: textos grandes del sistema.
 
 **Terminada cuando** hace todo lo que hace el panel de la web.
 

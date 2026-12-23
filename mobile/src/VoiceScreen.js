@@ -1,19 +1,20 @@
+import Ionicons from '@expo/vector-icons/Ionicons'
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake'
-import { File, Paths } from 'expo-file-system'
-import * as Sharing from 'expo-sharing'
 import { useEffect, useRef, useState } from 'react'
-import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { record } from '../../src/lib/voiceDiag.js'
+import { Linking, Modal, Pressable, ScrollView, Text, View } from 'react-native'
 import { aiAllowed, allowAi } from '../../src/lib/aiConsent.js'
+import useClock from '../../src/lib/useClock.js'
+import { firstName, greeting } from '../../src/lib/user.js'
+import Orb from './Orb.js'
+import { styles, useColors } from './theme.js'
 import { Button } from './ui.js'
 import useConversation from './useConversation.js'
 
-const STATUS = { idle: 'Tap to talk', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking · talk over her to interrupt' }
-const seconds = (ms) => `${(ms / 1000).toFixed(1)} s`
-const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)]
+const STATUS = { idle: '', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Talk or tap the orb to interrupt' }
 
 /** Who gets what she says, and her yes or no, before the microphone is turned on. */
 function AiConsent({ open, onAllow, onClose }) {
+  const s = useStyles()
   return (
     <Modal visible={open} transparent animationType="fade" onRequestClose={onClose}>
       <View style={s.backdrop}>
@@ -24,7 +25,8 @@ function AiConsent({ open, onAllow, onClose }) {
             <Text style={s.strong}>AssemblyAI</Text> gets your voice, to turn it into text, and the text Pamina says, to speak it.
           </Text>
           <Text style={s.body}>
-            <Text style={s.strong}>Amazon Web Services</Text> gets that text. It runs the AI models that write the answer, including Claude by Anthropic.
+            <Text style={s.strong}>Amazon Web Services</Text> gets that text, with your reminders, tasks, events and contacts. It runs the AI models that write the answer, including
+            Claude by Anthropic.
           </Text>
           <Text accessibilityRole="link" style={[s.body, s.link]} onPress={() => Linking.openURL('https://heyreminders.com/privacy/')}>Privacy Policy</Text>
           <View style={s.row}>
@@ -37,11 +39,17 @@ function AiConsent({ open, onAllow, onClose }) {
   )
 }
 
-/** Pamina's voice, as in the voice test: what she is asked for is not saved yet. */
-export default function VoiceScreen() {
-  const c = useConversation()
+/** Pamina: the greeting, her sphere, the conversation and the microphone, as on the web. */
+export default function VoiceScreen({ data, active }) {
+  const s = useStyles()
+  const color = useColors()
+  const c = useConversation(data)
+  const now = useClock()
   const [asking, setAsking] = useState(false)
+  const [room, setRoom] = useState(0) // what is left for the sphere
   const scroll = useRef(null)
+  const { profile } = data.google
+  const name = profile ? profile.name?.trim().split(/\s+/)[0] || firstName(profile.email) : ''
 
   useEffect(() => {
     if (!c.micOn) return
@@ -49,52 +57,91 @@ export default function VoiceScreen() {
     return () => void deactivateKeepAwake('call').catch(() => {})
   }, [c.micOn])
 
-  const press = () => {
-    if (c.mode === 'speaking') return c.cutOff()
-    if (c.micOn) return c.end('Call ended')
+  // Signed out, or the account deleted: what was said goes too
+  const who = profile?.account
+  const before = useRef(who)
+  const { clear, end } = c
+  useEffect(() => {
+    if (before.current && before.current !== who) {
+      end()
+      clear()
+    }
+    before.current = who
+  }, [who, clear, end])
+
+  const toggleMic = () => {
+    if (c.micOn) return end('Mic off · tap it to talk')
     if (!aiAllowed()) return setAsking(true)
     c.start()
   }
-  const share = async () => {
-    try {
-      const file = new File(Paths.cache, 'pamina-voice-test.json')
-      file.create({ overwrite: true })
-      file.write(JSON.stringify(record({ app: 'native voice test', platform: Platform.OS, version: Platform.Version, model: Platform.constants?.Model, stats: c.stats })))
-      await Sharing.shareAsync(file.uri, { mimeType: 'application/json', UTI: 'public.json' })
-    } catch {
-      c.setNotice('The recording could not be shared')
-    }
-  }
-  const { stats } = c
+  const status = c.notice || STATUS[c.mode] || (c.micOn ? '' : 'Tap the mic to talk')
+  const talking = c.messages.length > 0 || c.interim
 
   return (
     <View style={s.screen}>
-      <View style={s.header}>
-        <Text accessibilityRole="header" style={s.title}>Pamina</Text>
-        <Text style={s.small}>Voice test: nothing you ask for here is saved yet.</Text>
+      <Text accessibilityRole="header" adjustsFontSizeToFit numberOfLines={1} style={s.greeting}>
+        {greeting(now)}
+        {name ? <>, <Text style={s.name}>{name}</Text></> : null}
+      </Text>
+
+      <View style={s.middle} onLayout={({ nativeEvent: { layout } }) => setRoom(Math.floor(Math.min(layout.width * 0.8, layout.height * 0.82, 340)))}>
+        {room > 0 && (
+          <Pressable accessibilityRole="button" accessibilityLabel="Interrupt Pamina" disabled={c.mode !== 'speaking'} onPress={c.cutOff}>
+            <Orb size={room} mode={c.mode === 'thinking' ? 'listening' : c.mode} active={active} />
+          </Pressable>
+        )}
       </View>
-      <ScrollView ref={scroll} style={s.talk} contentContainerStyle={s.talkInner} onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}>
-        {!c.messages.length && !c.interim ? <Text style={s.hint}>Turn the volume up, put the phone on the table and talk in English or Spanish.</Text> : null}
-        {c.messages.map((m) => (
-          <Text key={m.id} style={[s.message, s[m.role]]}>{m.text}</Text>
-        ))}
-        {c.interim ? <Text style={[s.message, s.user, s.interim]}>{c.interim}</Text> : null}
-      </ScrollView>
-      <Text accessibilityLiveRegion="polite" style={s.status}>{c.notice || (c.micOn ? STATUS[c.mode] : STATUS.idle)}</Text>
+
+      {talking ? (
+        <ScrollView ref={scroll} style={s.talk} contentContainerStyle={s.talkInner} onContentSizeChange={() => scroll.current?.scrollToEnd({ animated: true })}>
+          {c.messages.map((m) =>
+            m.role === 'note' ? (
+              <View key={m.id} style={s.note}>
+                <Ionicons name="checkmark" size={14} color={color.accent} />
+                <Text style={s.noteText}>{m.text}</Text>
+              </View>
+            ) : (
+              <View key={m.id} style={[s.message, s[m.role]]}>
+                <Text style={s.said}>{m.text}</Text>
+              </View>
+            )
+          )}
+          {c.interim ? (
+            <View style={[s.message, s.user, s.interim]}>
+              <Text style={s.said}>{c.interim}</Text>
+            </View>
+          ) : null}
+        </ScrollView>
+      ) : null}
+
+      <View style={s.status}>
+        {status ? <View style={[s.dot, c.mode !== 'idle' && { backgroundColor: color.accent }]} /> : null}
+        <Text accessibilityLiveRegion="polite" style={s.statusText}>{status}</Text>
+      </View>
+
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel={c.mode === 'speaking' ? 'Interrupt Pamina' : c.micOn ? 'End the call' : 'Talk to Pamina'}
-        onPress={press}
-        style={({ pressed }) => [s.orb, c.micOn && s.orbOn, c.mode === 'speaking' && s.orbSpeaking, pressed && s.pressed]}
+        accessibilityLabel={c.micOn ? 'Mute microphone' : 'Unmute microphone'}
+        onPress={toggleMic}
+        style={({ pressed }) => [s.mic, c.micOn ? s.micOn : s.micOff, pressed && s.pressed]}
       >
-        <Text style={s.orbText}>{c.mode === 'speaking' ? 'Interrupt' : c.micOn ? 'End' : 'Talk'}</Text>
+        <Ionicons name={c.micOn ? 'mic' : 'mic-off'} size={28} color={c.micOn ? color.onAccent : color.danger} />
       </Pressable>
-      <Text style={s.stats}>
-        {stats.answers ? `Answers ${stats.answers} · last ${seconds(stats.last)} · usual ${seconds(median(stats.waits))}\n` : ''}
-        Interruptions {stats.cuts} · heard herself {stats.echo}
-      </Text>
-      <Button label="Share this recording" onPress={share} style={s.share} />
-      <Text style={s.small}>Includes the last 90 seconds of your voice.</Text>
+      <Text style={[s.micLabel, { color: c.micOn ? color.accent : color.danger }]}>{c.micOn ? 'MIC ON' : 'MIC OFF'}</Text>
+
+      <View style={s.controls}>
+        {c.messages.length ? <Button label="Clear chat" onPress={clear} /> : <View />}
+        <Pressable
+          accessibilityRole="switch"
+          accessibilityLabel="Pamina’s voice"
+          accessibilityState={{ checked: c.voiceOn }}
+          onPress={c.toggleVoice}
+          style={({ pressed }) => [s.speaker, pressed && s.pressed]}
+        >
+          <Ionicons name={c.voiceOn ? 'volume-high' : 'volume-mute'} size={22} color={c.voiceOn ? color.text : color.muted} />
+        </Pressable>
+      </View>
+
       <AiConsent
         open={asking}
         onClose={() => setAsking(false)}
@@ -108,32 +155,35 @@ export default function VoiceScreen() {
   )
 }
 
-const s = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: '#05080f', paddingHorizontal: 20, paddingBottom: 12, alignItems: 'center' },
-  header: { alignSelf: 'stretch', paddingVertical: 12, gap: 2 },
-  title: { color: '#fff', fontSize: 28, fontWeight: '700' },
-  small: { color: '#94a3b8', fontSize: 13 },
-  talk: { alignSelf: 'stretch', flex: 1 },
-  talkInner: { flexGrow: 1, justifyContent: 'flex-end', gap: 10, paddingVertical: 12 },
-  hint: { color: '#94a3b8', fontSize: 16, textAlign: 'center', paddingHorizontal: 16 },
-  message: { fontSize: 17, lineHeight: 24, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, maxWidth: '88%', overflow: 'hidden' },
-  user: { alignSelf: 'flex-end', backgroundColor: '#164e63', color: '#fff' },
-  assistant: { alignSelf: 'flex-start', backgroundColor: '#141b2b', color: '#e2e8f0' },
-  note: { alignSelf: 'center', color: '#94a3b8', fontSize: 13, paddingVertical: 2 },
-  interim: { opacity: 0.6 },
-  status: { color: '#cbd5e1', fontSize: 15, minHeight: 40, textAlign: 'center', paddingTop: 10 },
-  orb: { width: 128, height: 128, borderRadius: 64, alignItems: 'center', justifyContent: 'center', backgroundColor: '#0e7490' },
-  orbOn: { backgroundColor: '#1e293b', borderWidth: 3, borderColor: '#67e8f9' },
-  orbSpeaking: { backgroundColor: '#155e75', borderColor: '#a5f3fc' },
-  orbText: { color: '#fff', fontSize: 18, fontWeight: '600' },
-  stats: { color: '#94a3b8', fontSize: 13, textAlign: 'center', marginTop: 12, minHeight: 36 },
-  share: { marginTop: 8, marginBottom: 6 },
+const useStyles = styles((color) => ({
+  screen: { flex: 1, paddingHorizontal: 20, paddingTop: 20, paddingBottom: 10, alignItems: 'center' },
+  greeting: { color: color.text, fontSize: 32, fontWeight: '700', textAlign: 'center' },
+  name: { color: color.accent },
+  middle: { flex: 1, minHeight: 112, alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
+  talk: { alignSelf: 'stretch', flexGrow: 0, maxHeight: '42%' },
+  talkInner: { gap: 8, paddingVertical: 8 },
+  message: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, maxWidth: '85%' },
+  user: { alignSelf: 'flex-end', backgroundColor: `${color.accent}26`, borderBottomRightRadius: 6 },
+  assistant: { alignSelf: 'flex-start', backgroundColor: color.card, borderWidth: 1, borderColor: color.line, borderBottomLeftRadius: 6 },
+  said: { color: color.text, fontSize: 16, lineHeight: 22 },
+  interim: { opacity: 0.65 },
+  note: { alignSelf: 'center', flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 5, backgroundColor: `${color.accent}1a` },
+  noteText: { color: color.accent, fontSize: 13, flexShrink: 1 },
+  status: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 36 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.muted },
+  statusText: { color: color.muted, fontSize: 16, fontWeight: '500', textAlign: 'center', flexShrink: 1 },
+  mic: { width: 68, height: 68, borderRadius: 34, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  micOn: { backgroundColor: color.accent, borderColor: color.accent },
+  micOff: { backgroundColor: `${color.danger}1a`, borderColor: `${color.danger}80` },
+  micLabel: { fontSize: 12, fontWeight: '600', marginTop: 6 },
+  controls: { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48 },
+  speaker: { width: 48, height: 48, borderRadius: 24, borderWidth: 1, borderColor: color.line, backgroundColor: color.card, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.7 },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.7)', justifyContent: 'center', padding: 20 },
-  dialog: { backgroundColor: '#0f1626', borderRadius: 20, padding: 22, gap: 12 },
-  dialogTitle: { color: '#fff', fontSize: 20, fontWeight: '600' },
-  body: { color: '#cbd5e1', fontSize: 15, lineHeight: 21 },
-  strong: { color: '#fff', fontWeight: '600' },
-  link: { color: '#67e8f9', textDecorationLine: 'underline' },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 20 },
+  dialog: { backgroundColor: color.dark ? color.card : color.bg, borderRadius: 20, padding: 22, gap: 12 },
+  dialogTitle: { color: color.text, fontSize: 20, fontWeight: '600' },
+  body: { color: color.soft, fontSize: 15, lineHeight: 21 },
+  strong: { color: color.text, fontWeight: '600' },
+  link: { color: color.accent, textDecorationLine: 'underline' },
   row: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10, marginTop: 6 },
-})
+}))

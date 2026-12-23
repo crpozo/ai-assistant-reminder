@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { Pressable, StyleSheet, Text } from 'react-native'
-import { Card, color, Empty, Field, IconButton, Note, Screen, Sheet } from './ui.js'
+import { Pressable, Text } from 'react-native'
+import { Card, Empty, Field, IconButton, Note, Screen, Sheet } from './ui.js'
+import { styles } from './theme.js'
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i
 // Kept with the names Pamina knows, as "Carlos Pozo <carlos@company.com>"
@@ -27,6 +28,7 @@ function EditContact({ contact, onSave, onClose }) {
 }
 
 export default function ContactsScreen({ data }) {
+  const s = useStyles()
   const [editing, setEditing] = useState(null) // the contact as it is saved, '' for a new one
   const save = (to) => {
     if (editing) data.removeName(editing)
@@ -53,8 +55,8 @@ export default function ContactsScreen({ data }) {
   )
 }
 
-const s = StyleSheet.create({
+const useStyles = styles((color) => ({
   row: { flexDirection: 'row', alignItems: 'center', padding: 0, paddingRight: 4 },
   who: { flex: 1, padding: 14, minHeight: 56, justifyContent: 'center', gap: 2 },
   name: { color: color.text, fontSize: 17, fontWeight: '500' },
-})
+}))

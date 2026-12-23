@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar'
 import { useEffect, useState } from 'react'
-import { StyleSheet, View } from 'react-native'
+import { View } from 'react-native'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import useGoogle, { askSignIn, ready, refreshEvents, settleSignIn } from '../src/lib/google.js'
 import { whileOnScreen } from '../src/lib/onScreen.js'
@@ -13,15 +13,16 @@ import TabBar from './src/TabBar.js'
 import TasksScreen from './src/TasksScreen.js'
 import VoiceScreen from './src/VoiceScreen.js'
 import useAlarms from './src/alarms.js'
-import { color } from './src/ui.js'
+import { useColors } from './src/theme.js'
 
 const DATA = 'pamina' // where this phone keeps her data (the web uses the same name: src/App.jsx)
 const ASKED_KEY = 'ceo-assistant:asked-sign-in'
-const SCREENS = { pamina: VoiceScreen, reminders: RemindersScreen, tasks: TasksScreen, contacts: ContactsScreen, account: AccountScreen }
+const SCREENS = { reminders: RemindersScreen, tasks: TasksScreen, contacts: ContactsScreen, account: AccountScreen }
 
 export default function App() {
   const [tab, setTab] = useState('pamina')
   const data = useUserData(DATA)
+  const color = useColors()
   const { asking, profile, loaded, fresh } = useGoogle()
   useAlarms(data.reminders)
 
@@ -44,15 +45,21 @@ export default function App() {
   const Screen = SCREENS[tab]
   return (
     <SafeAreaProvider>
-      <StatusBar style="light" />
-      <SafeAreaView style={s.app}>
+      <StatusBar style={color.dark ? 'light' : 'dark'} />
+      <SafeAreaView style={{ flex: 1, backgroundColor: color.bg }}>
         {asking ? (
           <SignInScreen />
         ) : (
           <>
-            <View style={s.screen}>
-              <Screen data={data} email={DATA} />
+            {/* Pamina stays there while she looks at something else: the conversation carries on */}
+            <View style={{ flex: 1, display: tab === 'pamina' ? 'flex' : 'none' }}>
+              <VoiceScreen data={data} active={tab === 'pamina'} />
             </View>
+            {Screen && (
+              <View style={{ flex: 1 }}>
+                <Screen data={data} email={DATA} />
+              </View>
+            )}
             <TabBar tab={tab} onChange={setTab} />
           </>
         )}
@@ -60,8 +67,3 @@ export default function App() {
     </SafeAreaProvider>
   )
 }
-
-const s = StyleSheet.create({
-  app: { flex: 1, backgroundColor: color.bg },
-  screen: { flex: 1 },
-})
