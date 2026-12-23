@@ -370,7 +370,7 @@ async function askModel(
           // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
           const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
           fixHalfDay(action, message, context, moved)
-          fixPast(action, context)
+          fixPast(action, context, message)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
             .filter((x) => x.name === 'delete_item' || x.name === 'complete_task')
@@ -500,11 +500,19 @@ const dayOf = (action: Action): Record<string, string> => {
 }
 
 // A reminder for a time already past today would never ring: she means the next time that hour comes (tomorrow)
-export function fixPast(action: Action, context?: string): void {
+// …unless she wants it now ("remind me right now"): then in a couple of minutes, the soonest it can still be set for.
+const RIGHT_NOW = /(?<!\p{L})(right now|right away|immediately|ahora mismo|ahorita( mismo)?|en este momento|inmediatamente|(now|ahora)[\s.!]*$)(?!\p{L})/iu
+export function fixPast(action: Action, context?: string, message = ''): void {
   if (action.name !== 'add_reminder') return
   const input = action.input as { date?: string; time?: string }
   const now = context?.match(/\((\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})\)/)
   if (!now || !input.date || !input.time || input.date !== now[1] || input.time > now[2]) return
+  if (RIGHT_NOW.test(message) && !saidTimes(message).length) {
+    const soon = new Date(Date.parse(`${now[1]}T${now[2]}:00Z`) + 2 * 60_000).toISOString()
+    input.date = soon.slice(0, 10)
+    input.time = soon.slice(11, 16)
+    return
+  }
   const d = new Date(`${input.date}T12:00:00Z`)
   d.setUTCDate(d.getUTCDate() + 1)
   input.date = d.toISOString().slice(0, 10)
@@ -1033,7 +1041,7 @@ export async function emailReminder(
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
     fixHalfDay(action, message, context)
-    fixPast(action, context)
+    fixPast(action, context, message)
     Object.assign(i, { date: action.input.date, time: action.input.time })
   }
   if (!found.sure || !found.address) {
