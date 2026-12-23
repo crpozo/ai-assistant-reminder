@@ -255,16 +255,14 @@ export function toCarryOver(now, data, googleEvents, { withReminders = false, me
         .filter((r) => !r.eventId && (!r.email || r.email === me))
         .map((r) => (isRepeat(r.repeat) ? { ...r, date: nextRepeat(r, new Date(now.getTime() - 1)) } : r))
         .filter((r) => fromInputs(r.date, r.time) >= now)
-        .map((r) => {
-          const start = fromInputs(r.date, r.time)
-          const end = new Date(Math.min(start.getTime() + 30 * 60_000, fromInputs(r.date, '23:59').getTime()))
-          return {
-            local: r,
-            same: same(r.title, start),
-            body: { title: r.title, date: r.date, start: r.time, end: toTimeInput(end), allDay: false, calendar: 'personal', ...(isRepeat(r.repeat) ? { repeat: r.repeat } : {}) },
-          }
-        })
+        .map((r) => ({ local: r, same: same(r.title, fromInputs(r.date, r.time)), body: reminderEvent(r) }))
   return { events, reminders }
+}
+
+/** A reminder as an event of her Google Calendar: half an hour. */
+function reminderEvent(r) {
+  const end = new Date(Math.min(fromInputs(r.date, r.time).getTime() + 30 * 60_000, fromInputs(r.date, '23:59').getTime()))
+  return { title: r.title, date: r.date, start: r.time, end: toTimeInput(end), allDay: false, calendar: 'personal', ...(isRepeat(r.repeat) ? { repeat: r.repeat } : {}) }
 }
 
 let moving = null
@@ -335,6 +333,31 @@ export default function useUserData(email) {
     (id, patch) => change((d) => ({ ...d, reminders: d.reminders.map((r) => (r.id === id ? { ...r, ...patch } : r)).sort(byTime) })),
     [change]
   )
+  /**
+   * She changed it by hand (the phone app). One the server was going to ring is taken back from it, and this phone rings
+   * it from now on. Throws, with nothing changed, when that could not be done: it would ring at the old time too.
+   */
+  const editReminder = useCallback(
+    async (id, patch) => {
+      const old = read(email).reminders.find((r) => r.id === id)
+      if (!old) return
+      if (old.emailId) await cancelReminderEmail(old.emailId)
+      const { emailId: _id, push: _push, ...kept } = { ...old, ...patch }
+      // One that repeats Monday to Friday never starts on a weekend
+      const next = isRepeat(kept.repeat) ? { ...kept, date: nextRepeat(kept, new Date(fromInputs(kept.date, kept.time).getTime() - 1)) } : kept
+      const put = (r) => change((d) => ({ ...d, reminders: d.reminders.map((x) => (x.id === id ? r(x) : x)).sort(byTime) }))
+      put(() => next)
+      if (!old.eventId || !google.profile?.calendar || ['title', 'date', 'time', 'repeat'].every((k) => (old[k] ?? '') === (next[k] ?? ''))) return
+      // Its event in Google: the new one first, so it is never left without
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+      const made = await googleFetch('/calendar/events', { method: 'POST', body: { ...reminderEvent(next), tz } }).catch(() => null)
+      if (!made?.event?.id) return 'Changed here, but not on your Google Calendar.'
+      put((r) => ({ ...r, eventId: made.event.id }))
+      await removeGoogleEvent(old.eventId)
+      await refreshEvents()
+    },
+    [change, email, google.profile]
+  )
   const removeReminder = useCallback(
     (id) => {
       // One that was going to be emailed, or to ring on a phone: that is cancelled too
@@ -400,6 +423,7 @@ export default function useUserData(email) {
     removeTask,
     addReminder,
     updateReminder,
+    editReminder,
     removeReminder,
     addMemory,
     removeMemory,

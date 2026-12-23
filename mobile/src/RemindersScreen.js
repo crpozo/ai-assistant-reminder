@@ -1,6 +1,6 @@
 import * as Notifications from 'expo-notifications'
 import { useEffect, useState } from 'react'
-import { AppState, Linking, Text, View } from 'react-native'
+import { Alert, AppState, Linking, Pressable, Text, View } from 'react-native'
 import { formatDay, formatTime, fromInputs, isRepeat, nextRepeat, repeatLabel, toDateInput, toTimeInput } from '../../src/lib/date.js'
 import { allowNotifications } from '../../src/lib/push.native.js'
 import useClock from '../../src/lib/useClock.js'
@@ -14,22 +14,32 @@ const nextHour = () => {
   return d
 }
 
-function AddReminder({ onAdd, onClose }) {
+/** A new reminder, or changing `r` (`at`: when it rings next). */
+function EditReminder({ r, onSave, onClose }) {
   const color = useColors()
-  const [title, setTitle] = useState('')
-  const [at, setAt] = useState(nextHour)
-  const [repeat, setRepeat] = useState('')
-  const [detail, setDetail] = useState('')
+  const [title, setTitle] = useState(r?.title ?? '')
+  const [at, setAt] = useState(() => r?.at ?? nextHour())
+  const [repeat, setRepeat] = useState(isRepeat(r?.repeat) ? r.repeat : '')
+  const [detail, setDetail] = useState(r?.detail ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
   const past = !repeat && at <= new Date()
   const setDay = (d) => setAt(fromInputs(toDateInput(d), toTimeInput(at)))
   const setTime = (d) => setAt(fromInputs(toDateInput(at), toTimeInput(d)))
-  const save = () => {
-    onAdd({ title: title.trim(), date: toDateInput(at), time: toTimeInput(at), detail: detail.trim(), ...(repeat ? { repeat } : {}) })
-    onClose()
+  const save = async () => {
+    setSaving(true)
+    try {
+      await onSave({ title: title.trim(), date: toDateInput(at), time: toTimeInput(at), detail: detail.trim(), repeat: repeat || undefined })
+      onClose()
+    } catch {
+      setSaving(false)
+      setError('It could not be changed. Check your connection and try again.')
+    }
   }
   return (
-    <Sheet open title="New reminder" onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !past}>
-      <Field label="Remind me to" value={title} onChangeText={setTitle} autoFocus maxLength={140} returnKeyType="done" />
+    <Sheet open title={r ? 'Edit reminder' : 'New reminder'} saveLabel={r ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !past && !saving}>
+      {error !== '' && <Note style={{ color: color.danger }}>{error}</Note>}
+      <Field label="Remind me to" value={title} onChangeText={setTitle} autoFocus={!r} maxLength={140} returnKeyType="done" />
       <When label="Day" mode="date" value={at} text={formatDay(toDateInput(at))} onChange={setDay} />
       <When label="Time" mode="time" value={at} text={formatTime(at)} onChange={setTime} />
       {past && <Note style={{ color: color.danger }}>That time has already passed.</Note>}
@@ -39,7 +49,7 @@ function AddReminder({ onAdd, onClose }) {
   )
 }
 
-function Reminder({ r, past, onRemove }) {
+function Reminder({ r, past, onEdit, onRemove }) {
   const s = useStyles()
   const lines = [
     r.detail,
@@ -48,14 +58,16 @@ function Reminder({ r, past, onRemove }) {
   ].filter(Boolean)
   return (
     <Card style={s.row}>
-      <View style={s.when}>
-        <Text style={[s.time, past && s.old]}>{formatTime(r.at)}</Text>
-        <Text style={s.day}>{formatDay(toDateInput(r.at))}</Text>
-      </View>
-      <View style={s.what}>
-        <Text style={[s.title, past && s.old]}>{r.title}</Text>
-        {lines.map((l) => <Note key={l}>{l}</Note>)}
-      </View>
+      <Pressable accessibilityRole="button" accessibilityLabel={`Edit ${r.title}`} onPress={() => onEdit(r)} style={s.open}>
+        <View style={s.when}>
+          <Text style={[s.time, past && s.old]}>{formatTime(r.at)}</Text>
+          <Text style={s.day}>{formatDay(toDateInput(r.at))}</Text>
+        </View>
+        <View style={s.what}>
+          <Text style={[s.title, past && s.old]}>{r.title}</Text>
+          {lines.map((l) => <Note key={l}>{l}</Note>)}
+        </View>
+      </Pressable>
       <IconButton icon="close" label={`Delete ${r.title}`} onPress={() => onRemove(r.id)} />
     </Card>
   )
@@ -77,35 +89,41 @@ export default function RemindersScreen({ data }) {
   const s = useStyles()
   const color = useColors()
   const now = useClock()
-  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState(null) // a reminder, or {} for a new one
   const [allowed, setAllowed] = useAllowed()
   const all = data.reminders.map((r) => ({ ...r, at: fromInputs(isRepeat(r.repeat) ? nextRepeat(r, now) : r.date, r.time) }))
   const next = all.filter((r) => r.at > now).sort((a, b) => a.at - b.at)
   const past = all.filter((r) => !(r.at > now)).sort((a, b) => b.at - a.at)
-  const add = (r) => {
-    data.addReminder(r)
+  const save = async (r) => {
+    if (editing.id) {
+      const but = await data.editReminder(editing.id, r)
+      if (but) Alert.alert('Reminder changed', but)
+    } else data.addReminder(r)
     if (allowed !== true) allowNotifications().then(setAllowed).catch(() => {})
   }
+  // By email, or to somebody else: only the server can write that one again
+  const edit = (r) => (r.email ? Alert.alert('Ask Pamina to change it', `This reminder also goes to ${r.email}. Tell Pamina what to change, for example “move it to five”.`) : setEditing(r))
 
   return (
-    <Screen title="Reminders" addLabel="Add reminder" onAdd={() => setAdding(true)}>
+    <Screen title="Reminders" addLabel="Add reminder" onAdd={() => setEditing({})}>
       {allowed === false && (
         <Card style={s.warning}>
           <Note style={{ color: color.soft }}>Notifications are off for Hey Reminders, so nothing will ring on this phone.</Note>
           <Button label="Open Settings" onPress={() => Linking.openSettings()} />
         </Card>
       )}
-      {!all.length && <Empty>No reminders yet. Tap + to add one.</Empty>}
-      {next.map((r) => <Reminder key={r.id} r={r} onRemove={data.removeReminder} />)}
+      {!all.length && <Empty>No reminders yet. Tap Add, or ask Pamina.</Empty>}
+      {next.map((r) => <Reminder key={r.id} r={r} onEdit={edit} onRemove={data.removeReminder} />)}
       {past.length > 0 && <Heading>Past</Heading>}
-      {past.map((r) => <Reminder key={r.id} r={r} past onRemove={data.removeReminder} />)}
-      {adding && <AddReminder onAdd={add} onClose={() => setAdding(false)} />}
+      {past.map((r) => <Reminder key={r.id} r={r} past onEdit={edit} onRemove={data.removeReminder} />)}
+      {editing && <EditReminder r={editing.id ? editing : undefined} onSave={save} onClose={() => setEditing(null)} />}
     </Screen>
   )
 }
 
 const useStyles = styles((color) => ({
-  row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingRight: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', padding: 0, paddingRight: 4 },
+  open: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14, padding: 14 },
   when: { minWidth: 74 },
   time: { color: color.accent, fontSize: 16, fontWeight: '600', fontVariant: ['tabular-nums'] },
   day: { color: color.muted, fontSize: 13, marginTop: 2 },

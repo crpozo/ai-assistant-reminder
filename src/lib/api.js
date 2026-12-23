@@ -74,7 +74,8 @@ const timeZone = () => {
 export async function cancelReminderEmail(id) {
   const { apiUrl } = await getConfig()
   if (!apiUrl) return
-  await fetch(`${apiUrl}/reminder-email/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  const res = await fetch(`${apiUrl}/reminder-email/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok) throw new Error(`Not cancelled (${res.status})`)
 }
 
 /**

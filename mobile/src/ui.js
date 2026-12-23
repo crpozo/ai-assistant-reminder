@@ -29,7 +29,12 @@ export function Screen({ title, onAdd, addLabel, children }) {
     <View style={s.screen}>
       <View style={s.header}>
         <Text accessibilityRole="header" style={s.title}>{title}</Text>
-        {onAdd && <IconButton icon="add" label={addLabel} onPress={onAdd} tint={color.accent} size={30} />}
+        {onAdd && (
+          <Pressable accessibilityRole="button" accessibilityLabel={addLabel} onPress={onAdd} hitSlop={4} style={({ pressed }) => [s.button, s.primary, s.add, pressed && s.pressed]}>
+            <Ionicons name="add" size={22} color={color.onAccent} />
+            <Text style={[s.buttonText, s.primaryText]}>Add</Text>
+          </Pressable>
+        )}
       </View>
       <ScrollView contentContainerStyle={s.content}>{children}</ScrollView>
     </View>
@@ -122,6 +127,7 @@ export function When({ label, mode, value, text, onChange }) {
 const useStyles = styles((color) => ({
   fill: { flex: 1 },
   screen: { flex: 1 },
+  add: { flexDirection: 'row', gap: 4, paddingLeft: 12, paddingRight: 16 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 20, paddingRight: 12, minHeight: 60 },
   title: { color: color.text, fontSize: 28, fontWeight: '700' },
   content: { paddingHorizontal: 20, paddingBottom: 28, gap: 10 },
