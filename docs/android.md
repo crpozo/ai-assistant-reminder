@@ -3,7 +3,31 @@
 Estado al 22 de diciembre de 2026.
 
 Proyecto de Capacitor 8 (`android/`) que muestra https://heyreminders.com, igual que el de iOS (ver `docs/ios.md`).
-Identificador: `com.heyreminders.app`. No se puede cambiar después de subirla a Google Play.
+Identificador de esta app antigua: `com.heyreminders.app`.
+
+## App nativa (`mobile/`): `com.mindfultech.heyreminders`
+
+Desde el 24 de diciembre de 2026 la app nativa de Android usa `com.mindfultech.heyreminders`. El iPhone sigue con
+`com.heyreminders.app`. El nombre no se puede cambiar después de la primera subida a Google Play: si ya se subió un `.aab` con
+el nombre anterior, hay que crear otra app en Play Console.
+
+Para compilarla (una sola vez):
+
+1. En https://console.firebase.google.com, en el **mismo** proyecto (`hey-reminders`): añadir otra app Android con el paquete
+   `com.mindfultech.heyreminders` y las huellas de la clave de subida. No borrar la app anterior.
+2. Descargar el `google-services.json` nuevo (trae las dos apps) y ponerlo en el secreto del repositorio `GOOGLE_SERVICES_JSON`.
+3. Actions > Native app > Run workflow, en la rama que tenga este cambio. El `.aab` queda en Artifacts.
+
+Huellas de la clave de subida (son públicas):
+
+- SHA-1 `8A:E8:FA:3B:B3:E3:BE:AF:F8:50:10:F0:F7:13:95:98:B0:B7:F0:ED`
+- SHA-256 `A1:6B:9E:80:10:B0:67:3D:98:52:16:6D:08:C4:A7:5B:14:49:F3:41:47:FC:86:EA:3B:8F:28:5E:F1:7E:B2:7B`
+
+Google Play vuelve a firmar con su propia clave: sus huellas salen en Play Console después de la primera subida.
+
+El inicio de sesión con Google no usa el paquete ni las huellas (va por la web y vuelve por `heyreminders://signin`), y el
+servidor de notificaciones tampoco cambia, porque el proyecto de Firebase es el mismo. En los teléfonos de prueba hay que
+desinstalar la app anterior: las dos responden a `heyreminders://`.
 
 ## Qué incluye
 
