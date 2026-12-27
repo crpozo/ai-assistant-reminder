@@ -755,6 +755,8 @@ export function smallTalk(message: string, lastReply = ''): boolean {
 const DONE = /^\P{L}*(listo|hecho|done|ya (est[aá]|qued[oó])|all set)(?!\p{L})/iu
 // "No, mejor no lo mandes", "No, gracias", "Never mind": she drops what was only proposed (not "borra", "cancel": those name something saved)
 const DROPS = /(?<!\p{L})(no (l[oae]s? |se l[oa] )?(mandes|env[ií]es|hagas|pongas|guardes|programes|crees|confirmes|agregues)|d[eé]jalo|olv[ií]dalo|never ?mind|forget it|don't (send|set|do|add|schedule|save)|no,? (gracias|thanks|thank you))(?!\p{L})/iu
+const TAKEN_BACK =
+  /(?<!\p{L})(mejor no|d[eé]jalo(?: as[ií])?|olv[ií]dalo|no (?:l[oae]s? )?(?:mandes|env[ií]es|hagas|pongas|guardes|programes|crees|agregues)|never ?mind|forget (?:it|about it)|scratch that|don'?t (?:send|set|do|add|schedule|save) (?:it|that|anything))\P{L}*$/iu
 const SAVED_ONE = /(?<!\p{L})(b[oó]rr\p{L}*|elim[ií]n\p{L}*|canc[eé]l\p{L}*|delet\p{L}*|remov\p{L}*|qu[ií]t\p{L}*)(?!\p{L})/iu
 /**
  * She asks for nothing to be changed, so a reply that mentions what is done (or dropped) is no false claim:
@@ -762,6 +764,12 @@ const SAVED_ONE = /(?<!\p{L})(b[oó]rr\p{L}*|elim[ií]n\p{L}*|canc[eé]l\p{L}*|d
  */
 export function nothingAsked(message: string, lastReply = ''): boolean {
   if (smallTalk(message, lastReply)) return true
+  // She took it back in the same breath ("Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo."):
+  // a reply that says nothing was added is the truth
+  // (only a request made and dropped in this one message: "no lo mandes" about something already saved asks to undo it)
+  const back = message.match(TAKEN_BACK)
+  const before = back ? message.slice(0, back.index) : ''
+  if (back && /[.!?…;]\s*(?:\p{L}+,?\s+){0,3}$/u.test(before) && before.split(/[.!?…;]/)[0].trim().split(/\s+/).length >= 4 && !DONE.test(lastReply) && !CLAIMED.test(lastReply)) return true
   const cut = /…\s*$/.test(lastReply)
   if (agrees(message) && !cut && !asking(lastReply) && (DONE.test(lastReply) || CLAIMED.test(lastReply) || PROMISED.test(lastReply))) return true
   const proposed = cut || offered(lastReply)

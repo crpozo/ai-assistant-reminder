@@ -222,6 +222,18 @@ const PROVIDERS: [RegExp, string][] = [
 ]
 
 /** Addresses we already know: from the context (her contacts) and the app's own sender. */
+/** The address of the one saved contact a name names ("Ana", "Luis Pérez"), by a word of the name said exactly. */
+export function contactNamed(name: string, context: string): string | undefined {
+  const plain = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const words = plain(name).split(/[^\p{L}]+/u).filter((w) => w.length >= 3)
+  if (!words.length) return undefined
+  const found = new Set<string>()
+  for (const [, who, address] of context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)) {
+    if (plain(who).split(/[^\p{L}]+/u).some((w) => words.includes(w))) found.add(address.toLowerCase())
+  }
+  return found.size === 1 ? [...found][0] : undefined
+}
+
 export function knownAddresses(context: string): string[] {
   const env = `${process.env.MAIL_FROM ?? ''} ${process.env.MAIL_REPLY_TO ?? ''}`
   const found = `${context} ${env}`.match(/[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}/gi) ?? []
@@ -432,6 +444,15 @@ export function check(
       const heard = text(i.to, 160)
       const to = heard ? spokenEmail(heard, context) : ''
       const valid = EMAIL.test(to)
+      // Only a name ("un correo a Ana") and she saved that person: the draft goes to that address, so the reply never
+      // makes one up. (Not over a recipient the draft on her screen already has.)
+      const saved = !heard && !/^- \[d1\] To: (?!\(missing\))/m.test(context) && !(drafted?.input as { to?: string } | undefined)?.to ? contactNamed(text(i.to_name, 80), context) : undefined
+      if (saved) {
+        return {
+          action: { name, input: { to: saved, toName: text(i.to_name, 80) || undefined, subject: text(i.subject, 150) || undefined, body: text(i.body, 3000) || undefined } },
+          note: `The recipient is her saved contact, at ${saved}: that is the address of this draft. If you say the address, say exactly that one.`,
+        }
+      }
       const input = {
         to: valid ? to : undefined,
         toName: text(i.to_name, 80) || undefined,

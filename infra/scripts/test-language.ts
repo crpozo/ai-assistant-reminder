@@ -1,6 +1,6 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
-import { spokenEmail, usefulNote } from '../lambda/actions'
+import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, plusWritten, resolveAddress } from '../lambda/address'
 import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
@@ -160,6 +160,19 @@ ok('"más" that is no plus sign', lastReadBack('Una vez más: va a ana arroba ex
   const plus = plusWritten('Va a ana más work arroba empresa punto ec. ¿Lo confirmo?', ['ana+work@empresa.ec'])
   ok('with a plus said aloud, whatever the model made of it', heardInstead(plus, 'work@empresa.ec', book, true), 'ana+work@empresa.ec')
 }
+console.log('A draft for a saved contact')
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <ana+work@empresa.ec>\n- Luis Pérez <luis.perez@empresa.ec>\n- Ana María <anamaria@otra.com>\n'
+  ok('by first name', contactNamed('Luis', book), 'luis.perez@empresa.ec')
+  ok('by surname, without the accent', contactNamed('perez', book), 'luis.perez@empresa.ec')
+  ok('two with that name: not guessed', contactNamed('Ana', book), undefined)
+  ok('nobody saved', contactNamed('Marta', book), undefined)
+  const to = (input: Record<string, unknown>, context = book) => (check('draft_email', input, new Set(), context).action?.input as { to?: string } | undefined)?.to
+  ok('only her name: the saved address', to({ to_name: 'Carlos', subject: 'Hola', body: 'Hola' }), 'carlos@empresa.ec')
+  ok('an address given: that one', to({ to: 'otro@empresa.ec', to_name: 'Carlos', body: 'Hola' }), 'otro@empresa.ec')
+  ok('the draft on screen already has one: kept', to({ to_name: 'Carlos', body: 'Hola otra vez' }, `${book}Email draft on her screen, not sent yet:\n- [d1] To: Carlos <carlos@nueva.com>\n  Subject: Hola\n  Body: Hola\n`), undefined)
+  ok('the draft on screen has none: filled', to({ to_name: 'Carlos', body: 'Hola' }, `${book}Email draft on her screen, not sent yet:\n- [d1] To: (missing)\n  Subject: Hola\n  Body: Hola\n`), 'carlos@empresa.ec')
+}
 console.log('Hours the model gets wrong')
 {
   const at = (message: string, input: Record<string, unknown>, earlier = '', name = 'add_reminder') => {
@@ -181,6 +194,11 @@ console.log('Hours the model gets wrong')
   ok('just twelve: as the model had it', at('Recuérdame mañana a las 12 comer.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 12:00')
 }
 console.log('She asks for nothing')
+ok('she took it back in the same message', nothingAsked('Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo.'), true)
+ok('in English', nothingAsked('Remind me tomorrow at 9 to call the bank. Actually, never mind.'), true)
+ok('a request that only mentions leaving something', nothingAsked('Recuérdame mañana a las 9 decirle a Juan que mejor no venga el lunes.'), false)
+ok('a plain request', nothingAsked('Recuérdame mañana a las 9 llamar al banco.'), false)
+ok('taking back what was already saved is a request', nothingAsked('Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo.', 'Listo, te lo recuerdo mañana a las nueve.'), false)
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'
 const CUT_ES = 'Le enviaré a Carlos un recordatorio por correo mañana a…'
