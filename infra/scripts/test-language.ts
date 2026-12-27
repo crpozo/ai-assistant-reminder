@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
-import { guessAddress, plusWritten, resolveAddress } from '../lambda/address'
+import { guessAddress, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
 import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -172,6 +172,19 @@ console.log('A draft for a saved contact')
   ok('an address given: that one', to({ to: 'otro@empresa.ec', to_name: 'Carlos', body: 'Hola' }), 'otro@empresa.ec')
   ok('the draft on screen already has one: kept', to({ to_name: 'Carlos', body: 'Hola otra vez' }, `${book}Email draft on her screen, not sent yet:\n- [d1] To: Carlos <carlos@nueva.com>\n  Subject: Hola\n  Body: Hola\n`), undefined)
   ok('the draft on screen has none: filled', to({ to_name: 'Carlos', body: 'Hola' }, `${book}Email draft on her screen, not sent yet:\n- [d1] To: (missing)\n  Subject: Hola\n  Body: Hola\n`), 'carlos@empresa.ec')
+}
+console.log('An address with a plus sign, said and written')
+{
+  const a = 'ana+work@empresa.ec'
+  ok('said in Spanish', spokenAddress(a, true), 'ana más work arroba empresa punto e c')
+  ok('said in English', spokenAddress(a, false), 'ana plus work at empresa dot e c')
+  ok('written again on screen', writtenAddresses('Va a ana más work arroba empresa punto e c. ¿Lo envío?', [a]), `Va a ${a}. ¿Lo envío?`)
+  ok('and from English', writtenAddresses('It goes to ana plus work at empresa dot ec. Should I send it?', [a]), `It goes to ${a}. Should I send it?`)
+  ok('only its ending said, and this turn sends to it: the whole address', writtenAddresses('Preparé un correo para Ana, dirigido a work arroba empresa punto e c. ¿Lo envío?', [a], [a]), `Preparé un correo para Ana, dirigido a ${a}. ¿Lo envío?`)
+  ok('the whole address is left alone', writtenAddresses(`Va a ${a}. ¿Lo envío?`, [a], [a]), `Va a ${a}. ¿Lo envío?`)
+  ok('not sent to in this turn: as the reply has it', writtenAddresses('Va a work arroba empresa punto e c.', [a]), 'Va a work arroba empresa punto e c.')
+  ok('that ending is somebody else: theirs', writtenAddresses('Va a work arroba empresa punto e c.', [a, 'work@empresa.ec'], [a]), 'Va a work@empresa.ec.')
+  ok('no plus: as before', writtenAddresses('Va a luis punto perez arroba empresa punto e c.', ['luis.perez@empresa.ec']), 'Va a luis.perez@empresa.ec.')
 }
 console.log('Hours the model gets wrong')
 {

@@ -115,8 +115,9 @@ export function spokenAddress(address: string, spanish: boolean): string {
   const [user, domain] = address.split('@')
   const say = (part: string) =>
     part
-      .split(/([._-])/)
+      .split(/([._+-])/)
       .map((p) => {
+        if (p === '+') return spanish ? ' más ' : ' plus '
         if (p === '.') return spanish ? ' punto ' : ' dot '
         if (p === '_') return spanish ? ' guion bajo ' : ' underscore '
         if (p === '-') return spanish ? ' guion ' : ' dash '
@@ -131,21 +132,37 @@ export function spokenAddress(address: string, spanish: boolean): string {
 
 const ACCENTS: Record<string, string> = { a: '[aá]', e: '[eé]', i: '[ií]', o: '[oó]', u: '[uúü]', n: '[nñ]' }
 const loose = (part: string) => part.replace(/[^a-z0-9]/gi, '\\$&').replace(/[aeioun]/gi, (c) => ACCENTS[c.toLowerCase()])
-const JOINT: Record<string, string> = { '.': '\\s*(?:punto|dot|\\.)\\s*', _: '\\s*(?:guion bajo|underscore|_)\\s*', '-': '\\s*(?:guion|dash|hyphen|-)\\s*' }
-const spokenPart = (part: string) => part.split(/([._-])/).map((p) => JOINT[p] ?? loose(p)).join('')
+const JOINT: Record<string, string> = {
+  '.': '\\s*(?:punto|dot|\\.)\\s*',
+  _: '\\s*(?:guion bajo|underscore|_)\\s*',
+  '-': '\\s*(?:guion|dash|hyphen|-)\\s*',
+  '+': '\\s*(?:m[aá]s|plus|\\+)\\s*',
+}
+const spokenPart = (part: string) => part.split(/([._+-])/).map((p) => JOINT[p] ?? loose(p)).join('')
 
 /**
  * On screen an address is shown as it is written, whatever way the reply says it: "ana arroba empresa punto e c"
  * (how she hears it, to check it by ear) becomes ana@empresa.ec. Only addresses we know are put back.
  */
-export function writtenAddresses(text: string, addresses: string[]): string {
-  for (const address of new Set(addresses.map((a) => a.toLowerCase()))) {
-    const [user, domain] = address.split('@')
-    if (!user || !domain) continue
+export function writtenAddresses(text: string, addresses: string[], sent: string[] = []): string {
+  const known = new Set(addresses.map((a) => a.toLowerCase()))
+  const pattern = (user: string, domain: string) => {
     const labels = domain.split('.')
     const tld = labels.pop() ?? ''
-    const said = `${spokenPart(user)}\\s*(?:arroba|at|@)\\s*${spokenPart(labels.join('.'))}\\s*(?:punto|dot|\\.)\\s*${tld.split('').map(loose).join('\\s*')}`
-    text = text.replace(new RegExp(`(?<![\\p{L}\\d])${said}(?![\\p{L}\\d])`, 'giu'), address)
+    return `${spokenPart(user)}\\s*(?:arroba|at|@)\\s*${spokenPart(labels.join('.'))}\\s*(?:punto|dot|\\.)\\s*${tld.split('').map(loose).join('\\s*')}`
+  }
+  for (const address of known) {
+    const [user, domain] = address.split('@')
+    if (!user || !domain) continue
+    text = text.replace(new RegExp(`(?<![\\p{L}\\d])${pattern(user, domain)}(?![\\p{L}\\d])`, 'giu'), address)
+  }
+  // The address this very turn sends to has a plus sign and the reply names only what follows it ("ana arroba…" for
+  // success+ana@…): what she reads and hears is the address it really goes to
+  for (const address of new Set(sent.map((a) => a.toLowerCase()))) {
+    const [user, domain] = address.split('@')
+    const tail = user?.includes('+') ? user.slice(user.lastIndexOf('+') + 1) : ''
+    if (!tail || !domain || known.has(`${tail}@${domain}`)) continue
+    text = text.replace(new RegExp(`(?<![\\p{L}\\d+._-])${pattern(tail, domain)}(?![\\p{L}\\d])`, 'giu'), address)
   }
   return text
 }
