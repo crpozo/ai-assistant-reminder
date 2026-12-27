@@ -1134,7 +1134,9 @@ export async function emailReminder(
     // what she heard, as long as that said who it is for. Asking again what she just approved reads as not listening.
     const names = [...context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)].filter((p) => p[2].toLowerCase() === found.address).flatMap((p) => p[1].match(/\p{L}{3,}/gu) ?? [])
     const told = heard || lastReadBack(lastReply, found.address) === found.address || names.some((n) => new RegExp(`(?<!\\p{L})${n}(?!\\p{L})`, 'iu').test(lastReply))
-    const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes)
+    // ("Perfecto", "Sounds good": a short answer the model took as her yes counts too, as it does after the whole question)
+    const brief = message.split(/\s+/).length <= 8 && saidTimes(message).length === 0
+    const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes || (brief && i.confirmed === true))
     const agreed = cutShort || (asksLast && !refuses && (YES.test(message) || yes || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message))))))
     const changing = CHANGING.test(message) && !OFFERED.test(lastReply)
     if (!agreed && !changing && !(OFFERED.test(lastReply) && !refuses && i.confirmed === true)) {
