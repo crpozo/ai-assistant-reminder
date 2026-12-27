@@ -1,10 +1,11 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { usefulNote } from '../lambda/actions'
-import { agrees, emailReminder, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, asking, emailReminder, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
+import { buildContext } from '../../src/lib/assistantContext.js'
 
 let failed = 0
 const ok = (what: string, got: unknown, want: unknown) => {
@@ -91,6 +92,23 @@ ok('cut short, and she says something else', await other('Wait a moment', 'It is
 ok('cut short, and she says no', await other('No, not that', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
 ok('cut before it said who', await other('Yes', 'It…'), 'reads it back')
 ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
+console.log('The question is not the last thing said')
+const HINT_ES = 'Listo, te lo recuerdo mañana a la una. Para Genesis, el recordatorio dirá "Happy birthday, Genesis!" y saldrá por correo mañana a la una de la tarde, una sola vez. ¿Lo confirmo? Si conectas tu Google Calendar, también lo pongo ahí.'
+ok('a question before the Google Calendar hint', asking(HINT_ES).endsWith('¿Lo confirmo?'), true)
+ok('a question and one more sentence', asking('1 PM already passed. Send it tomorrow, or today at another time? It says "Happy birthday".').endsWith('time?'), true)
+ok('no question', asking('Done, it is set for tomorrow at 1 PM.'), '')
+ok('a question long before the end', asking('Should I set it? ' + 'Then she went on about something else entirely. '.repeat(5)), '')
+ok('cut short', asking('It is for Genesis. Should I…'), '')
+ok('yes, with the hint after the question', await other('Sí.', HINT_ES), YES_ERROR)
+ok('"Mañana", with a sentence after the question', await other('Mañana.', 'La una de la tarde de hoy ya pasó. ¿Lo mando para mañana a la una de la tarde, o para otra hora de hoy? El recordatorio para Genesis dirá "Happy birthday, Genesis!".'), YES_ERROR)
+ok('"Mañana", after "ya pasaron"', await other('Mañana.', 'Las 6 de la mañana de hoy ya pasaron. ¿Lo mando para mañana a las 6 de la mañana, o para otra hora de hoy?'), YES_ERROR)
+{
+  // Already on her list: her "sí" after "Listo…" is not read back as if it were new
+  const now = new Date(2026, 11, 23, 13, 47)
+  const made = buildContext(now, { tasks: [], events: [], reminders: [{ id: 'a', title: 'Happy birthday, Genesis!', date: '2026-12-24', time: '13:00', detail: '', email: 'gen@example.com', emailId: 'pamina-x' }], names: ['Genesis <gen@example.com>'] }).text
+  const r = await emailReminder('add_reminder', { title: 'Happy birthday, Genesis!', date: '2026-12-24', time: '13:00', email: 'Genesis' }, 'Sí.', made, 'America/Guayaquil', undefined, true, 'Listo, el recordatorio para Genesis llegará mañana a la una de la tarde.')
+  ok('already set: not read back again', r && 'error' in r && /already on her list/.test(r.error), true)
+}
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'

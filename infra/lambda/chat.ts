@@ -308,10 +308,10 @@ async function askModel(
       // Said she did something but called no tool: nothing changed, so give it one chance to do it or say so
       const promised = !tried && !/\?\s*$/.test(reply.trim()) && PROMISED.test(reply)
       // Her yes to "Should I set it?" and no tool called: whatever the reply says, nothing was set
-      const owed = !tried && !/\?\s*$/.test(reply.trim()) && OFFERED.test(replies[replies.length - 1] ?? '') && YES.test(message)
+      const owed = !tried && !/\?\s*$/.test(reply.trim()) && offered(replies[replies.length - 1]) && YES.test(message)
       // Her yes cut short the reading of it (the app keeps what she heard, ending in "…") and the reply asks for it again
       const lastReply = replies[replies.length - 1] ?? ''
-      if (!actions.length && !corrected && !tried && round < 2 && /…\s*$/.test(lastReply) && agrees(message) && OFFERED.test(reply.trim())) {
+      if (!actions.length && !corrected && !tried && round < 2 && /…\s*$/.test(lastReply) && agrees(message) && offered(reply)) {
         corrected = true
         messages.push(out!)
         messages.push({ role: 'user', content: [{ text: `(System: she interrupted your last reply while you were reading this back to her, and her answer "${message}" is her yes to it. Do not read it back or ask again: call the tool now with exactly what you were reading back and confirmed true. If the tool refuses, do what it says.)` }] })
@@ -691,6 +691,18 @@ const PROMISED =
 const OFFERED = /(should i (set|send|add|schedule) it|shall i (set|send|add|schedule) it|¿lo confirmo|¿l[oa] (programo|env[ií]o|agrego|pongo))\?\s*$/i
 const YES = /^\P{L}*(yes|yeah|yep|sure|s[ií]|ok|okay|correct|correcto|dale|claro|please|por favor|go ahead|do it|set it|send it|hazlo|adelante)(?!\p{L})(?!.*(?<!\p{L})(no|not|don't|wait|espera)(?!\p{L}))/iu
 
+// The question Pamina's reply asks: the reply up to its last question mark, when only a little follows it (the model
+// may add a sentence after the question, such as the hint about connecting Google Calendar). '' when it asks nothing,
+// or she cut it short (kept ending in "…").
+const HINT = /\s*(si conectas tu google calendar[^.?]*\.|if you connect your google calendar[^.?]*\.)\s*$/i
+export function asking(reply = ''): string {
+  const text = reply.replace(HINT, '').trim()
+  if (/…$/.test(text)) return ''
+  return text.match(/^[\s\S]*\?(?=[^?]{0,160}$)/)?.[0] ?? ''
+}
+/** Pamina's reply asked for her go-ahead ("¿Lo confirmo?", "Should I set it?"). */
+const offered = (reply = ''): boolean => OFFERED.test(asking(reply))
+
 // Other short ways to give it ("Perfecto", "Está bien", "Sounds good"): only as a whole short answer with no "but" in it
 const NODS = /^\P{L}*(perfect[oa]?|est[aá] bien|muy bien|bien|bueno|vale|de acuerdo|listo|exact[oa]|exactly|as[ií] es|as[ií] est[aá] bien|confirmad[oa]|confirm[oa]?|env[ií]al[oa]|m[aá]ndal[oa]|gu[aá]rdal[oa]|progr[aá]mal[oa]|cr[eé]al[oa]|ponl[oa]|sounds good|looks good|good|great|fine|alright|all right|right|that's right|that is right|that's it|absolutely|definitely|of course|por supuesto|desde luego)(?!\p{L})/iu
 const BUTS = /(?<!\p{L})(no|not|don't|wait|espera\p{L}*|pero|but|mejor|c[aá]mbi\p{L}*|change|instead)(?!\p{L})/iu
@@ -721,8 +733,8 @@ const SAVED_ONE = /(?<!\p{L})(b[oó]rr\p{L}*|elim[ií]n\p{L}*|canc[eé]l\p{L}*|d
 export function nothingAsked(message: string, lastReply = ''): boolean {
   if (smallTalk(message, lastReply)) return true
   const cut = /…\s*$/.test(lastReply)
-  if (agrees(message) && !cut && !/\?\s*$/.test(lastReply) && (DONE.test(lastReply) || CLAIMED.test(lastReply) || PROMISED.test(lastReply))) return true
-  const proposed = cut || OFFERED.test(lastReply)
+  if (agrees(message) && !cut && !asking(lastReply) && (DONE.test(lastReply) || CLAIMED.test(lastReply) || PROMISED.test(lastReply))) return true
+  const proposed = cut || offered(lastReply)
   const short = message.trim().split(/\s+/).length
   return proposed && /^\P{L}*no(?!\p{L})/iu.test(message) && (short <= 2 || DROPS.test(message)) && !CHANGING.test(message) && !SAVED_ONE.test(message) && saidTimes(message).length === 0
 }
@@ -1134,10 +1146,10 @@ export async function emailReminder(
     message.split(/\s+/).length <= 8 &&
     /(?<!\p{L})(yes|yeah|yep|s[ií]|ok|okay|correct|correcto|confirm[oa]?|dale|set it|hazlo|send it)(?!\p{L})/iu.test(message) &&
     !/(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
-  const readBack = /(\?|your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply) && lastReadBack(lastReply, found.address) === found.address
+  const asksLast = asking(lastReply) !== ''
+  const readBack = (asksLast || /(your yes|tu s[ií])\s*\.?\s*$/i.test(lastReply)) && lastReadBack(lastReply, found.address) === found.address
   // (a "no" in her answer to a read-back never saves it, whatever the model made of it: the new version is read back first.
   // "Can you change it to every Thursday?" about a contact's reminder is no such answer: that one is saved right away)
-  const asksLast = /\?\s*$/.test(lastReply)
   const refuses = /(?<!\p{L})(no|not|wrong|mal|incorrect[oa]?|change|cambia)(?!\p{L})/iu.test(message)
   const no = readBack && refuses
   // No second question: an address she saved (a contact, her own), or one Pamina already said in her last reply
@@ -1152,11 +1164,13 @@ export async function emailReminder(
   if (typeof i.date !== 'string' || typeof i.time !== 'string' || typeof i.title !== 'string') return undefined // check() asks for them
   // An email to somebody else can't be taken back: once, she hears what it says and when it goes, and says yes.
   // (Not again for a change to one she already approved, or after she answered the question about an hour that passed)
+  // Already scheduled in an earlier turn (her "sí" after "Listo…"): it is not read back as if it were new
+  if (!ANOTHER.test(message) && sameReminder({ ...i, email: found.address }, context) && !offCalendar(i, context)) return { error: ALREADY }
   if (i.mine !== true && !readBack) {
     const day = dayWord(i.date, context, spanish) ?? dayOf({ name, input: i }).day ?? i.date
     const what = `the reminder says "${i.title}"${i.note ? ` and the note "${i.note}"` : ''}`
     const again = `When she agrees, call add_reminder again with title "${i.title}", date ${i.date}, time ${i.time}, email "${found.address}"${REPEATS.includes(i.repeat as string) ? `, repeat ${i.repeat}` : ''} and confirmed true, or with the day, time or text she says instead (and delete_item again for a reminder it replaces).`
-    const passed = /(already passed|has passed|ya pas[oó])/i.test(lastReply) && asksLast
+    const passed = /(already passed|has passed|ya (ha |han )?pas(o|ó|aron|ado))/i.test(lastReply) && asksLast
     if (!passed && hourPassed(i, message, recent, context)) {
       return {
         error: `Not saved yet: ${spokenClock(i.time, spanish)} already passed today, and she did not say another day. Say that it already passed, and ask in one short question whether to send it ${day} at that time or at another time today. Say who it is for and that ${what}. ${again}`,
@@ -1170,8 +1184,8 @@ export async function emailReminder(
     const brief = message.split(/\s+/).length <= 8 && saidTimes(message).length === 0
     const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes || agrees(message) || (brief && i.confirmed === true))
     const agreed = cutShort || (asksLast && !refuses && (YES.test(message) || yes || agrees(message) || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message))))))
-    const changing = CHANGING.test(message) && !OFFERED.test(lastReply)
-    if (!agreed && !changing && !(OFFERED.test(lastReply) && !refuses && i.confirmed === true)) {
+    const changing = CHANGING.test(message) && !offered(lastReply)
+    if (!agreed && !changing && !(offered(lastReply) && !refuses && i.confirmed === true)) {
       return {
         error: `Not saved yet: it goes to somebody else, so she hears it first. In one or two short sentences say who it is for (by name if you know it), that ${what}, and when it goes out: ${REPEATS.includes(i.repeat as string) ? `it repeats ${repeatWords(i.repeat, i.date)} starting ` : ''}${day}, ${spokenClock(i.time, spanish)}${i.repeat ? '' : ', just once'}. Then ask exactly "${spanish ? '¿Lo confirmo?' : 'Should I set it?'}" ${again}`,
       }
