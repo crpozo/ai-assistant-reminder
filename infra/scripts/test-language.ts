@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, resolveAddress } from '../lambda/address'
-import { agrees, asking, emailReminder, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -141,6 +141,15 @@ ok('"más" that is no plus sign', lastReadBack('Una vez más: va a ana arroba ex
 {
   const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <ana+work@empresa.ec>\n'
   ok('an address with a plus heard two replies ago', (await guessAddress(['Remind Ana tomorrow at 2 PM to send the invoice.', 'What address is that?', 'Yes.'], book, ["Ana's reminder goes to ana plus work, at empresa dot ec.", 'Should I set it?']))?.address, 'ana+work@empresa.ec')
+}
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- René <rene@empresa.ec>\n- Genesis <gen@otra.com>\n'
+  ok("another contact's address at the same company, just said, is not hers", heardInstead('Listo, va a rene@empresa.ec.', 'carlos@empresa.ec', book), undefined)
+  ok('nor one that is no contact, far from hers', heardInstead('La dirección es ventas@empresa.ec.', 'carlos@empresa.ec', book), undefined)
+  ok('a spelling she corrected wins', heardInstead('It goes to jen at otra dot com. Should I set it?', 'gen@otra.com', book), 'jen@otra.com')
+  ok('a dictated one that is no contact: what she heard', heardInstead('Va a anita arroba nueva punto com. ¿Lo confirmo?', 'ana@nueva.com', book), 'anita@nueva.com')
+  ok('her yes to a read-back: the address she heard', heardInstead('Va a rene@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book, true), 'rene@empresa.ec')
+  ok('the same one: nothing to change', heardInstead('Va a carlos@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book), undefined)
 }
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'

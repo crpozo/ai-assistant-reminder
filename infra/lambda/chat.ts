@@ -1035,6 +1035,22 @@ const BY_MAIL =
  * The address (on the same domain) in the last thing she heard: "renee@x.ec", "Rene at x dot e c" or
  * "Rene arroba x punto e c". The last one said counts.
  */
+/**
+ * The address the last reply read back, when it is another spelling of this one ("jen", not "gen"): her yes is for
+ * what she heard. When she is not answering yes ("lo mismo para Luis"), a saved contact's address stays as it is unless
+ * what was read back is that same address a letter or two apart: the address of another contact at the same
+ * company, said a moment ago, is not a correction of this one.
+ */
+export function heardInstead(lastReply: string, address: string, context: string, saidYes = false): string | undefined {
+  const latest = lastReadBack(lastReply, address)
+  if (!latest || latest === address) return undefined
+  if (saidYes) return latest // her yes to the question that read it back: what she heard
+  const saved = [...context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)].map((m) => m[2].toLowerCase())
+  if (saved.includes(latest)) return undefined // somebody else's
+  if (saved.includes(address) && editDistance(latest, address) > 2) return undefined
+  return latest
+}
+
 export function lastReadBack(reply: string, address: string): string | undefined {
   const [, domain = ''] = address.split('@')
   const label = domain.split('.')[0]
@@ -1135,8 +1151,8 @@ export async function emailReminder(
   }
   // Her yes is for the address she heard last: when she corrected it ("with just one E"), that last
   // read-back wins over whatever the model sends now
-  const latest = lastReadBack(lastReply, found.address)
-  if (latest && latest !== found.address) found = { ...found, address: latest, sure: true }
+  const latest = heardInstead(lastReply, found.address, context, asking(lastReply) !== '' && (YES.test(message) || agrees(message)))
+  if (latest) found = { ...found, address: latest, sure: true }
   if (!found.address) return undefined
   if (i.mine !== true && typeof i.title === 'string') i.title = rightName(i.title, found.address, context)
   if (i.mine !== true && typeof i.note === 'string') i.note = rightName(i.note, found.address, context)
