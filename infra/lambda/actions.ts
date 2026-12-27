@@ -402,7 +402,11 @@ export function check(
       const input = { title, date: i.date, time: i.time, note: usefulNote(i.note, title), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
       // ("un cuarto para las diez" saved as 09:45 and confirmed as "nueve y cuarto": the minutes she hears are the ones saved)
-      const exact = /:00$/.test(String(i.time)) ? '' : ` It is set for ${i.time}: the time you say in your confirmation is exactly that one, minutes included.`
+      const [hh, mm] = String(i.time).split(':').map(Number)
+      const clock = `${((hh + 11) % 12) + 1}:${String(mm).padStart(2, '0')}`
+      const exact = mm
+        ? ` It is set for ${i.time}. Say that time in your confirmation as "${clock} ${hh < 12 ? 'de la mañana' : hh < 19 ? 'de la tarde' : 'de la noche'}" / "${clock} ${hh < 12 ? 'AM' : 'PM'}", written with those digits: never the time of another reminder, and never her words for it.`
+        : ''
       // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
       const hers = forHerself(input)
       const google = /^Google Calendar: connected/m.test(context)
