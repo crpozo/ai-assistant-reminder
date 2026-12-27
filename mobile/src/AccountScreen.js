@@ -3,8 +3,8 @@ import { File, Paths } from 'expo-file-system'
 import * as Sharing from 'expo-sharing'
 import { useState } from 'react'
 import { Linking, Modal, Platform, Pressable, Text, View } from 'react-native'
-import { askSignIn, connectCalendar, disconnectCalendar, signOutOfGoogle } from '../../src/lib/google.js'
-import { deleteAccount } from '../../src/lib/userData.js'
+import { askSignIn, connectCalendar, disconnectCalendar } from '../../src/lib/google.js'
+import { deleteAccount, signOut } from '../../src/lib/userData.js'
 import { record } from '../../src/lib/voiceDiag.js'
 import { Button, Card, Choice, Heading, Note, Screen } from './ui.js'
 import { ACCENTS, setAppearance, styles, useAppearance, useColors } from './theme.js'
@@ -92,15 +92,17 @@ export default function AccountScreen({ data, email }) {
   const s = useStyles()
   const { profile, error } = data.google
   const [deleting, setDeleting] = useState(false)
+  const [stuck, setStuck] = useState('') // why signing out did not go through
   return (
     <Screen title="Account">
-      {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
+      {error || stuck ? <Text accessibilityRole="alert" style={s.error}>{error || stuck}</Text> : null}
       {profile ? (
         <>
           <Card style={s.card}>
             <Text style={s.name}>{profile.name || profile.email}</Text>
             <Note>Signed in with {profile.apple ? 'Apple' : 'Google'} as {profile.email}</Note>
-            <Button label="Sign out" onPress={() => signOutOfGoogle()} style={s.wide} />
+            {/* Nothing of hers stays on this phone: the sign-in screen comes back */}
+            <Button label="Sign out" onPress={() => (setStuck(''), signOut(email).catch((err) => setStuck(err.message)))} style={s.wide} />
           </Card>
           <Heading>Google Calendar</Heading>
           <Card style={s.card}>

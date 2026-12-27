@@ -7,6 +7,8 @@ import { isPhoneApp, onReturn, onWeb, openPage, origin, startProof, takeProof, t
 import { addDays, fromInputs, startOfDay, toDateInput, toTimeInput } from './date.js'
 
 const ASKED_KEY = 'ceo-assistant:asked-sign-in'
+// She just signed out: the page that starts over asks who she is (see signOut in userData.js)
+export const ASK_AGAIN_KEY = 'ceo-assistant:ask-sign-in'
 const ERRORS = {
   denied: 'Sign-in was cancelled.',
   apple: 'Apple sign-in did not work. Try again.',
@@ -207,6 +209,10 @@ if (onWeb) {
   const back = takeReturn()
   // (a sign-in that worked has already read everything)
   Promise.resolve(back && finishSignIn(back)).then(() => state.fresh || ready())
+  if (localStorage.getItem(ASK_AGAIN_KEY)) {
+    localStorage.removeItem(ASK_AGAIN_KEY)
+    if (!state.profile) set({ asking: true })
+  }
   // The phone app, the first time: without an account it has no notifications and keeps everything on the phone
   if (isPhoneApp() && !state.profile && !localStorage.getItem(ASKED_KEY)) {
     localStorage.setItem(ASKED_KEY, '1')

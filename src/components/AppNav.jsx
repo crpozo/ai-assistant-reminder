@@ -1,7 +1,8 @@
 import ThemeToggle from './ThemeToggle.jsx'
 import { GridIcon, SparkIcon } from './Icons.jsx'
 import { initials } from '../lib/user.js'
-import useGoogle, { askSignIn, signOutOfGoogle } from '../lib/google.js'
+import useGoogle, { askSignIn } from '../lib/google.js'
+import { signOut } from '../lib/userData.js'
 
 const TABS = [
   { id: 'assistant', label: 'Assistant', Icon: SparkIcon },
@@ -53,7 +54,7 @@ export default function AppNav({ route, onNavigate, user }) {
           {/* Her account: her data is the same on every device once she signs in */}
           <button
             type="button"
-            onClick={() => (profile ? signOutOfGoogle() : askSignIn())}
+            onClick={() => (profile ? signOut(user.email).catch((err) => window.alert(err.message)) : askSignIn())}
             className="h-10 rounded-full border border-fg/10 bg-fg/[0.03] px-3 text-sm font-medium whitespace-nowrap text-tone-200 transition-ui hover:border-cyan-400/50 hover:text-fg sm:px-4"
           >
             {profile ? 'Sign out' : 'Sign in'}

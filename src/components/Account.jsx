@@ -1,7 +1,6 @@
 import { useRef, useState } from 'react'
 import { ghostBtn } from './forms.js'
-import { signOutOfGoogle } from '../lib/google.js'
-import { deleteAccount } from '../lib/userData.js'
+import { deleteAccount, signOut } from '../lib/userData.js'
 
 /** Which account she is in, and the way to delete it (the App Store asks for it inside the app). */
 export default function Account({ email, profile }) {
@@ -27,7 +26,7 @@ export default function Account({ email, profile }) {
           <span className="min-w-0 break-words">
             Signed in with {profile.apple ? 'Apple' : 'Google'} as {profile.email}
           </span>
-          <button type="button" onClick={() => signOutOfGoogle()} className="min-h-10 font-semibold text-accent hover:underline">
+          <button type="button" onClick={() => signOut(email).catch((err) => window.alert(err.message))} className="min-h-10 font-semibold text-accent hover:underline">
             Sign out
           </button>
           <button type="button" onClick={() => ref.current.showModal()} className="min-h-10 font-semibold text-danger hover:underline">

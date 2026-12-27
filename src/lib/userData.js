@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { addMonths, formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
-import useGoogle, { addGoogleEvent, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent } from './google.js'
+import useGoogle, { addGoogleEvent, askSignIn, ASK_AGAIN_KEY, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent, signOutOfGoogle } from './google.js'
 import { unregisterPush } from './push.js'
 import { AI_KEY } from './aiConsent.js'
 import { onWeb, startOver } from './signInPage.js'
@@ -190,6 +190,37 @@ async function wipe(email) {
   write(email, EMPTY)
   for (const k of [key(email), syncedKey(email), `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`, 'ceo-assistant:alerted', AI_KEY]) localStorage.removeItem(k)
 }
+/**
+ * Signs out on this device. What is hers is in her account: none of it stays here to be seen, and the sign-in
+ * page comes back. Throws, still signed in, when what she last changed could not be saved to her account first.
+ */
+export async function signOut(email, options) {
+  const { account: who, apple } = googleNow().profile ?? {}
+  if (who) {
+    clearTimeout(timers.get(email))
+    await sync(email)
+    await syncing // (one more round, when something changed while the first was on its way)
+    let known = null
+    try {
+      known = JSON.parse(localStorage.getItem(syncedKey(email)))
+    } catch {
+      // unreadable: not known to be saved
+    }
+    const shape = apple ? SHARED_EVENTS : SHARED
+    if (known?.who !== who || !same(pick(known.data, shape), pick(read(email), shape))) {
+      throw new Error('Your latest changes could not be saved to your account, so you are still signed in. Check your connection and try again.')
+    }
+  }
+  await signOutOfGoogle(options) // (signed out first: nothing written from here on is sent)
+  clearTimeout(timers.get(email))
+  write(email, EMPTY)
+  for (const k of [key(email), syncedKey(email), `ceo-assistant:talk:${(email || 'guest').toLowerCase()}`, 'ceo-assistant:alerted']) localStorage.removeItem(k)
+  // The web starts over (the conversation on screen goes too) and asks who she is; the phone app shows its sign-in screen
+  if (onWeb) localStorage.setItem(ASK_AGAIN_KEY, '1')
+  askSignIn()
+  startOver()
+}
+
 /** Deletes her account on the server and everything here. Throws, with nothing lost here, when the server could not. */
 export async function deleteAccount(email) {
   clearTimeout(timers.get(email))
