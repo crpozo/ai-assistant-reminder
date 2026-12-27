@@ -216,6 +216,7 @@ async function main() {
   r = await ask({ email: 'Mom', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who has her as a contact: notification', r.job?.reminder.userId === 'mom' && r.job.reminder.from === 'ana' && r.reminder.push && /as a notification on their phone/.test(toolSaid), toolSaid)
   ok('…and no email with a link', mails.length === 0)
+  const toMom = r.job
   const CUT = [{ role: 'user', text: 'send Mom a reminder tomorrow at 9 AM to take the pill' }, { role: 'assistant', text: 'It is for Mom, and it says…' }]
   asksAgain = true
   r = await ask({ email: 'Mom', confirmed: true }, 'Perfecto.', 'ana', undefined, CUT)
@@ -223,7 +224,6 @@ async function main() {
   r = await ask({ email: 'Mom', confirmed: true }, 'What time is it?', 'ana', undefined, CUT)
   ok('…but not when she says something else', !r.job && !r.reminder && /Should I set it/.test(r.done.reply), r.done)
   asksAgain = false
-  const toMom = r.job
   r = await ask({ email: 'Bob', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who does not: email with the link', r.job && !r.job.reminder.userId && r.job.reminder.link && !r.reminder.push && mails[0]?.to === 'bob@example.com' && /by email/.test(toolSaid), { toolSaid, mails })
   r = await ask({ email: 'Zoe', confirmed: true }, 'Yes', 'ana', undefined, YES)
