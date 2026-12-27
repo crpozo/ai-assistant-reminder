@@ -203,6 +203,8 @@ function domainEnd(words: string[]): number {
 
 /** The words around a dictated address in one message: the name before the cue and the domain words after it.
  * spoken: one of Pamina's own replies, whose sentences end with a full stop (the user's dots are part of the address). */
+const SAID_CHAIN = /(?:[\p{L}0-9+_-]+\s+(?:punto|dot|guion bajo|underscore|guion|dash)\s+)+[\p{L}0-9+._-]+$/iu
+const DICTATED_CHAIN = /(?:[\p{L}0-9+_-]+\s+(?:punto|dot|guion bajo|underscore|guion|dash|m[aá]s|plus)\s+)+[\p{L}0-9+._-]+$/iu
 function segment(text: string, spoken = false): { user?: string; after: string; whole: string } | undefined {
   let best: { user?: string; after: string; whole: string } | undefined
   for (const m of text.matchAll(CUE)) {
@@ -219,9 +221,10 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
     if (WEAK.test(m[0]) && !DOTTED.test(tail)) continue
     const lead = text.slice(0, m.index).trim()
     const before = lead.split(/\s+/).pop() ?? ''
-    const user = letters(before)
-    // Said aloud by Pamina, the part before the @ can be several words ("luis punto perez arroba…"): all of it is the address
-    const chain = spoken ? (lead.match(/(?:[\p{L}0-9+_-]+\s+(?:punto|dot|guion bajo|underscore|guion|dash)\s+)+[\p{L}0-9+._-]+$/iu)?.[0] ?? before) : before
+    // The part before the @ can be several words ("luis punto perez arroba…", and when she dictates it "juan más
+    // trabajo arroba…"): all of it is the address, not just its last word
+    const chain = lead.match(spoken ? SAID_CHAIN : DICTATED_CHAIN)?.[0] ?? before
+    const user = chain === before ? letters(before) : spokenEmail(`${chain} @ example.com`).split('@')[0]
     best = { user: user.length >= 2 && !NOT_USER.test(user) ? user : undefined, after: tail, whole: `${chain} @ ${tail}` } // the last one wins
   }
   return best

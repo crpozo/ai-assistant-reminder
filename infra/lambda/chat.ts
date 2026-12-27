@@ -373,7 +373,7 @@ async function askModel(
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
               inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message, userId, [...said.slice(-2), message].join(' '))
-            : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '), userId)
+            : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '), userId, [...actions, ...calls].some((x) => x.name === 'delete_item'))
       )
     )
     for (const held of mail) addresses.push(...(JSON.stringify(held ?? '').match(ADDRESS) ?? []))
@@ -419,7 +419,7 @@ async function askModel(
           // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
           const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
           // (her message may complete the one before it, when that one got nothing done: the day she named there counts)
-          fixHalfDay(action, message, context, moved, DONE.test(replies[replies.length - 1] ?? '') ? '' : (said[said.length - 1] ?? ''))
+          fixHalfDay(action, message, context, moved, settled(replies[replies.length - 1] ?? '') ? '' : (said[said.length - 1] ?? ''))
           fixTwelve(action, message)
           fixPast(action, context, message)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
@@ -783,6 +783,11 @@ export function smallTalk(message: string, lastReply = ''): boolean {
 }
 // Pamina's last reply said it was done
 const DONE = /^\P{L}*(listo|hecho|done|ya (est[aá]|qued[oó])|all set)(?!\p{L})/iu
+// "Listo, anoté la tarea de llamar al banco para mañana. Si me dices una hora, te pongo un recordatorio": that turn is
+// still waiting for its hour, so what she says next ("a las 9") completes it and the day she named there counts.
+const WAITS_FOR_TIME = /(?<!\p{L})(si|cuando|dime|d[ií]game|av[ií]same|if|when|tell me|give me|let me know)(?!\p{L})[^.?!]{0,60}(?<!\p{L})(hora|time)(?!\p{L})/iu
+/** Pamina's last reply closed what she had asked for: her next message starts something new. */
+export const settled = (reply = ''): boolean => DONE.test(reply) && !WAITS_FOR_TIME.test(reply)
 // "No, mejor no lo mandes", "No, gracias", "Never mind": she drops what was only proposed (not "borra", "cancel": those name something saved)
 const DROPS = /(?<!\p{L})(no (l[oae]s? |se l[oa] )?(mandes|env[ií]es|hagas|pongas|guardes|programes|crees|confirmes|agregues)|d[eé]jalo|olv[ií]dalo|never ?mind|forget it|don't (send|set|do|add|schedule|save)|no,? (gracias|thanks|thank you))(?!\p{L})/iu
 const TAKEN_BACK =
@@ -1247,7 +1252,8 @@ export async function emailReminder(
   lastReply = '',
   recent = message, // her last few messages
   asked = lastReply, // Pamina's last few replies
-  userId?: string // signed in: who is asking, so it can go as a notification
+  userId?: string, // signed in: who is asking, so it can go as a notification
+  moved = false // this turn changes a reminder she already has: it stays on its day, so "a las 11" is not tonight
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (name !== 'add_reminder') return undefined
@@ -1285,7 +1291,7 @@ export async function emailReminder(
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
-    fixHalfDay(action, message, context, false, DONE.test(lastReply) ? '' : recent)
+    fixHalfDay(action, message, context, moved, settled(lastReply) ? '' : recent)
     fixTwelve(action, message)
     fixPast(action, context, message)
     Object.assign(i, { date: action.input.date, time: action.input.time })

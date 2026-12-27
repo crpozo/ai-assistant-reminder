@@ -301,6 +301,8 @@ export function spokenEmail(raw: string, context = ''): string {
   a = lead
     .join(' ')
     .replace(/\s+(arroba|at|@)\s+/g, '@')
+    // "juan más trabajo arroba…", "juan plus work at…": a plus sign in the part before the @
+    .replace(/\s+(mas|plus)\s+(?=[^@\s]+(\s+(punto|dot|guion bajo|underscore|guion|dash|hyphen)\s+[^@\s]+)*@)/g, '+')
     .replace(/\s*\b(punto|dot)\b\s*/g, '.')
     .replace(/\s*\b(guion bajo|underscore)\b\s*/g, '_')
     .replace(/\s*\b(guion|dash|hyphen)\b\s*/g, '-')
@@ -399,6 +401,8 @@ export function check(
       const sent: Record<string, unknown> = emailId ? { email, emailId, ...(i.push === true ? { push: true } : {}), ...(i.mine === true ? { mine: true } : {}) } : {}
       const input = { title, date: i.date, time: i.time, note: usefulNote(i.note, title), ...(repeat ? { repeat } : {}), ...sent }
       const again = repeat ? ` It repeats ${repeatWords(repeat, i.date)} at that time: say so in your confirmation.` : ''
+      // ("un cuarto para las diez" saved as 09:45 and confirmed as "nueve y cuarto": the minutes she hears are the ones saved)
+      const exact = /:00$/.test(String(i.time)) ? '' : ` It is set for ${i.time}: the time you say in your confirmation is exactly that one, minutes included.`
       // Her own reminders also go on her Google Calendar (see reminderEvents in chat.ts)
       const hers = forHerself(input)
       const google = /^Google Calendar: connected/m.test(context)
@@ -418,8 +422,8 @@ export function check(
       return {
         action: { name, input },
         note: emailId
-          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their phone at that time, not by email: say it is a notification.` : `The email will go to ${email} at that time.${i.both === true ? ' She also gets it as a notification on her phone: say both in a few words.' : ' Say it goes by email.'}`}${again}${cal} Confirm it in one short sentence.`
-          : `Saved.${again}${cal}`,
+          ? `Saved. ${sent.push ? `${email} uses this app, so it reaches them as a notification on their phone at that time, not by email: say it is a notification.` : `The email will go to ${email} at that time.${i.both === true ? ' She also gets it as a notification on her phone: say both in a few words.' : ' Say it goes by email.'}`}${exact}${again}${cal} Confirm it in one short sentence.`
+          : `Saved.${exact}${again}${cal}`,
       }
     }
     case 'set_timer': {

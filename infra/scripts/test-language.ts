@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
-import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, settled } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -119,6 +119,10 @@ ok("a contact's whole line", spokenEmail('Carlos <carlos@empresa.ec>', NAMES), '
 ok('name and address', spokenEmail('René rene@mindfultech.ec', NAMES), 'rene@mindfultech.ec')
 ok('whole line, not a saved one', spokenEmail('Ana María <ana.maria@otra.com>', NAMES), 'ana.maria@otra.com')
 ok('just the address', spokenEmail('carlos@empresa.ec', NAMES), 'carlos@empresa.ec')
+ok('a plus sign said in Spanish', spokenEmail('juan más trabajo arroba empresa punto ec', NAMES), 'juan+trabajo@empresa.ec')
+ok('…with a dot after it', spokenEmail('success más luis punto perez arroba empresa punto ec', NAMES), 'success+luis.perez@empresa.ec')
+ok('…and in English', spokenEmail('juan plus work at empresa dot ec', NAMES), 'juan+work@empresa.ec')
+ok('"más" that is not in the address', spokenEmail('uno más para ana arroba empresa punto ec', NAMES), 'unomasparaana@empresa.ec')
 ok('dictated', spokenEmail('ana arroba empresa punto ec', NAMES), 'ana@empresa.ec')
 ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto com', NAMES), 'anamaria@otra.com')
 {
@@ -133,6 +137,12 @@ ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto
   const second = 'Le enviaría el recordatorio a Ana por correo mañana a las cuatro de la tarde, con el texto "Enviar el contrato". ¿Lo confirmo?'
   ok('her yes is for the contact just read back, not the address said before', (await guessAddress(['Recuérdale a Carlos mañana a las 4 enviar el contrato.', 'Sí.', 'Y otro igual para Ana.', 'Sí.'], book, ['¿Lo confirmo?', first, second]))?.address, 'ana@empresa.ec')
   ok('the same contact: the address read back', (await guessAddress(['Recuérdale a Carlos mañana a las 4 enviar el contrato.', 'Sí.'], book, ['Va a carlos@empresa.ec.', 'Le enviaría el recordatorio a Carlos mañana a las cuatro. ¿Lo confirmo?']))?.address, 'carlos@empresa.ec')
+  // Dictated in a message of its own, for somebody who is not a contact: all the words before "arroba" are the address
+  const asks = ['¿Cuál es el correo de Marta?']
+  ok('dictated with a dot: not just its last word', (await guessAddress(['Recuérdale a Marta mañana a las 9 enviar el informe.', 'Su correo es luis punto perez arroba empresa punto ec.'], book, asks))?.address, 'luis.perez@empresa.ec')
+  ok('dictated with a plus and a dot', (await guessAddress(['Recuérdale a Marta mañana a las 9 enviar el informe.', 'Su correo es marta más trabajo punto ventas arroba empresa punto ec.'], book, asks))?.address, 'marta+trabajo.ventas@empresa.ec')
+  ok('dictated in English', (await guessAddress(['Remind Marta tomorrow at 9 to send the report.', 'Her email is marta plus work at empresa dot ec.'], book, ["What is Marta's email?"]))?.address, 'marta+work@empresa.ec')
+  ok('one word before the at, as before', (await guessAddress(['Recuérdale a Marta mañana a las 9 enviar el informe.', 'Su correo es marta arroba empresa punto ec.'], book, asks))?.address, 'marta@empresa.ec')
   ok('no contact named in the question: the address read back', (await guessAddress(['Mándale un correo a Carlos.', 'Sí.'], book, ['Va a carlos@empresa.ec.', '¿Lo envío?']))?.address, 'carlos@empresa.ec')
 }
 ok('a plus said aloud in Spanish', lastReadBack('Para Ana, mañana a las cuatro, a ana más trabajo arroba example punto com. ¿Lo confirmo?', 'ana+trabajo@example.com'), 'ana+trabajo@example.com')
@@ -197,6 +207,15 @@ console.log('Hours the model gets wrong')
   }
   ok('the day she named in the message before counts', at('a las nueve llamar al contador', { date: '2026-12-28', time: '09:00' }, 'Recuérdame mañana'), '2026-12-28 09:00')
   ok('no day anywhere: tonight', at('a las nueve llamar al contador', { date: '2026-12-28', time: '09:00' }), '2026-12-27 21:00')
+  // "Recuérdame mañana llamar al banco" was noted as a task with an offer; her "A las 9" completes it, for tomorrow
+  const noted = 'Listo, anoté la tarea de llamar al banco para mañana. Si me dices una hora, te pongo un recordatorio.'
+  ok('noted as a task, waiting for the hour: not settled', settled(noted), false)
+  ok('…in other words', settled('Listo, anoté la tarea de lavar el carro. Si quieres un recordatorio con hora, dime a qué hora.'), false)
+  ok('…in English', settled("Done, I noted the task. Tell me a time if you want a reminder."), false)
+  ok('…so the day named before still counts', at('A las 9.', { date: '2026-12-28', time: '09:00' }, settled(noted) ? '' : 'Recuérdame mañana llamar al banco.'), '2026-12-28 09:00')
+  ok('a reminder that was set is settled', settled('Listo, te lo recuerdo mañana a las nueve de la mañana para llamar al banco. Si conectas tu Google Calendar, también lo pongo ahí.'), true)
+  ok('…also when it names its time', settled('Done, I will remind you tomorrow at 9 AM. This time it rings once.'), true)
+  ok('a question is not settled', settled('¿A qué hora te lo recuerdo?'), false)
   ok('12 AM is midnight', at('Remind me at 12 AM tomorrow to check the server.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 00:00')
   ok('12 a.m.', at('at 12 a.m. tomorrow', { date: '2026-12-28', time: '12:00' }), '2026-12-28 00:00')
   ok('12 PM is noon', at('Remind me at 12 PM tomorrow to eat.', { date: '2026-12-28', time: '00:00' }), '2026-12-28 12:00')
