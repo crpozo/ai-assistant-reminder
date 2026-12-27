@@ -1130,7 +1130,12 @@ export async function emailReminder(
         error: `Not saved yet: ${spokenClock(i.time, spanish)} already passed today, and she did not say another day. Say that it already passed, and ask in one short question whether to send it ${day} at that time or at another time today. Say who it is for and that ${what}. ${again}`,
       }
     }
-    const agreed = asksLast && !refuses && (YES.test(message) || yes || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message)))))
+    // She said yes before Pamina finished reading it (the app keeps what was heard, ending in "…"): she agreed to
+    // what she heard, as long as that said who it is for. Asking again what she just approved reads as not listening.
+    const names = [...context.matchAll(/^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu)].filter((p) => p[2].toLowerCase() === found.address).flatMap((p) => p[1].match(/\p{L}{3,}/gu) ?? [])
+    const told = heard || lastReadBack(lastReply, found.address) === found.address || names.some((n) => new RegExp(`(?<!\\p{L})${n}(?!\\p{L})`, 'iu').test(lastReply))
+    const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes)
+    const agreed = cutShort || (asksLast && !refuses && (YES.test(message) || yes || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message))))))
     const changing = CHANGING.test(message) && !OFFERED.test(lastReply)
     if (!agreed && !changing && !(OFFERED.test(lastReply) && !refuses && i.confirmed === true)) {
       return {

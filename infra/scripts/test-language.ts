@@ -76,6 +76,11 @@ ok('still ahead', await other('Send Genesis a birthday reminder at 5 PM', '', { 
 const YES_ERROR = 'The email could not be scheduled. Tell her it failed and offer a normal reminder in the app instead.'
 ok('yes', await other('Yes', 'It says "Happy birthday, Genesis!", tomorrow at 1 PM. Should I set it?', { confirmed: true }), YES_ERROR)
 ok('no', await other('No, change the text', 'It says "Happy birthday, Genesis!". Should I set it?', { confirmed: true }), 'reads it back')
+ok('yes before she finished reading it', await other('Sí, es justo para él.', 'Es para Genesis, a su correo gen@example.com, con el recordatorio "Happy…'), YES_ERROR)
+ok('yes, cut after the name', await other('Yes', 'It is for Genesis, with the…'), YES_ERROR)
+ok('cut short, and she says something else', await other('Wait a moment', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
+ok('cut short, and she says no', await other('No, not that', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
+ok('cut before it said who', await other('Yes', 'It…'), 'reads it back')
 ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
 console.log('Voice for a title')
 ok('Call René', isSpanish('Call René', 1), false)
