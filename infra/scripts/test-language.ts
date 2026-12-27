@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { usefulNote } from '../lambda/actions'
-import { emailReminder, fixPast, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, emailReminder, fixPast, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -80,7 +80,12 @@ ok('yes before she finished reading it', await other('Sí, es justo para él.', 
 ok('yes, cut after the name', await other('Yes', 'It is for Genesis, with the…'), YES_ERROR)
 ok('cut short, "Perfecto" the model took as yes', await other('Perfecto.', 'Es para Genesis, con el…', { confirmed: true }), YES_ERROR)
 ok('cut short, "Sounds good" the model took as yes', await other('Sounds good.', 'It is for Genesis, with the…', { confirmed: true }), YES_ERROR)
-ok('cut short, "Perfecto" the model did not take as yes', await other('Perfecto.', 'Es para Genesis, con el…'), 'reads it back')
+ok('cut short, "Perfecto" the model did not mark', await other('Perfecto.', 'Es para Genesis, con el…'), YES_ERROR)
+ok('cut short, "Está bien, gracias"', await other('Está bien, gracias.', 'Es para Genesis, con el…'), YES_ERROR)
+ok('cut short, "Bien, pero más tarde"', await other('Bien, pero más tarde.', 'Es para Genesis, con el…'), 'reads it back')
+ok('"Perfecto" after the whole question', await other('Perfecto.', 'It says "Happy birthday, Genesis!", tomorrow at 1 PM. Should I set it?'), YES_ERROR)
+for (const w of ['Sí', 'Dale.', 'Perfecto.', 'Está bien.', 'Confirmado.', 'Así está bien, gracias.', 'Sounds good.', "That's right.", 'Sure.', 'Okay, go ahead.', 'Envíalo.']) ok(`agrees: ${w}`, agrees(w), true)
+for (const w of ['No.', 'Perfecto, pero a las 5.', 'Mejor mañana.', 'Wait.', 'Bien, cámbialo al lunes.', 'What time is it?', 'Recuérdale a Genesis mañana a la una su cita con el doctor.', 'Not right.']) ok(`does not agree: ${w}`, agrees(w), false)
 ok('cut short, a new request the model marked confirmed', await other('Send Genesis a birthday reminder tomorrow at 1 PM', 'Genesis has the…', { confirmed: true }), 'reads it back')
 ok('cut short, and she says something else', await other('Wait a moment', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
 ok('cut short, and she says no', await other('No, not that', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')

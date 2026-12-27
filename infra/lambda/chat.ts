@@ -309,6 +309,14 @@ async function askModel(
       const promised = !tried && !/\?\s*$/.test(reply.trim()) && PROMISED.test(reply)
       // Her yes to "Should I set it?" and no tool called: whatever the reply says, nothing was set
       const owed = !tried && !/\?\s*$/.test(reply.trim()) && OFFERED.test(replies[replies.length - 1] ?? '') && YES.test(message)
+      // Her yes cut short the reading of it (the app keeps what she heard, ending in "…") and the reply asks for it again
+      const lastReply = replies[replies.length - 1] ?? ''
+      if (!actions.length && !corrected && !tried && round < 2 && /…\s*$/.test(lastReply) && agrees(message) && OFFERED.test(reply.trim())) {
+        corrected = true
+        messages.push(out!)
+        messages.push({ role: 'user', content: [{ text: `(System: she interrupted your last reply while you were reading this back to her, and her answer "${message}" is her yes to it. Do not read it back or ask again: call the tool now with exactly what you were reading back and confirmed true. If the tool refuses, do what it says.)` }] })
+        continue
+      }
       if (!actions.length && !corrected && !asked && (owed || (!idle && (CLAIMED.test(reply) || promised))) && round < 2) {
         corrected = true
         messages.push(out!)
@@ -682,6 +690,12 @@ const PROMISED =
 // Pamina's last reply asked for her go-ahead, and her answer gives it
 const OFFERED = /(should i (set|send|add|schedule) it|shall i (set|send|add|schedule) it|¿lo confirmo|¿l[oa] (programo|env[ií]o|agrego|pongo))\?\s*$/i
 const YES = /^\P{L}*(yes|yeah|yep|sure|s[ií]|ok|okay|correct|correcto|dale|claro|please|por favor|go ahead|do it|set it|send it|hazlo|adelante)(?!\p{L})(?!.*(?<!\p{L})(no|not|don't|wait|espera)(?!\p{L}))/iu
+
+// Other short ways to give it ("Perfecto", "Está bien", "Sounds good"): only as a whole short answer with no "but" in it
+const NODS = /^\P{L}*(perfect[oa]?|est[aá] bien|muy bien|bien|bueno|vale|de acuerdo|listo|exact[oa]|exactly|as[ií] es|as[ií] est[aá] bien|confirmad[oa]|confirm[oa]?|env[ií]al[oa]|m[aá]ndal[oa]|gu[aá]rdal[oa]|progr[aá]mal[oa]|cr[eé]al[oa]|ponl[oa]|sounds good|looks good|good|great|fine|alright|all right|right|that's right|that is right|that's it|absolutely|definitely|of course|por supuesto|desde luego)(?!\p{L})/iu
+const BUTS = /(?<!\p{L})(no|not|don't|wait|espera\p{L}*|pero|but|mejor|c[aá]mbi\p{L}*|change|instead)(?!\p{L})/iu
+/** Her whole answer is a go-ahead: "Sí", "Dale", "Perfecto", "Sounds good, thanks". */
+export const agrees = (message: string): boolean => message.trim().split(/\s+/).length <= 6 && (YES.test(message) || NODS.test(message)) && !BUTS.test(message)
 
 // She is changing something she already asked for, not adding another one
 const CHANGING = /(?<!\p{L})(mejor|c[aá]mbi[ae]\p{L}*|mu[eé]v[ae]\p{L}*|p[aá]s[ae]l[oa]|en (vez|lugar)|instead|actually|make it|change|move|rather|reschedul\p{L}*|reprogram\p{L}*)(?!\p{L})/iu
@@ -1136,8 +1150,8 @@ export async function emailReminder(
     const told = heard || lastReadBack(lastReply, found.address) === found.address || names.some((n) => new RegExp(`(?<!\\p{L})${n}(?!\\p{L})`, 'iu').test(lastReply))
     // ("Perfecto", "Sounds good": a short answer the model took as her yes counts too, as it does after the whole question)
     const brief = message.split(/\s+/).length <= 8 && saidTimes(message).length === 0
-    const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes || (brief && i.confirmed === true))
-    const agreed = cutShort || (asksLast && !refuses && (YES.test(message) || yes || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message))))))
+    const cutShort = /…\s*$/.test(lastReply) && told && !refuses && (YES.test(message) || yes || agrees(message) || (brief && i.confirmed === true))
+    const agreed = cutShort || (asksLast && !refuses && (YES.test(message) || yes || agrees(message) || (passed && (saidTimes(message).length > 0 || OTHER_DAYS.some(([re]) => re.test(message))))))
     const changing = CHANGING.test(message) && !OFFERED.test(lastReply)
     if (!agreed && !changing && !(OFFERED.test(lastReply) && !refuses && i.confirmed === true)) {
       return {

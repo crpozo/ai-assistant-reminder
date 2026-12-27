@@ -60,9 +60,12 @@ let mailDown = false
 // The model: calls the tool it is given, then confirms; what the tool answered is kept
 let toolCall: any
 let toolSaid = ''
+let asksAgain = false
 ;(BedrockRuntimeClient.prototype as any).send = async (cmd: any) => {
   const last = cmd.input.messages.at(-1)
   const results = last.content.filter((c: any) => c.toolResult)
+  // (asksAgain: it reads the reminder back once more instead of calling the tool, until it is told to)
+  if (asksAgain && !results.length && !JSON.stringify(cmd.input.messages).includes('(System:')) return { stopReason: 'end_turn', output: { message: { role: 'assistant', content: [{ text: 'It is for Mom, tomorrow at 9 AM. Should I set it?' }] } } }
   if (!results.length) return { stopReason: 'tool_use', output: { message: { role: 'assistant', content: [{ toolUse: { toolUseId: 't', ...toolCall } }] } } }
   toolSaid = JSON.stringify(last.content)
   return { stopReason: 'end_turn', output: { message: { role: 'assistant', content: [{ text: 'Done, it is set for you.' }] } } }
@@ -213,6 +216,13 @@ async function main() {
   r = await ask({ email: 'Mom', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who has her as a contact: notification', r.job?.reminder.userId === 'mom' && r.job.reminder.from === 'ana' && r.reminder.push && /as a notification on their phone/.test(toolSaid), toolSaid)
   ok('…and no email with a link', mails.length === 0)
+  const CUT = [{ role: 'user', text: 'send Mom a reminder tomorrow at 9 AM to take the pill' }, { role: 'assistant', text: 'It is for Mom, and it says…' }]
+  asksAgain = true
+  r = await ask({ email: 'Mom', confirmed: true }, 'Perfecto.', 'ana', undefined, CUT)
+  ok('her yes cut the reading short and the model asks again: it is told to set it', r.job?.reminder.userId === 'mom' && r.reminder?.emailId, r.done)
+  r = await ask({ email: 'Mom', confirmed: true }, 'What time is it?', 'ana', undefined, CUT)
+  ok('…but not when she says something else', !r.job && !r.reminder && /Should I set it/.test(r.done.reply), r.done)
+  asksAgain = false
   const toMom = r.job
   r = await ask({ email: 'Bob', confirmed: true }, 'Yes', 'ana', undefined, YES)
   ok('to somebody who does not: email with the link', r.job && !r.job.reminder.userId && r.job.reminder.link && !r.reminder.push && mails[0]?.to === 'bob@example.com' && /by email/.test(toolSaid), { toolSaid, mails })
