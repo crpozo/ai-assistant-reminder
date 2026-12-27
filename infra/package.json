@@ -11,6 +11,7 @@
     "test:google": "tsx scripts/test-google.ts",
     "test:language": "tsx scripts/test-language.ts",
     "test:push": "tsx scripts/test-push.ts",
+    "test:invites": "tsx scripts/test-invites.ts",
     "publish-web": "bash scripts/publish-web.sh",
     "recover-config": "bash scripts/recover-config.sh"
   },

@@ -478,6 +478,7 @@ interface NewEvent {
   guests?: unknown // addresses to invite: Google emails them the invitation
   meet?: unknown // true: with a Google Meet link
   repeat?: unknown // 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly': a reminder that repeats is a repeating event
+  description?: unknown // who it comes from, when somebody who uses the app put it here (see invites.ts)
 }
 
 const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY', monthly: 'RRULE:FREQ=MONTHLY', yearly: 'RRULE:FREQ=YEARLY' }
@@ -494,6 +495,7 @@ export function eventBody(i: NewEvent, tz: string) {
   return {
     summary: i.title,
     location: typeof i.location === 'string' && i.location ? i.location : undefined,
+    description: typeof i.description === 'string' && i.description ? i.description.slice(0, 300) : undefined,
     ...when({ ...i, date: firstDay(i.date, i.repeat) }, tz),
     ...(rule ? { recurrence: [rule] } : {}),
     ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),

@@ -11,7 +11,8 @@ import { assemblySpeech, POLLY_LIKE } from './assembly'
 import { guessAddress, plusWritten, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, type EmailReminder, instantOf, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 import { contactPush, ownPush } from './push'
-import { guestsOf, inviteGuests, isEvent } from './guests'
+import { GOOGLE_ON, guestsOf, inviteGuests, isEvent } from './guests'
+import { type Invite, sendInvites, sentFor, withAppGuests, withdrawInvites } from './invites'
 
 const ROLE_ARN = process.env.AI_ROLE_ARN
 const EXTERNAL_ID = process.env.AI_EXTERNAL_ID
@@ -72,10 +73,15 @@ Never ask about a task's priority or due date, and never mention its priority: a
 To move an event or make it repeat ("cámbiala para todos los jueves a las 8", "make it every Monday"), call delete_item with its [e1] ref and
 add_event with the same title and the new day, time and repeat, in the same turn: it stays the same event, with its guests. Events can repeat
 like reminders (repeat daily, weekdays, weekly, monthly or yearly; date is the first day it comes). Never say an event can't repeat, and never leave it deleted.
-A meeting with somebody she names ("reunión con Renate mañana a las nueve", "a meeting with Ana and Luis"), when Google Calendar is connected: put
-them in add_event guests so they get the invitation. The tool finds the address she saved for that person or tells you to ask her for it; she confirms before
-anything is sent. If she doesn't want them invited, call add_event without guests. When Google Calendar is not connected, just add the meeting
-without guests, as usual, and say nothing about invitations or Google unless she asked to invite somebody.
+A meeting with somebody she names ("reunión con Renate mañana a las nueve", "a meeting with Ana and Luis"), or an event she wants "for" somebody
+("un evento para René", "invite Ana"), when Google Calendar is connected or she is signed in: put them in add_event guests so they get the invitation.
+The tool finds the address she saved for that person or tells you to ask her for it, and tells you when she must confirm first.
+If she doesn't want them invited, call add_event without guests. Without Google Calendar, people who use the Hey Reminders app themselves are
+invited through the app (the meeting appears on their calendar there and their phone tells them): the tool does it and tells you who could not
+be invited and why. Say what it says; never tell her that Google Calendar is needed before the tool said so, and never say somebody was invited
+unless the tool said so. To invite somebody to a meeting that is already on her calendar, call delete_item with its ref and add_event with the
+same fields and the guests, in the same turn. When she is not signed in at all, just add the meeting without guests, as usual, and say nothing
+about invitations or Google unless she asked to invite somebody.
 If she asks for a meeting and to be reminded of it ("…at 9 AM. Remind me.", "y recuérdamelo"), also call add_reminder once, in that same turn, with the meeting's
 title, its day and exactly its start time (never earlier, unless she says when), and confirm both in one sentence: never tell her you added no reminder.
 When she then confirms the guests, the reminder is already on her list: don't add it again. If she did not ask to be reminded, a meeting never gets a reminder.
@@ -181,7 +187,12 @@ export interface ChatInput {
 }
 
 /** Work an answer leaves for when the app says it. */
-export type Job = { kind: 'schedule'; id: string; reminder: EmailReminder } | { kind: 'send'; reminder: EmailReminder; cancel: string; ref: string }
+export type Job =
+  | { kind: 'schedule'; id: string; reminder: EmailReminder }
+  | { kind: 'send'; reminder: EmailReminder; cancel: string; ref: string }
+  // Through the app (see invites.ts): a meeting for people who use it, and one of those taken back
+  | { kind: 'invite'; sender: string; invite: Invite }
+  | { kind: 'uninvite'; sender: string; ids: string[]; spanish: boolean; quiet: boolean }
 export interface Held {
   jobs: Job[]
   own: boolean // she asked for a calendar change herself (not just the calendar copy of a reminder)
@@ -193,6 +204,18 @@ async function schedule(r: EmailReminder): Promise<string> {
   const id = reminderId()
   later.push({ kind: 'schedule', id, reminder: r })
   return id
+}
+
+/**
+ * Signed in without Google, the app (older builds too) tells the model nobody can be invited. People who use the
+ * app themselves can be, through it (see invites.ts): the context says that instead.
+ */
+export function appGuests(context: string | undefined, userId?: string): string | undefined {
+  if (!context || !userId || GOOGLE_ON.test(context)) return context
+  return context.replace(
+    /,? but nobody can be invited and there are no video links until she connects her Google Calendar/,
+    '. People who use the Hey Reminders app themselves can be invited to her meetings without Google (add_event guests: the tool says who can be, and why not). There are no video links until she connects her Google Calendar'
+  )
 }
 
 // Bedrock wants turns that start with the user and alternate: merge and trim to fit
@@ -264,6 +287,9 @@ async function askModel(
 ): Promise<{ reply: string; actions: Action[]; addresses: string[] }> {
   // Speech recognition writes "siete" as "07:00", which reads like a deliberate morning time: she only said "7"
   message = message.replace(/(?<![\d:])0(\d):(\d{2})(?![\d:])/g, '$1:$2')
+  context = appGuests(context, userId)
+  // (who she invited through the app is not on the app's own events: see withAppGuests)
+  if (context && userId && !GOOGLE_ON.test(context)) context = await withAppGuests(context, userId).catch(() => context)
   // Dictating an email address, maybe over several messages: work it out here (speech recognition garbles it)
   const said = history.filter((t) => t.role === 'user').map((t) => t.text)
   const replies = history.filter((t) => t.role === 'assistant').map((t) => t.text)
@@ -346,7 +372,7 @@ async function askModel(
           ? sendReminderNow(context, tz, spanishOut, userId)
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
-              inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message)
+              inviteGuests(call.name, call.input, context, spanishOut, replies[replies.length - 1], calls.filter((c) => c.name === 'delete_item').map((c) => String((c.input as { ref?: unknown } | undefined)?.ref ?? '')).filter((r) => /^e\d+$/.test(r)), message, userId, [...said.slice(-2), message].join(' '))
             : emailReminder(call.name ?? '', call.input, message, context, tz, address?.sure ? address : undefined, spanishOut, replies[replies.length - 1], [...said.slice(-3), message].join(' '), replies.slice(-3).join(' '), userId)
       )
     )
@@ -375,7 +401,11 @@ async function askModel(
           actions.push(held.done)
           return { toolResult: { toolUseId: call.toolUseId, status: 'success', content: [{ json: { result: held.note } }] } }
         }
-        const input = held && 'input' in held ? held.input : call.input
+        // (only the server says a meeting goes out through the app: what the model made up about it is dropped)
+        const { inApp: _inApp, again: _again, ...asked0 } = (call.input && typeof call.input === 'object' ? call.input : {}) as Record<string, unknown>
+        const input = held && 'input' in held ? held.input : call.name === 'add_event' ? asked0 : call.input
+        // (who was invited through the app, and who could not be: see viaApp in guests.ts)
+        const guestNote = held && 'input' in held && 'note' in held && typeof held.note === 'string' ? held.note : undefined
         const drafted = [...actions].reverse().find((a) => a.name === 'draft_email')
         const { action, error, note } = check(call.name ?? '', input, refs, context, drafted, SEND_NOW.test(message))
         if (action) fixWeekday(action, message, context)
@@ -421,7 +451,7 @@ async function askModel(
           toolResult: {
             toolUseId: call.toolUseId,
             status: ok ? 'success' : 'error',
-            content: [{ json: ok ? { result: (note ?? RESULT[action.name] ?? 'Saved.') + (notified ? NOTIFIED : '') + moved, ...action.input, ...dayOf(action) } : { error: error ?? 'Failed' } }],
+            content: [{ json: ok ? { result: (guestNote ? `${guestNote}${note ? ` ${note.replace(/^Saved\. /, '')}` : ''}` : (note ?? RESULT[action.name] ?? 'Saved.')) + (notified ? NOTIFIED : '') + moved, ...action.input, ...dayOf(action) } : { error: error ?? 'Failed' } }],
           },
         }
       }),
@@ -935,6 +965,10 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   // (a schedule whose reminder was refused after all, by a later check, is not created)
   const jobs = (later ?? []).filter((j) => j.kind !== 'schedule' || actions.some((a) => a.input.emailId === j.id))
   later = undefined
+  // Through the app: meetings for people who use it, and the ones she deleted or moved (see invites.ts)
+  const through = model && userId && !GOOGLE_ON.test(context ?? '') ? await inviteJobs(actions, userId, context ?? '', tz, languageOf(reply) === 'es').catch(() => []) : []
+  if (hold) jobs.push(...through)
+  else reply = notInvited(reply, await runInvites(through))
   let held: Held | undefined
   if (!model) {
     reply = fallback || "I'm having trouble reaching my model right now. Please try again in a moment."
@@ -989,6 +1023,69 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   return { reply, ...(say !== reply ? { say } : {}), source, model, actions, ...(held ? { held } : {}), voice, lang, audio, ms: { model: t1 - t0, voice: Date.now() - t1 }, note }
 }
 
+/** What an answer leaves to do through the app: the guests of its new meetings, and of the ones it deleted or moved. */
+async function inviteJobs(actions: Action[], sender: string, context: string, tz: string | undefined, spanish: boolean): Promise<Job[]> {
+  const invite = (a: Action, guests: string[], again: boolean): Job => ({
+    kind: 'invite',
+    sender,
+    invite: {
+      title: String(a.input.title ?? '').slice(0, 140),
+      date: String(a.input.date ?? ''),
+      ...(a.input.allDay === true ? { allDay: true } : { start: String(a.input.start ?? ''), end: String(a.input.end ?? '') }),
+      ...(typeof a.input.repeat === 'string' ? { repeat: a.input.repeat } : {}),
+      ...(typeof a.input.location === 'string' && a.input.location ? { location: a.input.location } : {}),
+      ...(typeof a.input.calendar === 'string' ? { calendar: a.input.calendar } : {}),
+      guests,
+      tz: timeZone(tz),
+      spanish,
+      ...(again ? { again: true } : {}),
+    },
+  })
+  const adds = actions.filter((a) => a.name === 'add_event' && a.input.reminder !== true)
+  const out: Job[] = []
+  const carried = new Set<Action>()
+  for (const a of actions) {
+    const ref = String(a.input.ref ?? '')
+    if (a.name !== 'delete_item' || !/^e\d+$/.test(ref)) continue
+    const sent = await sentFor(sender, context, ref)
+    if (!sent) continue
+    // Moved (deleted and added again in this answer): it moves on the guests' calendars too, whoever the model named
+    const moved = adds.find((x) => isEvent(context, ref, String(x.input.title ?? '')))
+    out.push({ kind: 'uninvite', sender, ids: [sent.id], spanish, quiet: Boolean(moved) })
+    if (moved && moved.input.inApp !== true && !carried.has(moved)) {
+      carried.add(moved)
+      out.push(invite(moved, sent.guests, true))
+    }
+  }
+  for (const a of adds) {
+    const guests = Array.isArray(a.input.guests) ? a.input.guests.filter((g): g is string => typeof g === 'string' && g.includes('@')) : []
+    if (a.input.inApp === true && guests.length) out.push(invite(a, guests, a.input.again === true))
+  }
+  return out
+}
+
+/** Does them. Returns the addresses an invitation did not reach. */
+async function runInvites(jobs: Job[]): Promise<string[]> {
+  const failed: string[] = []
+  for (const job of jobs) {
+    try {
+      if (job.kind === 'uninvite') await withdrawInvites(job.sender, job.ids, { spanish: job.spanish, quiet: job.quiet })
+      else if (job.kind === 'invite') failed.push(...(await sendInvites(job.sender, job.invite)).failed)
+    } catch (err) {
+      console.warn('Invitation job failed', { kind: job.kind, name: (err as Error).name, message: (err as Error).message })
+      if (job.kind === 'invite') failed.push(...job.invite.guests)
+    }
+  }
+  return [...new Set(failed)]
+}
+/** She hears it when an invitation did not get there (the meeting itself is on her calendar). */
+const notInvited = (reply: string, failed: string[]): string =>
+  !failed.length
+    ? reply
+    : languageOf(reply) === 'es'
+      ? `${reply} Pero la invitación no le llegó a ${failed.join(', ')}: inténtalo otra vez en un momento.`
+      : `${reply} But the invitation did not reach ${failed.join(', ')}: please try again in a moment.`
+
 /** Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead. */
 async function writeCalendar(reply: string, actions: Action[], own: boolean, calendar: NonNullable<ChatInput['calendar']>): Promise<{ reply: string; actions: Action[]; failed: boolean }> {
   const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
@@ -1014,18 +1111,27 @@ async function writeCalendar(reply: string, actions: Action[], own: boolean, cal
  * she must hear something else, because part of it could not be done.
  */
 export async function commitTurn(reply: string, actions: Action[], held: Held, calendar?: ChatInput['calendar']): Promise<{ actions: Action[]; reply?: string }> {
+  const viaApp = (j: Job) => j.kind === 'invite' || j.kind === 'uninvite'
+  const through = held.jobs.filter(viaApp)
+  const { undone, ...done } = await commitRest(reply, actions, { ...held, jobs: held.jobs.filter((j) => !viaApp(j)) }, calendar)
+  // (what the answer was about could not be saved: nobody is told about a meeting that is not there)
+  if (undone || !through.length) return done
+  const unreached = await runInvites(through)
+  return unreached.length ? { ...done, reply: notInvited(done.reply ?? reply, unreached) } : done
+}
+async function commitRest(reply: string, actions: Action[], held: Held, calendar?: ChatInput['calendar']): Promise<{ actions: Action[]; reply?: string; undone?: boolean }> {
   const spanish = languageOf(reply) === 'es'
   const failed = new Set<string>() // schedule ids and refs of what could not be done
   for (const job of held.jobs) {
     try {
       if (job.kind === 'schedule') await scheduleReminderEmail(job.reminder, job.id)
-      else {
+      else if (job.kind === 'send') {
         await sendReminderEmail(job.reminder)
         await cancelReminderEmail(job.cancel).catch(() => {})
       }
     } catch (err) {
       console.warn('Held job failed', { kind: job.kind, name: (err as Error).name, message: (err as Error).message })
-      failed.add(job.kind === 'schedule' ? job.id : job.ref)
+      failed.add(job.kind === 'schedule' ? job.id : job.kind === 'send' ? job.ref : '')
     }
   }
   // Only the notification of a reminder of her own failed: the reminder itself is kept, and she hears so
@@ -1041,12 +1147,12 @@ export async function commitTurn(reply: string, actions: Action[], held: Held, c
     actions = actions.filter((a) => !failed.has(String(a.input.emailId ?? '')) && !(a.name === 'delete_item' && failed.has(String(a.input.ref ?? ''))))
     // ...and nothing of this answer touches her calendar: a meeting being moved stays where it was
     const calendarChange = (a: Action) => a.input.synced !== true && (a.name === 'add_event' || (a.name === 'delete_item' && /^e\d+$/.test(String(a.input.ref ?? ''))))
-    return { actions: actions.filter((a) => !calendarChange(a)), reply: spanish ? 'No pude programarlo. Inténtalo otra vez en un momento.' : "I couldn't schedule that. Please try again in a moment." }
+    return { undone: true, actions: actions.filter((a) => !calendarChange(a)), reply: spanish ? 'No pude programarlo. Inténtalo otra vez en un momento.' : "I couldn't schedule that. Please try again in a moment." }
   }
   // Her Google session ended meanwhile: the calendar copy of a reminder is not made (the app would show it as a meeting)
   if (!calendar) return { actions: actions.filter((a) => !(a.name === 'add_event' && a.input.reminder === true)), ...(quiet.length ? { reply } : {}) }
   const done = await writeCalendar(reply, actions, held.own, calendar)
-  return { actions: done.actions, ...(done.failed || quiet.length ? { reply: done.reply } : {}) }
+  return { actions: done.actions, ...(done.failed || quiet.length ? { reply: done.reply } : {}), ...(done.failed && held.own ? { undone: true } : {}) }
 }
 
 const SPANISH = /\b(recu[eé]rd|correo|ma[nñ]ana|tarde|noche|las|por|el|la|de|que|para)\b/i

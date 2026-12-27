@@ -41,7 +41,7 @@ export function usefulNote(note: unknown, title: string): string {
 export const TOOLS: Tool[] = [
   spec(
     'add_event',
-    'Put a meeting or event on the calendar. With guests, they are invited by email (Google Calendar sends the invitation) after she confirms your read-back.',
+    'Put a meeting or event on the calendar. With guests, they are invited (Google Calendar emails the invitation; without Google, people who use the Hey Reminders app get it on their calendar there): the result says who was, and when she must confirm your read-back first.',
     {
       title: { type: 'string' },
       date: DATE,
@@ -356,6 +356,8 @@ export function check(
       // Invitations and video links are Google's: only when she is signed in with Google
       const google = /^Google Calendar: connected/m.test(context)
       const meet = i.meet === true && google
+      // ...or the app's own, for guests who use it themselves (set by viaApp in guests.ts, never by the model)
+      const viaApp = !google && i.inApp === true && guests.length > 0
       const repeat = REPEATS.includes(i.repeat as string) ? (i.repeat as string) : undefined
       const said = [
         repeat ? `It repeats ${repeatWords(repeat, i.date)}: say so.` : '',
@@ -374,7 +376,8 @@ export function check(
             allDay,
             calendar,
             location: text(i.location) || undefined,
-            ...(guests.length && google ? { guests } : {}),
+            ...(guests.length && (google || viaApp) ? { guests } : {}),
+            ...(viaApp ? { inApp: true, ...(i.again === true ? { again: true } : {}) } : {}),
             ...(meet ? { meet } : {}),
             ...(repeat ? { repeat } : {}),
           },

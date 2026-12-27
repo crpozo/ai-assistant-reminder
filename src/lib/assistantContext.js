@@ -117,7 +117,7 @@ export function buildContext(now, { tasks, reminders, events, memories = [], nam
     google?.profile?.calendar
       ? `Google Calendar: connected${google.profile.google || google.profile.email ? ` as ${google.profile.google || google.profile.email}` : ''}. The events below are her Google Calendar. You can invite guests (add_event guests) and add a Google Meet link (add_event meet). A reminder she asks for is also put on her Google Calendar by itself (one emailed to somebody else has that person invited to it): never call add_event for it, and if she asks, yes, it is on her calendar. What she made before signing in was put on her Google Calendar when she signed in: if she asks you to put one of those there now and it is in the list below, say it is already on her Google Calendar and do not add it again.`
       : google?.profile
-        ? 'Google Calendar: not connected. She is signed in with Apple, so her events, tasks and reminders are kept in her account and are the same on all her devices, but nobody can be invited and there are no video links until she connects her Google Calendar, with the link at the top of the Dashboard. If she asks whether a reminder is on her Google Calendar, say no, and that once she connects it her reminders will go there too.'
+        ? 'Google Calendar: not connected. She is signed in with Apple, so her events, tasks and reminders are kept in her account and are the same on all her devices. People who use the Hey Reminders app themselves can be invited to her meetings without Google (add_event guests: the tool says who can be, and why not). There are no video links until she connects her Google Calendar, with the link at the top of the Dashboard. If she asks whether a reminder is on her Google Calendar, say no, and that once she connects it her reminders will go there too.'
         : 'Google Calendar: not connected. Events stay on this device, nobody can be invited and there are no video links; she can sign in with Google on the Dashboard. Reminders are only on her reminder list: if she asks whether one is on her Google Calendar, say no, and that once she signs in with Google on the Dashboard her reminders will go there too.',
     'Only the items below exist. If a list is empty, say so plainly.',
     `All events:\n${eventLines.join('\n') || '- none'}`,
@@ -172,7 +172,8 @@ export function applyActions(actions = [], refs = {}, data) {
           location: i.location || undefined,
           ...(isRepeat(i.repeat) ? { repeat: i.repeat } : {}),
         })
-        notes.push(`Added to calendar · ${i.title}, ${isRepeat(i.repeat) ? repeatLabel(i.repeat, i.date) : formatDay(i.date)}${allDay ? '' : ` ${clock(start)}`}`)
+        // (guests who use the app themselves got it on their calendar there: see invites.ts on the server)
+        notes.push(`Added to calendar · ${i.title}, ${isRepeat(i.repeat) ? repeatLabel(i.repeat, i.date) : formatDay(i.date)}${allDay ? '' : ` ${clock(start)}`}${i.inApp && i.guests?.length ? ` · invited ${i.guests.join(', ')}` : ''}`)
       } else if (name === 'add_task') {
         data.addTask({ title: i.title, priority: i.priority || 'medium', due: i.due || '' })
         notes.push(`Task added · ${i.title}`)

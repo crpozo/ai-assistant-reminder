@@ -91,7 +91,7 @@ export async function contactPush(from: string, email: string): Promise<{ userId
 }
 
 /** The name `from` is shown by to `userId`, when `userId` has them as a contact. */
-async function senderFor(userId: string, from: string): Promise<string | undefined> {
+export async function senderFor(userId: string, from: string): Promise<string | undefined> {
   const [data, sender] = await Promise.all([get(`USER#${userId}`, 'DATA'), get(`USER#${from}`, 'GOOGLE')])
   const email = String(sender?.email ?? '').toLowerCase()
   // (an address Google did not vouch for is nobody's: see saveAddress)
@@ -337,6 +337,12 @@ async function notify(userId: string, alert: Alert): Promise<boolean> {
   const sent = await Promise.all([notifyApple(userId, devices.filter(isApple), alert), notifyAndroid(userId, devices.filter(isAndroid), alert)])
   return sent.some(Boolean)
 }
+
+/** Something a contact of theirs did (invited them, cancelled): said on their phones. False when they have none that can be reached. */
+export const pushNote = (userId: string, title: string, body: string): Promise<boolean> => notify(userId, { title: title.slice(0, 100), body: body.slice(0, 300) }).catch(() => false)
+
+/** The address an account signs in with (what the others must keep in their contacts to hear from it). */
+export const addressOf = async (userId: string) => String((await get(`USER#${userId}`, 'GOOGLE'))?.email ?? '').toLowerCase()
 
 /** A reminder's time has come: on the phone of `userId`. False when it did not get there (it goes by email then). */
 export async function pushReminder(r: { userId: string; from?: string; title: string; note?: string }): Promise<boolean> {
