@@ -135,6 +135,13 @@ ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto
   ok('the same contact: the address read back', (await guessAddress(['Recuérdale a Carlos mañana a las 4 enviar el contrato.', 'Sí.'], book, ['Va a carlos@empresa.ec.', 'Le enviaría el recordatorio a Carlos mañana a las cuatro. ¿Lo confirmo?']))?.address, 'carlos@empresa.ec')
   ok('no contact named in the question: the address read back', (await guessAddress(['Mándale un correo a Carlos.', 'Sí.'], book, ['Va a carlos@empresa.ec.', '¿Lo envío?']))?.address, 'carlos@empresa.ec')
 }
+ok('a plus said aloud in Spanish', lastReadBack('Para Ana, mañana a las cuatro, a ana más trabajo arroba example punto com. ¿Lo confirmo?', 'ana+trabajo@example.com'), 'ana+trabajo@example.com')
+ok('a plus said aloud in English', lastReadBack('It goes to ana plus work, at example dot com. Should I set it?', 'ana+work@example.com'), 'ana+work@example.com')
+ok('"más" that is no plus sign', lastReadBack('Una vez más: va a ana arroba example punto com. ¿Lo confirmo?', 'ana@example.com'), 'ana@example.com')
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <ana+work@empresa.ec>\n'
+  ok('an address with a plus heard two replies ago', (await guessAddress(['Remind Ana tomorrow at 2 PM to send the invoice.', 'What address is that?', 'Yes.'], book, ["Ana's reminder goes to ana plus work, at empresa dot ec.", 'Should I set it?']))?.address, 'ana+work@empresa.ec')
+}
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'

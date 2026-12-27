@@ -8,7 +8,7 @@ import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, editDistance, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS, usefulNote } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
-import { guessAddress, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
+import { guessAddress, plusWritten, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, type EmailReminder, instantOf, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 import { contactPush, ownPush } from './push'
 import { guestsOf, inviteGuests, isEvent } from './guests'
@@ -1044,9 +1044,9 @@ export function lastReadBack(reply: string, address: string): string | undefined
   const joint = '\\s+(?:dot|punto|underscore|guion bajo|dash|guion)\\s+'
   // ("+" too: "ana+work@x.com" read back must not come out as "work@x.com", another person's address)
   const word = '[\\p{L}0-9._+-]+'
-  const re = new RegExp(`(${word}(?:${joint}${word})*)(?:\\s*@\\s*|\\s+(?:at|arroba)\\s+)${esc}(?!\\p{L})`, 'giu')
+  const re = new RegExp(`(${word}(?:${joint}${word})*)(?:\\s*@\\s*|,?\\s+(?:at|arroba)\\s+)${esc}(?!\\p{L})`, 'giu')
   let local: string | undefined
-  for (const m of reply.matchAll(re)) local = m[1]
+  for (const m of plusWritten(reply, [address]).matchAll(re)) local = m[1]
   if (!local) return undefined
   local = local
     .replace(/\s+(dot|punto)\s+/giu, '.')

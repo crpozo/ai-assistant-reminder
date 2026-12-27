@@ -207,6 +207,24 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
   return best
 }
 
+/**
+ * A saved address with a plus sign, written again where a reply says it aloud ("success plus ana at…",
+ * "success más ana arroba…"): read as two words, the part before the plus is lost and it becomes another address.
+ */
+export function plusWritten(text: string, addresses: string[]): string {
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  let out = text
+  for (const address of addresses) {
+    const local = address.split('@')[0]
+    const at = local.indexOf('+')
+    const before = at > 0 ? local.slice(0, at).split(/[._-]/).pop() : ''
+    const after = at > 0 ? local.slice(at + 1).split(/[._-]/)[0] : ''
+    if (!before || !after) continue
+    out = out.replace(new RegExp(`(?<![\\p{L}0-9])${esc(before)}\\s+(?:plus|m[aá]s)\\s+${esc(after)}(?![\\p{L}0-9])`, 'giu'), `${before}+${after}`)
+  }
+  return out
+}
+
 const CONTACT = /^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu
 const contactAddresses = (context: string) => [...context.matchAll(CONTACT)].map((m) => m[2].toLowerCase())
 /** The saved contacts a sentence names, by a word of their name said exactly. */
@@ -286,7 +304,7 @@ export async function guessAddress(turns: string[], context = '', replies: strin
     const last = replies[replies.length - 1] ?? ''
     const asked = /\?/.test(last) ? contactsNamed(last, context) : []
     for (const reply of fresh ? [] : replies.slice(-3).reverse()) {
-      const s = segment(reply, true)
+      const s = segment(plusWritten(reply, herAddresses(context)), true)
       const r = s && (await resolveAddress(s.whole, context))
       if (!r?.sure) continue
       // An address read back earlier for one contact ("…for Carlos, at carlos@x.com") is not the one for the contact
