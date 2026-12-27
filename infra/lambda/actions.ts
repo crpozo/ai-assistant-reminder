@@ -267,6 +267,13 @@ function knownDomains(context: string): string[] {
  * one we already know is completed from it.
  */
 export function spokenEmail(raw: string, context = ''): string {
+  // A contact's whole line ("Carlos <carlos@x.com>", "Carlos carlos@x.com") instead of just the address: the address
+  // in it is the address. Run together as dictation, it would come out as carloscarlos@x.com, somebody else's.
+  const inside = raw.match(/<\s*([a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})\s*>/i)?.[1]
+  if (inside) return closestKnown(inside.toLowerCase(), context)
+  const tokens = raw.toLowerCase().split(/[\s<>()"',;]+/).map((t) => t.replace(/[.:]+$/, ''))
+  const saved = knownAddresses(context).filter((k) => tokens.includes(k))
+  if (saved.length === 1) return saved[0]
   let a = spelled(
     raw
       .normalize('NFD')

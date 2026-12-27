@@ -1,6 +1,6 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
-import { usefulNote } from '../lambda/actions'
+import { spokenEmail, usefulNote } from '../lambda/actions'
 import { agrees, asking, emailReminder, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -112,6 +112,14 @@ ok('"Mañana", after "ya pasaron"', await other('Mañana.', 'Las 6 de la mañana
 ok('an address with a plus is read back whole', lastReadBack('For Ana, it goes by email to ana+work@example.com every Monday. Should I set it?', 'ana+work@example.com'), 'ana+work@example.com')
 ok('a plain one', lastReadBack('It goes to gen@example.com. Should I set it?', 'gen@example.com'), 'gen@example.com')
 ok('a corrected one still wins', lastReadBack('It goes to jen at example dot com. Should I set it?', 'gen@example.com'), 'jen@example.com')
+console.log('The address of a draft')
+const NAMES = 'Names:\n- Carlos <carlos@empresa.ec>\n- René <rene@mindfultech.ec>\n'
+ok("a contact's whole line", spokenEmail('Carlos <carlos@empresa.ec>', NAMES), 'carlos@empresa.ec')
+ok('name and address', spokenEmail('René rene@mindfultech.ec', NAMES), 'rene@mindfultech.ec')
+ok('whole line, not a saved one', spokenEmail('Ana María <ana.maria@otra.com>', NAMES), 'ana.maria@otra.com')
+ok('just the address', spokenEmail('carlos@empresa.ec', NAMES), 'carlos@empresa.ec')
+ok('dictated', spokenEmail('ana arroba empresa punto ec', NAMES), 'ana@empresa.ec')
+ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto com', NAMES), 'anamaria@otra.com')
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'
