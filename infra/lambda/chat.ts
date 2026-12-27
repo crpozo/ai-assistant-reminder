@@ -1038,7 +1038,8 @@ export function lastReadBack(reply: string, address: string): string | undefined
   const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   // the part before the @, as written ("ana.maria") or as said ("ana dot maria", "ana punto maria")
   const joint = '\\s+(?:dot|punto|underscore|guion bajo|dash|guion)\\s+'
-  const word = '[\\p{L}0-9._-]+'
+  // ("+" too: "ana+work@x.com" read back must not come out as "work@x.com", another person's address)
+  const word = '[\\p{L}0-9._+-]+'
   const re = new RegExp(`(${word}(?:${joint}${word})*)(?:\\s*@\\s*|\\s+(?:at|arroba)\\s+)${esc}(?!\\p{L})`, 'giu')
   let local: string | undefined
   for (const m of reply.matchAll(re)) local = m[1]

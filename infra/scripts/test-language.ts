@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { usefulNote } from '../lambda/actions'
-import { agrees, asking, emailReminder, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, asking, emailReminder, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -109,6 +109,9 @@ ok('"Mañana", after "ya pasaron"', await other('Mañana.', 'Las 6 de la mañana
   const r = await emailReminder('add_reminder', { title: 'Happy birthday, Genesis!', date: '2026-12-24', time: '13:00', email: 'Genesis' }, 'Sí.', made, 'America/Guayaquil', undefined, true, 'Listo, el recordatorio para Genesis llegará mañana a la una de la tarde.')
   ok('already set: not read back again', r && 'error' in r && /already on her list/.test(r.error), true)
 }
+ok('an address with a plus is read back whole', lastReadBack('For Ana, it goes by email to ana+work@example.com every Monday. Should I set it?', 'ana+work@example.com'), 'ana+work@example.com')
+ok('a plain one', lastReadBack('It goes to gen@example.com. Should I set it?', 'gen@example.com'), 'gen@example.com')
+ok('a corrected one still wins', lastReadBack('It goes to jen at example dot com. Should I set it?', 'gen@example.com'), 'jen@example.com')
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'
