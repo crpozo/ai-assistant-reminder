@@ -207,6 +207,18 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
   return best
 }
 
+const CONTACT = /^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu
+const contactAddresses = (context: string) => [...context.matchAll(CONTACT)].map((m) => m[2].toLowerCase())
+/** The saved contacts a sentence names, by a word of their name said exactly. */
+function contactsNamed(text: string, context: string): string[] {
+  const words = new Set(text.split(/[^\p{L}]+/u).map(letters).filter((w) => w.length >= 3))
+  const out = new Set<string>()
+  for (const [, name, address] of context.matchAll(CONTACT)) {
+    if (name.split(/[^\p{L}]+/u).map(letters).some((n) => n.length >= 3 && words.has(n))) out.add(address.toLowerCase())
+  }
+  return [...out]
+}
+
 /** The domain she dictated: a known one that sounds alike, or a real one (with a mail server), completing a misheard ending. */
 async function domainFrom(after: string, context: string): Promise<string | undefined> {
   const domain = spokenEmail(`x @ ${after.replace(/\b(that|dat)\b/gi, 'dot')}`, context).split('@')[1]
@@ -271,10 +283,19 @@ export async function guessAddress(turns: string[], context = '', replies: strin
   }
   // Not dictating now ("yes, that's the email"): the address she already heard read back
   if (!dictating) {
+    const last = replies[replies.length - 1] ?? ''
+    const asked = /\?/.test(last) ? contactsNamed(last, context) : []
     for (const reply of fresh ? [] : replies.slice(-3).reverse()) {
       const s = segment(reply, true)
       const r = s && (await resolveAddress(s.whole, context))
-      if (r?.sure) return { ...r, heard: latest }
+      if (!r?.sure) continue
+      // An address read back earlier for one contact ("…for Carlos, at carlos@x.com") is not the one for the contact
+      // her yes answers now ("Le enviaría el recordatorio a Ana… ¿Lo confirmo?")
+      const others = contactAddresses(context)
+      if (reply !== last && asked.length === 1 && asked[0] !== r.address && !!r.address && others.includes(r.address)) {
+        return { address: asked[0], sure: true, heard: latest }
+      }
+      return { ...r, heard: latest }
     }
   }
   // Only a name ("para Carlos"): one of the addresses she saved

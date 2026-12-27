@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { spokenEmail, usefulNote } from '../lambda/actions'
-import { resolveAddress } from '../lambda/address'
+import { guessAddress, resolveAddress } from '../lambda/address'
 import { agrees, asking, emailReminder, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -126,6 +126,14 @@ ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto
   ok('the name she said, not a word that sounds like another', (await resolveAddress('Email Luis the agenda: budget review at ten and planning at two.', book)).address, 'luis.perez@empresa.ec')
   ok('a misheard name still finds its contact', (await resolveAddress('un correo para Carlo', book)).address, 'carlos@empresa.ec')
   ok('two names said: not sure which', (await resolveAddress('un correo para Ana y Carlos', book)).sure, false)
+}
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <ana@empresa.ec>\n'
+  const first = 'Listo, el recordatorio para Carlos se enviará por correo mañana a las cuatro. La dirección es carlos@empresa.ec.'
+  const second = 'Le enviaría el recordatorio a Ana por correo mañana a las cuatro de la tarde, con el texto "Enviar el contrato". ¿Lo confirmo?'
+  ok('her yes is for the contact just read back, not the address said before', (await guessAddress(['Recuérdale a Carlos mañana a las 4 enviar el contrato.', 'Sí.', 'Y otro igual para Ana.', 'Sí.'], book, ['¿Lo confirmo?', first, second]))?.address, 'ana@empresa.ec')
+  ok('the same contact: the address read back', (await guessAddress(['Recuérdale a Carlos mañana a las 4 enviar el contrato.', 'Sí.'], book, ['Va a carlos@empresa.ec.', 'Le enviaría el recordatorio a Carlos mañana a las cuatro. ¿Lo confirmo?']))?.address, 'carlos@empresa.ec')
+  ok('no contact named in the question: the address read back', (await guessAddress(['Mándale un correo a Carlos.', 'Sí.'], book, ['Va a carlos@empresa.ec.', '¿Lo envío?']))?.address, 'carlos@empresa.ec')
 }
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
