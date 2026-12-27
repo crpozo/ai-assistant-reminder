@@ -1,14 +1,14 @@
 // Invitations between people who use the app, with no Google on her side: the meeting is put on the guest's own
 // calendar (their Google Calendar when they connected one, their account's events when not) and their phone says
-// who invited them. As with notifications, only people the guest keeps in their own contacts can do this (see
-// senderFor in push.ts): nobody fills a stranger's calendar.
+// who invited them. Anybody with an account can be invited by whoever knows the address they sign in with: the
+// owner's call (reminders are stricter: see contactPush in push.ts).
 // What she sent is kept under her account (INVITE#…), so a meeting she later moves or deletes by voice leaves
 // the guests' calendars too.
 import { randomUUID } from 'node:crypto'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
 import { deleteEvent, hasCalendar, insertEvent } from './google'
-import { accountOf, addressOf, pushNote, senderFor } from './push'
+import { accountOf, nameOf, pushNote } from './push'
 import { instantOf } from './scheduler'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
@@ -20,14 +20,12 @@ const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCa
 export type Reach =
   | { userId: string; name: string } // yes: `name` is how the guest sees the sender
   | 'none' // nobody uses the app with that address
-  | 'unlisted' // they do, but have not added the sender to their contacts
   | 'self'
 export async function reach(sender: string, email: string): Promise<Reach> {
   const userId = await accountOf(email)
   if (!userId) return 'none'
   if (userId === sender) return 'self'
-  const name = await senderFor(userId, sender)
-  return name ? { userId, name } : 'unlisted'
+  return { userId, name: (await nameOf(sender)) || 'Hey Reminders' }
 }
 
 /** A meeting and who it goes to, as add_event had it. */
@@ -153,7 +151,7 @@ export async function sendInvites(sender: string, i: Invite): Promise<{ sent: st
   const failed: string[] = []
   for (const email of guests) {
     try {
-      // Asked again now: they may have taken her off their contacts since she was told they could be invited
+      // Asked again now: their account may be gone since she was told they could be invited
       const guest = await reach(sender, email)
       if (typeof guest === 'string') {
         if (guest !== 'self') failed.push(email)
@@ -252,8 +250,8 @@ export async function invitedTo(sender: string, title: string): Promise<string[]
 }
 
 /**
- * She deleted the meeting (or moved it: `quiet`, the new one is on its way): it leaves the guests' calendars.
- * Whoever still has her in their contacts hears it was cancelled.
+ * She deleted the meeting (or moved it: `quiet`, the new one is on its way): it leaves the guests' calendars,
+ * and their phones say it was cancelled.
  */
 export async function withdrawInvites(sender: string, ids: string[], o: { spanish?: boolean; quiet?: boolean } = {}): Promise<void> {
   if (!ids.length) return
@@ -262,7 +260,7 @@ export async function withdrawInvites(sender: string, ids: string[], o: { spanis
       try {
         if (c.doc) await changeEvents(c.userId, (events) => (events.some((e) => (e as { id?: unknown } | null)?.id === c.doc) ? events.filter((e) => (e as { id?: unknown } | null)?.id !== c.doc) : undefined))
         if (c.google) await deleteEvent(c.userId, c.google)
-        const name = o.quiet ? undefined : await senderFor(c.userId, sender)
+        const name = o.quiet ? undefined : (await nameOf(sender)) || 'Hey Reminders'
         if (name) await pushNote(c.userId, o.spanish ? `${name} canceló` : `Cancelled by ${name}`, s.title)
       } catch (err) {
         console.warn('Invitation not withdrawn', { name: (err as Error).name, message: (err as Error).message })
@@ -271,6 +269,3 @@ export async function withdrawInvites(sender: string, ids: string[], o: { spanis
     await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sender}`, sk: `INVITE#${s.id}` } })).catch(() => {})
   }
 }
-
-/** The address the others must have in their contacts for her invitations to reach them. */
-export const ownAddress = (sender: string) => addressOf(sender).catch(() => '')

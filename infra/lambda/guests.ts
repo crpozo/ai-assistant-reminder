@@ -2,7 +2,7 @@
 // An invitation is an email to somebody else, so it is only sent after she confirms the read-back.
 import { type Action, check, refsIn } from './actions'
 import { resolveAddress, spokenAddress } from './address'
-import { invitedTo, ownAddress, reach, type Reach } from './invites'
+import { invitedTo, reach, type Reach } from './invites'
 
 /** The context says so when she is signed in with Google (see assistantContext.js). */
 export const GOOGLE_ON = /^Google Calendar: connected/m
@@ -61,7 +61,7 @@ export function namedFor(message: string, context: string, title = ''): string[]
 }
 
 /**
- * Guests without Google: whoever uses the app themselves, and keeps her in their contacts, gets the meeting on
+ * Guests without Google: whoever uses the app themselves gets the meeting on
  * their own calendar there (see invites.ts). The others cannot be invited, and she hears why when she asked for it.
  */
 async function viaApp(
@@ -97,13 +97,11 @@ async function viaApp(
     }
   }
   const can = who.filter((w): w is { g: string; address: string; reach: Exclude<Reach, string> } => typeof w.reach === 'object')
-  const cannot = who.filter((w) => (w.reach === 'none' || w.reach === 'unlisted') && askedFor(w.g, said))
-  const own = cannot.some((w) => w.reach === 'unlisted') ? await ownAddress(userId) : ''
+  const cannot = who.filter((w) => w.reach === 'none' && askedFor(w.g, said))
   const why = cannot
-    .map((w) =>
-      w.reach === 'none'
-        ? `${w.g} was NOT invited: nobody uses the Hey Reminders app with the address "${spokenAddress(w.address as string, spanish)}", and her Google Calendar is not connected, so there is no way to invite them yet. ${w.g} has to create an account in the Hey Reminders app with that address first (or she can connect her Google Calendar in Account).`
-        : `${w.g} was NOT invited: ${w.g} uses Hey Reminders but has not added her to their contacts in the app, and the app only puts meetings on the calendar of people who did. ${w.g} has to add her in Contacts${own ? ` with her address, "${spokenAddress(own, spanish)}",` : ''} first.`
+    .map(
+      (w) =>
+        `${w.g} was NOT invited: nobody uses the Hey Reminders app with the address "${spokenAddress(w.address as string, spanish)}", and her Google Calendar is not connected, so there is no way to invite them yet. ${w.g} has to create an account in the Hey Reminders app with that address first (or she can connect her Google Calendar in Account).`
     )
     .join(' ')
   const tell = why ? ` ${why} Tell her that in one or two short sentences, as it is said here, without asking her anything about it.` : ''

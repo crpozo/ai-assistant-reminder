@@ -151,7 +151,7 @@ async function main() {
   }
   await person('carlos', 'Carlos Pozo', ['Rene <rene@example.com>', 'Sam <sam@example.com>', 'Nora <nora@example.com>', 'Gina <gina@example.com>', 'Lia <lia@example.com>', 'Maria <maria@example.com>'])
   await person('rene', 'Rene', ['Carlos <carlos@example.com>'])
-  await person('sam', 'Sam', ['Somebody <else@example.com>']) // uses the app, has not added Carlos
+  await person('sam', 'Sam', ['Somebody <else@example.com>']) // uses the app, does not have Carlos in their contacts
   await person('gina', 'Gina', ['Carlos <carlos@example.com>'], { google: true })
   await person('lia', 'Lia', ['Carlos <carlos@example.com>'])
   // (Lia only ever saved her contacts: her document has no events yet)
@@ -258,7 +258,7 @@ async function main() {
   ok('no account: saved for her only, and she hears why', r.event?.title === 'AI News' && !r.event.guests && !r.event.inApp && /Nora was NOT invited: nobody uses the Hey Reminders app with the address/.test(toolSaid) && /has to create an account/.test(toolSaid), { toolSaid, event: r.event })
   ok('no account: nothing is sent anywhere', got.length === 0 && mails === 0 && sentBy('carlos').length === 0)
   r = await ask(add({ guests: ['Sam'] }), 'Invita a Sam a AI News mañana a las 9')
-  ok('uses the app but has not added her: saved for her only, told what they must do', r.event && !r.event.inApp && /Sam uses Hey Reminders but has not added her to their contacts/.test(toolSaid) && /carlos (arroba|at) example/.test(toolSaid) && eventsOf('sam').length === 1 && got.length === 0, toolSaid)
+  ok('uses the app and does not have her in their contacts: invited all the same', r.event?.guests?.join() === 'sam@example.com' && /Sam is invited/.test(toolSaid) && !/NOT invited|contacts/.test(toolSaid) && eventsOf('sam').length === 2 && got.length === 1 && got[0].token === phone('sam') && got[0].body.aps.alert.title === 'Invitation from Carlos Pozo', { toolSaid, got })
   r = await ask(add({ guests: ['Nora'] }), 'Reunión con Nora mañana a las 9')
   ok('a meeting with somebody without an account, not asked to invite: just saved', r.event && !/NOT invited/.test(toolSaid), toolSaid)
   r = await ask(add({ guests: ['Pedro'] }), 'Un evento para Pedro mañana a las 9, AI News')
@@ -312,15 +312,15 @@ async function main() {
   r = await ask([{ name: 'delete_item', input: { ref: 'e1' } }], 'Delete AI News', { context: listed })
   ok('deleted: it leaves their Google Calendar', gcal.length === 0 && got[0]?.body.aps.alert.title === 'Cancelled by Carlos Pozo', { gcal, got })
 
-  console.log('Only people who keep her in their contacts')
+  console.log('Whether or not they keep her in their contacts')
   reset()
   await ask(add({ guests: ['René'] }), FOR_RENE)
   const d = docOf('rene')
   table.set('USER#rene|DATA', { ...table.get('USER#rene|DATA'), data: JSON.stringify({ ...d, names: [] }) })
   r = await ask(add({ guests: ['René'], title: 'Budget' }), 'Un evento para René mañana a las 9, Budget')
-  ok('they took her off their contacts: no longer invited', r.event && !r.event.inApp && /has not added her/.test(toolSaid) && eventsOf('rene').length === 2 && got.length === 0, toolSaid)
+  ok('they took her off their contacts: still invited', r.event?.inApp && eventsOf('rene').length === 3 && got.length === 1, toolSaid)
   r = await ask([{ name: 'delete_item', input: { ref: 'e1' } }], 'Borra AI News', { context: listed })
-  ok('...but what she had put there still goes when she deletes it, without a word', eventsOf('rene').length === 1 && got.length === 0, eventsOf('rene'))
+  ok('...and what she deletes goes from theirs, and they hear it', eventsOf('rene').length === 2 && eventsOf('rene').some((e: any) => /^Budget/.test(e.title)) && got.length === 1 && got[0].body.aps.alert.title === 'Cancelled by Carlos Pozo', { events: eventsOf('rene'), got })
 
   console.log('The meeting as they keep it')
   const e = eventFor({ title: 'Trip', date: '2027-03-14', allDay: true, guests: [], tz: 'America/Guayaquil' }, 'Ana', 'inv-1')

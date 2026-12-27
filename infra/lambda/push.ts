@@ -341,8 +341,11 @@ async function notify(userId: string, alert: Alert): Promise<boolean> {
 /** Something a contact of theirs did (invited them, cancelled): said on their phones. False when they have none that can be reached. */
 export const pushNote = (userId: string, title: string, body: string): Promise<boolean> => notify(userId, { title: title.slice(0, 100), body: body.slice(0, 300) }).catch(() => false)
 
-/** The address an account signs in with (what the others must keep in their contacts to hear from it). */
-export const addressOf = async (userId: string) => String((await get(`USER#${userId}`, 'GOOGLE'))?.email ?? '').toLowerCase()
+/** How an account is called to the others: the name it signed in with, or its address. */
+export async function nameOf(userId: string): Promise<string> {
+  const who = await get(`USER#${userId}`, 'GOOGLE')
+  return String(who?.name || who?.email || '').slice(0, 60)
+}
 
 /** A reminder's time has come: on the phone of `userId`. False when it did not get there (it goes by email then). */
 export async function pushReminder(r: { userId: string; from?: string; title: string; note?: string }): Promise<boolean> {
