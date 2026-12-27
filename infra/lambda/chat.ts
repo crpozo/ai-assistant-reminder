@@ -85,6 +85,8 @@ Reminders can repeat: "todos los días a las siete", "every day at 7" is add_rem
 "cada lunes", "every Monday" is weekly; "el 5 de cada mes", "every month" is monthly; "cada año", "every year" is yearly. date is the first day it comes. Never say you can't repeat a reminder, and never ask for a day when she said how often.
 When she asks to change or delete "the reminder" ("cambia el recordatorio a las 8", "delete the reminder") without saying which, and her list has
 more than one, ask which one in one short question instead of picking one. Right after you saved or talked about one, she means that one: do it.
+While a reminder for somebody else waits for her yes and she asks about it instead ("¿a qué correo va?", "what address is that?"), answer
+and ask for her yes again in that same reply.
 It repeats only when she says how often in words like those. Something that sounds like a habit but is asked for at one time ("recuérdame a las 6 tomar la pastilla",
 "remind me at 6 AM to take my pill", "recuérdame mañana ir al gimnasio") is one reminder, with no repeat.
 Confirm it saying how often ("Listo, te lo recuerdo todos los días a las siete de la mañana."). Deleting it stops all of them.
@@ -386,7 +388,9 @@ async function askModel(
         if (action) {
           // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
           const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
-          fixHalfDay(action, message, context, moved)
+          // (her message completes the one before it, which Pamina answered with a question: the day she named there counts)
+          fixHalfDay(action, message, context, moved, asking(replies[replies.length - 1] ?? '') !== '' ? (said[said.length - 1] ?? '') : '')
+          fixTwelve(action, message)
           fixPast(action, context, message)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
           const gone = [...actions, ...calls.map((c) => ({ name: c.name, input: c.input }))]
@@ -576,7 +580,28 @@ export function fixTomorrow(action: Action, message: string, context?: string): 
   input.date = next.toISOString().slice(0, 10)
 }
 
-export function fixHalfDay(action: Action, message: string, context?: string, moved = false): void {
+// "12 AM", "medianoche" is the start of the day and "12 PM", "noon" its middle: the model now and then saves one as the other
+const MIDNIGHT = /(?<![\p{L}\d:])12(?::00)? ?a\.? ?m\b|(?<!\p{L})(midnight|medianoche|(doce|12) de la (noche|madrugada))(?!\p{L})/iu
+const NOON = /(?<![\p{L}\d:])12(?::00)? ?p\.? ?m\b|(?<!\p{L})(noon|midday|mediod[ií]a|(doce|12) del? (d[ií]a|mediod[ií]a))(?!\p{L})/iu
+export function fixTwelve(action: Action, message: string): void {
+  if (action.name !== 'add_event' && action.name !== 'add_reminder') return
+  const midnight = MIDNIGHT.test(message)
+  if (midnight === NOON.test(message)) return // neither, or both: the model's pick stands
+  const input = action.input as { time?: string; start?: string | null; end?: string | null }
+  const key = action.name === 'add_reminder' ? 'time' : 'start'
+  const [from, to] = midnight ? ['12', '00'] : ['00', '12']
+  const time = input[key]
+  if (typeof time !== 'string' || !time.startsWith(`${from}:`)) return
+  input[key] = `${to}${time.slice(2)}`
+  // (an event keeps its length)
+  if (action.name === 'add_event' && typeof input.end === 'string' && /^\d{2}:\d{2}$/.test(input.end)) {
+    const h = Number(input.end.slice(0, 2)) + (midnight ? -12 : 12)
+    if (h >= 0 && h < 24) input.end = `${String(h).padStart(2, '0')}${input.end.slice(2)}`
+  }
+}
+
+// (earlier: what she said just before, when this message only completes it: "Recuérdame mañana" … "a las nueve llamar al contador")
+export function fixHalfDay(action: Action, message: string, context?: string, moved = false, earlier = ''): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
   if (HALF_DAY.test(message)) return
   const hours = [...message.matchAll(SAID_HOUR)].map((m) => {
@@ -620,7 +645,8 @@ export function fixHalfDay(action: Action, message: string, context?: string, mo
     return
   }
   // No day named and the model went for tomorrow morning while this evening is still ahead: she means tonight
-  const named = MONTH_DAY.test(message) || WEEKDAYS.some(([re]) => re.test(message)) || OTHER_DAYS.some(([re]) => re.test(message))
+  const whole = `${earlier} ${message}`
+  const named = MONTH_DAY.test(whole) || WEEKDAYS.some(([re]) => re.test(whole)) || OTHER_DAYS.some(([re]) => re.test(whole))
   if (now && !named && !moved && !early && h < 12 && am <= now[2] && pm > now[2]) {
     const next = new Date(`${now[1]}T12:00:00Z`)
     next.setUTCDate(next.getUTCDate() + 1)
@@ -1140,7 +1166,8 @@ export async function emailReminder(
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
-    fixHalfDay(action, message, context)
+    fixHalfDay(action, message, context, false, asking(lastReply) !== '' ? recent : '')
+    fixTwelve(action, message)
     fixPast(action, context, message)
     Object.assign(i, { date: action.input.date, time: action.input.time })
   }

@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, resolveAddress } from '../lambda/address'
-import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -150,6 +150,26 @@ ok('"más" that is no plus sign', lastReadBack('Una vez más: va a ana arroba ex
   ok('a dictated one that is no contact: what she heard', heardInstead('Va a anita arroba nueva punto com. ¿Lo confirmo?', 'ana@nueva.com', book), 'anita@nueva.com')
   ok('her yes to a read-back: the address she heard', heardInstead('Va a rene@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book, true), 'rene@empresa.ec')
   ok('the same one: nothing to change', heardInstead('Va a carlos@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book), undefined)
+}
+console.log('Hours the model gets wrong')
+{
+  const at = (message: string, input: Record<string, unknown>, earlier = '', name = 'add_reminder') => {
+    const action = { name, input: { ...input } } as never
+    fixHalfDay(action, message, 'Now: Sunday (2026-12-27 10:05)', false, earlier)
+    fixTwelve(action, message)
+    const i = (action as { input: Record<string, string> }).input
+    return [i.date, i.time ?? i.start, i.end].filter(Boolean).join(' ')
+  }
+  ok('the day she named in the message before counts', at('a las nueve llamar al contador', { date: '2026-12-28', time: '09:00' }, 'Recuérdame mañana'), '2026-12-28 09:00')
+  ok('no day anywhere: tonight', at('a las nueve llamar al contador', { date: '2026-12-28', time: '09:00' }), '2026-12-27 21:00')
+  ok('12 AM is midnight', at('Remind me at 12 AM tomorrow to check the server.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 00:00')
+  ok('12 a.m.', at('at 12 a.m. tomorrow', { date: '2026-12-28', time: '12:00' }), '2026-12-28 00:00')
+  ok('12 PM is noon', at('Remind me at 12 PM tomorrow to eat.', { date: '2026-12-28', time: '00:00' }), '2026-12-28 12:00')
+  ok('medianoche', at('Recuérdame mañana a medianoche apagar el horno.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 00:00')
+  ok('mediodía stays', at('Recuérdame mañana al mediodía comer.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 12:00')
+  ok('12:30 PM stays', at('Remind me at 12:30 PM tomorrow', { date: '2026-12-28', time: '12:30' }), '2026-12-28 12:30')
+  ok('a noon event keeps its length', at('Schedule lunch at 12 PM tomorrow', { date: '2026-12-28', start: '00:00', end: '01:00' }, '', 'add_event'), '2026-12-28 12:00 13:00')
+  ok('just twelve: as the model had it', at('Recuérdame mañana a las 12 comer.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 12:00')
 }
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
