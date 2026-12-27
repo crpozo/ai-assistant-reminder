@@ -200,9 +200,12 @@ function segment(text: string, spoken = false): { user?: string; after: string; 
     const tail = (end && (stop < 0 || end <= stop) ? words.slice(0, end) : stop > 0 ? words.slice(0, stop) : words.slice(0, 7)).join(' ')
     if (!/[a-z]{3}/i.test(tail) || /^\d/.test(tail)) continue
     if (WEAK.test(m[0]) && !DOTTED.test(tail)) continue
-    const before = text.slice(0, m.index).trim().split(/\s+/).pop() ?? ''
+    const lead = text.slice(0, m.index).trim()
+    const before = lead.split(/\s+/).pop() ?? ''
     const user = letters(before)
-    best = { user: user.length >= 2 && !NOT_USER.test(user) ? user : undefined, after: tail, whole: `${before} @ ${tail}` } // the last one wins
+    // Said aloud by Pamina, the part before the @ can be several words ("luis punto perez arroba…"): all of it is the address
+    const chain = spoken ? (lead.match(/(?:[\p{L}0-9+_-]+\s+(?:punto|dot|guion bajo|underscore|guion|dash)\s+)+[\p{L}0-9+._-]+$/iu)?.[0] ?? before) : before
+    best = { user: user.length >= 2 && !NOT_USER.test(user) ? user : undefined, after: tail, whole: `${chain} @ ${tail}` } // the last one wins
   }
   return best
 }

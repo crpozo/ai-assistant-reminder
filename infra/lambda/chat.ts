@@ -388,8 +388,8 @@ async function askModel(
         if (action) {
           // Moving something ("move the sales meeting to eleven"): it stays on its day, so "eleven" is not tonight
           const moved = [...actions, ...calls].some((x) => x.name === 'delete_item')
-          // (her message completes the one before it, which Pamina answered with a question: the day she named there counts)
-          fixHalfDay(action, message, context, moved, asking(replies[replies.length - 1] ?? '') !== '' ? (said[said.length - 1] ?? '') : '')
+          // (her message may complete the one before it, when that one got nothing done: the day she named there counts)
+          fixHalfDay(action, message, context, moved, DONE.test(replies[replies.length - 1] ?? '') ? '' : (said[said.length - 1] ?? ''))
           fixTwelve(action, message)
           fixPast(action, context, message)
           // "No, mejor a las cinco" added again without deleting the one at three: the old one goes
@@ -1137,6 +1137,8 @@ export async function emailReminder(
 ): Promise<{ input: Record<string, unknown> } | { error: string } | undefined> {
   const i = { ...((raw ?? {}) as Record<string, unknown>) }
   if (name !== 'add_reminder') return undefined
+  // (a saved address with a plus sign, said aloud in her last reply, is read as that address)
+  lastReply = plusWritten(lastReply, knownAddresses(context))
   // Her own address, saved once (there is no sign-in email)
   const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
   // "Mándame un recordatorio por correo", "email me…": to herself, whatever the model wrote in email
@@ -1144,6 +1146,9 @@ export async function emailReminder(
     TO_SELF.test(recent) || (typeof i.email === 'string' && /^(me|myself|my email|mine|mi correo|m[ií]|yo|a m[ií]|her|herself|own|self)$/i.test(i.email.trim()))
   const named = typeof i.email === 'string' && i.email.trim() ? i.email.trim() : ''
   if (!named && !(toSelf && BY_MAIL.test(recent))) return undefined // a reminder in the app only
+  // "Remind Ana and me": the model wrote "me" for her own copy, but she asked for no email and has no address saved.
+  // Hers is a reminder in the app: she is not asked for an address.
+  if (!own && !BY_MAIL.test(recent) && !TO_SELF.test(recent) && /^(me|myself|my email|mine|mi correo|m[ií]|yo|a m[ií]|her|herself|own|self)$/i.test(named)) return undefined
   // Someone she named or dictated comes first ("recuérdame por correo para Carlos"); otherwise her own address
   let found: Resolved = { sure: false, heard: named }
   try {
@@ -1166,7 +1171,7 @@ export async function emailReminder(
   if (typeof i.date === 'string' && typeof i.time === 'string') {
     const action: Action = { name, input: { ...i } }
     fixWeekday(action, message, context)
-    fixHalfDay(action, message, context, false, asking(lastReply) !== '' ? recent : '')
+    fixHalfDay(action, message, context, false, DONE.test(lastReply) ? '' : recent)
     fixTwelve(action, message)
     fixPast(action, context, message)
     Object.assign(i, { date: action.input.date, time: action.input.time })

@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { spokenEmail, usefulNote } from '../lambda/actions'
-import { guessAddress, resolveAddress } from '../lambda/address'
+import { guessAddress, plusWritten, resolveAddress } from '../lambda/address'
 import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -150,6 +150,15 @@ ok('"más" that is no plus sign', lastReadBack('Una vez más: va a ana arroba ex
   ok('a dictated one that is no contact: what she heard', heardInstead('Va a anita arroba nueva punto com. ¿Lo confirmo?', 'ana@nueva.com', book), 'anita@nueva.com')
   ok('her yes to a read-back: the address she heard', heardInstead('Va a rene@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book, true), 'rene@empresa.ec')
   ok('the same one: nothing to change', heardInstead('Va a carlos@empresa.ec. ¿Lo confirmo?', 'carlos@empresa.ec', book), undefined)
+}
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Luis Pérez <luis.perez@empresa.ec>\n- Ana <ana+work@empresa.ec>\n'
+  const asked = 'Le envío a Luis Pérez un recordatorio mañana a las 9. ¿Lo confirmo?'
+  const spoken = 'Va a luis punto perez arroba empresa punto ec. ¿Lo confirmo?'
+  ok('an address with a dot, said aloud, is the whole address', (await guessAddress(['Recuérdale a Luis mañana a las 9 la entrega.', '¿A qué correo va?', 'Sí.'], book, [asked, spoken]))?.address, 'luis.perez@empresa.ec')
+  ok('and her yes to it is for the whole address', heardInstead(spoken, 'perez@empresa.ec', book, true), 'luis.perez@empresa.ec')
+  const plus = plusWritten('Va a ana más work arroba empresa punto ec. ¿Lo confirmo?', ['ana+work@empresa.ec'])
+  ok('with a plus said aloud, whatever the model made of it', heardInstead(plus, 'work@empresa.ec', book, true), 'ana+work@empresa.ec')
 }
 console.log('Hours the model gets wrong')
 {
