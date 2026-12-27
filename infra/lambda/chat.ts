@@ -296,7 +296,7 @@ async function askModel(
   // A question ("¿Qué tengo el lunes?") changes nothing, so its answer is never a false claim
   const asked = /\?\s*$/.test(message.trim())
   // "Perfect.", "Me escuchas.", "Thanks": she asks for nothing, so a reply that mentions what is already done is no false claim
-  const idle = smallTalk(message, replies[replies.length - 1])
+  const idle = nothingAsked(message, replies[replies.length - 1])
 
   for (let round = 0; round < 3; round++) {
     const res = await converse(modelId, system, messages)
@@ -706,7 +706,25 @@ const SMALL_TALK =
   /^(?:[\s,.!?¿¡]*(?:perfect[oa]?|great|genial|excelente|excellent|awesome|cool|nice|good|bien|muy bien|thanks|thank you|muchas gracias|gracias|okay|ok|vale|listo|entendido|got it|de acuerdo|all right|alright|hola|hello|hi|hey|oye|buenos d[ií]as|buenas tardes|buenas noches|buenas|good morning|good afternoon|good evening|pamina|me escuchas|me oyes|can you hear me|do you hear me|are you there|est[aá]s ah[ií]))+[\s,.!?¿¡]*$/iu
 /** `lastReply`: what Pamina said just before. After a question or a request to confirm, "ok" is an answer, not small talk. */
 export function smallTalk(message: string, lastReply = ''): boolean {
-  return SMALL_TALK.test(message) && !/\?|confirm/i.test(lastReply)
+  // (a reply she cut short, kept ending in "…", may have been asking: her "perfecto" then is an answer too)
+  return SMALL_TALK.test(message) && !/\?|confirm|…\s*$/i.test(lastReply)
+}
+// Pamina's last reply said it was done
+const DONE = /^\P{L}*(listo|hecho|done|ya (est[aá]|qued[oó])|all set)(?!\p{L})/iu
+// "No, mejor no lo mandes", "No, gracias", "Never mind": she drops what was only proposed (not "borra", "cancel": those name something saved)
+const DROPS = /(?<!\p{L})(no (l[oae]s? |se l[oa] )?(mandes|env[ií]es|hagas|pongas|guardes|programes|crees|confirmes|agregues)|d[eé]jalo|olv[ií]dalo|never ?mind|forget it|don't (send|set|do|add|schedule|save)|no,? (gracias|thanks|thank you))(?!\p{L})/iu
+const SAVED_ONE = /(?<!\p{L})(b[oó]rr\p{L}*|elim[ií]n\p{L}*|canc[eé]l\p{L}*|delet\p{L}*|remov\p{L}*|qu[ií]t\p{L}*)(?!\p{L})/iu
+/**
+ * She asks for nothing to be changed, so a reply that mentions what is done (or dropped) is no false claim:
+ * small talk, a "sí" or "perfecto" after Pamina said it was done, or a "no" to what Pamina only proposed.
+ */
+export function nothingAsked(message: string, lastReply = ''): boolean {
+  if (smallTalk(message, lastReply)) return true
+  const cut = /…\s*$/.test(lastReply)
+  if (agrees(message) && !cut && !/\?\s*$/.test(lastReply) && (DONE.test(lastReply) || CLAIMED.test(lastReply) || PROMISED.test(lastReply))) return true
+  const proposed = cut || OFFERED.test(lastReply)
+  const short = message.trim().split(/\s+/).length
+  return proposed && /^\P{L}*no(?!\p{L})/iu.test(message) && (short <= 2 || DROPS.test(message)) && !CHANGING.test(message) && !SAVED_ONE.test(message) && saidTimes(message).length === 0
 }
 
 const ALREADY =

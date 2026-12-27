@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { usefulNote } from '../lambda/actions'
-import { agrees, emailReminder, fixPast, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
+import { agrees, emailReminder, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -91,6 +91,23 @@ ok('cut short, and she says something else', await other('Wait a moment', 'It is
 ok('cut short, and she says no', await other('No, not that', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
 ok('cut before it said who', await other('Yes', 'It…'), 'reads it back')
 ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
+console.log('She asks for nothing')
+const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
+const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'
+const CUT_ES = 'Le enviaré a Carlos un recordatorio por correo mañana a…'
+ok('"Sí" after it was done', nothingAsked('Sí.', DONE_ES), true)
+ok('"Perfecto, gracias" after it was done', nothingAsked('Perfecto, gracias.', DONE_ES), true)
+ok('"Sí" to the question is an answer', nothingAsked('Sí.', ASK_ES), false)
+ok('"Perfecto" that cut the reading is an answer', nothingAsked('Perfecto.', CUT_ES), false)
+ok('"Sí, y otro para Ana" after it was done', nothingAsked('Sí, y pon otro para Ana el martes a las tres.', DONE_ES), false)
+ok('"No, mejor no lo mandes" to the question', nothingAsked('No, mejor no lo mandes.', ASK_ES), false) // "mejor": it may be a change; the model decides
+ok('"No, no lo mandes" to the question', nothingAsked('No, no lo mandes.', ASK_ES), true)
+ok('"No, espera, no lo mandes" that cut the reading', nothingAsked('No, espera, no lo mandes.', CUT_ES), true)
+ok('"No." to the question', nothingAsked('No.', ASK_ES), true)
+ok('"Never mind" to the question', nothingAsked('No, never mind.', 'It goes to Carlos tomorrow at 4 PM. Should I set it?'), true)
+ok('"No, a las cinco" is a change', nothingAsked('No, a las cinco.', ASK_ES), false)
+ok('"No, bórralo" names something saved', nothingAsked('No, bórralo.', ASK_ES), false)
+ok('"No lo mandes" about something saved', nothingAsked('No, no lo mandes.', DONE_ES), false)
 console.log('Voice for a title')
 ok('Call René', isSpanish('Call René', 1), false)
 ok('Llamar a René', isSpanish('Llamar a René', 1), true)
