@@ -1,6 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { spokenEmail, usefulNote } from '../lambda/actions'
+import { resolveAddress } from '../lambda/address'
 import { agrees, asking, emailReminder, lastReadBack, fixPast, nothingAsked, hourPassed, languageHint, languageOf, rightName } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -120,6 +121,12 @@ ok('whole line, not a saved one', spokenEmail('Ana María <ana.maria@otra.com>',
 ok('just the address', spokenEmail('carlos@empresa.ec', NAMES), 'carlos@empresa.ec')
 ok('dictated', spokenEmail('ana arroba empresa punto ec', NAMES), 'ana@empresa.ec')
 ok('dictated, two words before the at', spokenEmail('ana maria arroba otra punto com', NAMES), 'anamaria@otra.com')
+{
+  const book = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <ana@empresa.ec>\n- Luis Pérez <luis.perez@empresa.ec>\n'
+  ok('the name she said, not a word that sounds like another', (await resolveAddress('Email Luis the agenda: budget review at ten and planning at two.', book)).address, 'luis.perez@empresa.ec')
+  ok('a misheard name still finds its contact', (await resolveAddress('un correo para Carlo', book)).address, 'carlos@empresa.ec')
+  ok('two names said: not sure which', (await resolveAddress('un correo para Ana y Carlos', book)).sure, false)
+}
 console.log('She asks for nothing')
 const DONE_ES = 'Listo, Carlos recibirá por correo el recordatorio mañana a las seis de la tarde.'
 const ASK_ES = 'Le enviaré a Carlos un recordatorio mañana a las cuatro de la tarde. ¿Lo confirmo?'

@@ -93,7 +93,10 @@ export async function resolveAddress(raw: string, context = ''): Promise<Resolve
   const rest = heard.replace(/^[\s¿¡]*(?:(?:hola|hi|hey|oye|ok|okay)[\s,]+)?pamina(?!\p{L})[\s,.:;!?]*/iu, '')
   const said = rest.trim() ? rest : heard // just "Pamina" is the contact's name
   const words = [said === heard ? userPart : '', ...said.split(/[\s@]+/)].map(letters).filter((w) => w.length >= 3)
-  let byName = known.filter((k) => k.names.some((n) => words.some((w) => near(w, n))))
+  // A name she said exactly wins over one that only sounds alike ("…for Luis: budget at ten and planning at two":
+  // that "and" is not Ana)
+  let byName = known.filter((k) => k.names.some((n) => words.includes(n)))
+  if (!byName.length) byName = known.filter((k) => k.names.some((n) => words.some((w) => near(w, n))))
   // Her own address is never "Carlos" when a contact is called that (hers is carlos@…, the contact is Carlos <…>)
   const own = context.match(/^Her own email[^:]*: (\S+@\S+)$/m)?.[1]
   if (byName.length > 1 && byName.some((k) => k.address !== own)) byName = byName.filter((k) => k.address !== own)
