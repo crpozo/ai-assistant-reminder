@@ -4,7 +4,8 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { cancelReminderEmail, googleFetch } from './api.js'
 import { addMonths, formatDay, formatTime, fromInputs, isRepeat, nextRepeat, startOfDay, toDateInput, toTimeInput } from './date.js'
-import useGoogle, { addGoogleEvent, askSignIn, ASK_AGAIN_KEY, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent, signOutOfGoogle } from './google.js'
+import useGoogle, { addGoogleEvent, askSignIn, ASK_AGAIN_KEY, dropEvent, forget, googleNow, refreshEvents, removeGoogleEvent, signOutOfGoogle, updateGoogleEvent } from './google.js'
+import { changedEvent } from './editEvent.js'
 import { unregisterPush } from './push.js'
 import { AI_KEY } from './aiConsent.js'
 import { onWeb, startOver } from './signInPage.js'
@@ -439,6 +440,11 @@ export default function useUserData(email) {
     (e) => change((d) => ({ ...d, events: [...d.events, { id: newId(), allDay: false, ...e }].sort(byStart) })),
     [change]
   )
+  /** `shown`: the event as it was on screen (one day of it, when it repeats: all of them change). */
+  const updateEvent = useCallback(
+    (shown, next) => change((d) => ({ ...d, events: d.events.map((e) => (e.id === String(shown.id).split('@')[0] ? changedEvent(e, shown, next) : e)).sort(byStart) })),
+    [change]
+  )
   // (one that repeats goes whole: see eachTime)
   const removeEvent = useCallback((id) => change((d) => ({ ...d, events: d.events.filter((e) => e.id !== String(id).split('@')[0]) })), [change])
   /** Past reminders off her list. What they left on her Google Calendar stays there. */
@@ -475,12 +481,13 @@ export default function useUserData(email) {
     ? {
         events: google.events,
         addEvent: addGoogleEvent,
+        updateEvent: updateGoogleEvent,
         removeEvent: removeGoogleEvent,
         dropEvent,
         refreshEvents,
         myEmail: data.myEmail || google.profile.email,
       }
-    : { events: eachTime(data.events), addEvent, removeEvent, myEmail: data.myEmail || google.profile?.email || '' }
+    : { events: eachTime(data.events), addEvent, updateEvent, removeEvent, myEmail: data.myEmail || google.profile?.email || '' }
 
   return {
     ...data,

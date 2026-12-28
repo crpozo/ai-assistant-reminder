@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, namedWithPlus, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
-import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, sameTask, settled } from '../lambda/chat'
+import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, sameTask, settled, yesToNothing } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -93,6 +93,19 @@ ok('cut short, and she says something else', await other('Wait a moment', 'It is
 ok('cut short, and she says no', await other('No, not that', 'It is for Genesis, at gen@example.com, with the…'), 'reads it back')
 ok('cut before it said who', await other('Yes', 'It…'), 'reads it back')
 ok('tomorrow, after the question', await other('Tomorrow is fine', '1 PM has already passed today. Send it tomorrow at 1 PM, or at another time today?'), YES_ERROR)
+console.log('A yes that answers nothing (an email already sent is not drafted again)')
+for (const [said, last, nothing] of [
+  ['Sí.', 'Listo, el correo para Ana va en camino.', true],
+  ['Yes, thanks.', 'Your email to Ana is on its way.', true],
+  ['Sí.', 'El correo va en camino. ¿Necesitas algo más por ahora?', true],
+  ['Ok', 'Listo, va en ca…', true],
+  ['Sí.', '¿Quieres que le escriba un correo a Ana?', false],
+  ['Sí.', 'El correo para Ana va en camino. ¿Preparo otro para Juan?', false],
+  ['Sí.', '¿Quieres que le escriba a…', false],
+  ['Sí, a Juan.', 'Listo, el correo para Ana va en camino.', false],
+  ['Sí, y escríbele otro a Juan.', 'Listo, el correo para Ana va en camino.', false],
+  ['Siete', 'Listo.', false],
+] as const) ok(`"${said}" after "${last}"`, yesToNothing(said, last), nothing)
 console.log('The question is not the last thing said')
 const HINT_ES = 'Listo, te lo recuerdo mañana a la una. Para Genesis, el recordatorio dirá "Happy birthday, Genesis!" y saldrá por correo mañana a la una de la tarde, una sola vez. ¿Lo confirmo? Si conectas tu Google Calendar, también lo pongo ahí.'
 ok('a question before the Google Calendar hint', asking(HINT_ES).endsWith('¿Lo confirmo?'), true)

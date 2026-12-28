@@ -40,7 +40,7 @@ export default function Dashboard({ user }) {
       )}
 
       {/* Calendar */}
-      <CalendarCard events={events} sources={calendarCategories} onAdd={data.addEvent} onDelete={data.removeEvent} />
+      <CalendarCard events={events} reminders={data.reminders} sources={calendarCategories} onAdd={data.addEvent} onUpdate={data.updateEvent} onDelete={data.removeEvent} />
 
       {/* Contacts: people she sends reminders to, under the calendar, open (she can hide it) */}
       <ContactList names={data.names} onAdd={data.addName} onRemove={data.removeName} />

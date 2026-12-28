@@ -1,8 +1,9 @@
 import { formatLongDate, formatRelative, formatTime, repeatLabel, toDateInput } from '../../lib/date.js'
+import { ghostBtn } from '../forms.js'
 import { MapPinIcon } from '../Icons.jsx'
 import { SOURCE_STYLES } from './sourceStyles.js'
 
-export default function EventDetail({ event, source, now, isNext, empty, onDelete }) {
+export default function EventDetail({ event, source, now, isNext, empty, reminder, onEdit, onDelete }) {
   if (!event) {
     return (
       <p className="py-6 text-center text-[15px] text-tone-500">
@@ -51,7 +52,14 @@ export default function EventDetail({ event, source, now, isNext, empty, onDelet
         )}
       </ul>
 
-      <div className="mt-5">
+      {reminder && <p className="mt-4 text-sm text-tone-400">This is a reminder. To change it, ask Pamina.</p>}
+
+      <div className="mt-5 flex flex-wrap gap-2">
+        {!reminder && (
+          <button type="button" onClick={onEdit} className={ghostBtn}>
+            Edit
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onDelete(event.id)}

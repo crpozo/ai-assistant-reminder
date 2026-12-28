@@ -7,6 +7,7 @@ import EventDetail from './EventDetail.jsx'
 import SourceList from './SourceList.jsx'
 import AddEventForm from './AddEventForm.jsx'
 import useClock from '../../lib/useClock.js'
+import { isReminderCopy } from '../../lib/editEvent.js'
 import {
   addDays,
   addMonths,
@@ -24,13 +25,13 @@ const VIEWS = ['Day', 'Week', 'Month']
 const navBtn =
   'flex h-8 w-8 items-center justify-center rounded-lg border border-fg/10 bg-fg/[0.03] text-tone-300 transition-ui hover:border-cyan-400/50 hover:text-fg'
 
-export default function CalendarCard({ events, sources, onAdd, onDelete }) {
+export default function CalendarCard({ events, reminders, sources, onAdd, onUpdate, onDelete }) {
   const now = useClock()
   const [view, setView] = useState('Month') // the month shows every event at a glance, with nothing to scroll
   const [cursor, setCursor] = useState(() => startOfDay(new Date()))
   const [visible, setVisible] = useState(() => new Set(sources.map((s) => s.id)))
   const [selectedId, setSelectedId] = useState(null)
-  const [adding, setAdding] = useState(false)
+  const [form, setForm] = useState(null) // open on an event to change it, on {} for a new one
 
   // Only sources the user has switched on, keyed by id
   const activeSources = useMemo(
@@ -95,7 +96,7 @@ export default function CalendarCard({ events, sources, onAdd, onDelete }) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setAdding(true)}
+            onClick={() => setForm({})}
             className="flex h-8 items-center gap-1.5 rounded-lg bg-cyan-400 px-3 text-sm font-semibold text-ink-950 shadow-[0_0_20px_rgba(34,211,238,0.3)] hover:brightness-110"
           >
             <PlusIcon width={14} height={14} />
@@ -163,16 +164,18 @@ export default function CalendarCard({ events, sources, onAdd, onDelete }) {
 
         <aside className="grid gap-6 md:grid-cols-2 xl:grid-cols-1 xl:content-start">
           <div className="rounded-xl border border-fg/[0.06] bg-sunken p-4">
-            {adding ? (
+            {form ? (
               <AddEventForm
+                key={form.id}
                 day={newDay}
+                event={form.id ? form : undefined}
                 sources={sources}
-                onAdd={(e) => {
-                  onAdd(e)
+                onSave={(e) => {
+                  form.id ? onUpdate(form, e) : onAdd(e)
                   setVisible((v) => new Set(v).add(e.source))
                   setCursor(startOfDay(e.start))
                 }}
-                onClose={() => setAdding(false)}
+                onClose={() => setForm(null)}
               />
             ) : (
               <EventDetail
@@ -181,6 +184,8 @@ export default function CalendarCard({ events, sources, onAdd, onDelete }) {
                 now={now}
                 isNext={selected?.id === nextEvent?.id}
                 empty={events.length === 0}
+                reminder={selected && isReminderCopy(selected, reminders)}
+                onEdit={() => setForm(selected)}
                 onDelete={(id) => {
                   onDelete(id)
                   setSelectedId(null)

@@ -312,6 +312,69 @@ async function main() {
   r = await ask([{ name: 'delete_item', input: { ref: 'e1' } }], 'Delete AI News', { context: listed })
   ok('deleted: it leaves their Google Calendar', gcal.length === 0 && got[0]?.body.aps.alert.title === 'Cancelled by Carlos Pozo', { gcal, got })
 
+  console.log('Deleted or changed by hand: her app saves her events, and the guests\' calendars follow')
+  const iso = (time: string) => new Date(`${day}T${time}:00Z`).toISOString()
+  const save = async (events: object[] | undefined) => {
+    got = []
+    const r = await call('POST /data', 'carlos', { base: table.get('USER#carlos|DATA').version, data: { ...docOf('carlos'), events } })
+    await new Promise((r) => setTimeout(r, 30))
+    return r.status
+  }
+  const guestOf = (id: string) => eventsOf(id).filter((e: any) => String(e.id).startsWith('inv-'))
+  const lunch = { id: 'h0', title: 'Lunch', start: iso('17:00'), end: iso('18:00'), allDay: false, source: 'work' }
+  const mine = { id: 'h1', title: 'AI News', start: iso('14:00'), end: iso('14:30'), allDay: false, source: 'work', repeat: 'weekdays' }
+  const invited = async (input = {}, mineToo: object = mine) => {
+    reset()
+    await save([lunch])
+    await ask(add({ guests: ['René'], ...input }), FOR_RENE)
+    await save([lunch, mineToo])
+  }
+  await invited()
+  ok('saved as it was: nothing happens', guestOf('rene').length === 1 && got.length === 0, got)
+  ok('deleted by hand: saved, and it leaves their calendar', (await save([lunch])) === 200 && guestOf('rene').length === 0 && sentBy('carlos').length === 0, eventsOf('rene'))
+  ok('their phone says it was cancelled', got.length === 1 && got[0].body.aps.alert.title === 'Cancelled by Carlos Pozo', got)
+  await invited()
+  await save([mine])
+  ok('another event deleted: theirs stays', guestOf('rene').length === 1 && got.length === 0, got)
+  await save([{ ...mine, start: iso('16:00'), end: iso('17:00') }])
+  ok('moved by hand: once on their calendar, at its new time', guestOf('rene').length === 1 && guestOf('rene')[0].start === iso('16:00') && guestOf('rene')[0].end === iso('17:00') && guestOf('rene')[0].repeat === 'weekdays', guestOf('rene'))
+  ok('their phone says the new time, on her clock', got.length === 1 && got[0].body.aps.alert.title === 'New time from Carlos Pozo' && /11:00 AM · Monday to Friday$/.test(got[0].body.aps.alert.body), got)
+  await save([{ ...mine, title: 'AI Weekly', start: iso('16:00'), end: iso('17:00') }])
+  ok('renamed: theirs too, said as a change', guestOf('rene').length === 1 && guestOf('rene')[0].title === 'AI Weekly (Carlos Pozo)' && got[0]?.body.aps.alert.title === 'Change from Carlos Pozo', got)
+  await save([{ ...mine, title: 'AI Weekly', start: iso('16:00'), end: iso('17:00'), source: 'board' }])
+  ok('only her own calendar colour changed: they hear nothing', guestOf('rene').length === 1 && got.length === 0, got)
+  await save([])
+  ok('...and deleted after all that: gone', guestOf('rene').length === 0 && got.length === 1, got)
+  await invited({ allDay: true, start: undefined, end: undefined, repeat: undefined }, { ...mine, start: iso('05:00'), end: iso('05:00'), allDay: true, repeat: undefined })
+  await save([lunch])
+  ok('all day: deleted too', guestOf('rene').length === 0 && got.length === 1, { got, sent: sentBy('carlos') })
+  await invited()
+  await save([lunch, { ...mine, id: 'h2' }])
+  ok('deleted and added again in one go (her voice, saved by the app): theirs stays', guestOf('rene').length === 1 && got.length === 0, got)
+  await save(undefined)
+  ok('a document with no events in it (she signed in with Google): theirs stays', guestOf('rene').length === 1 && got.length === 0, got)
+  await invited()
+  table.set('USER#carlos|GOOGLE', { ...table.get('USER#carlos|GOOGLE'), refresh: Buffer.from('sealed:refresh').toString('base64') })
+  await save([])
+  ok('she connected her Google Calendar and her events moved there: theirs stays', guestOf('rene').length === 1 && got.length === 0, got)
+  delete table.get('USER#carlos|GOOGLE').refresh
+  await invited()
+  const [note] = [...table.entries()].filter(([key]) => key.includes('|INVITE#'))
+  const lastWeek = (time: string) => new Date(Date.parse(iso(time)) - 8 * 86_400_000).toISOString()
+  table.set(note[0], { ...note[1], sent: JSON.stringify({ ...JSON.parse(note[1].sent), at: lastWeek('14:00') }) })
+  await save([{ ...mine, id: 'h3', start: lastWeek('14:00'), end: lastWeek('14:30'), repeat: undefined }])
+  await save([])
+  ok('one that is over, cleared from her calendar: nobody is told it was cancelled', guestOf('rene').length === 1 && got.length === 0, got)
+
+  console.log('A yes after the email went out')
+  const draft = [{ name: 'draft_email', input: { to_name: 'Rene', subject: 'Budget', body: 'Hello' } }]
+  r = await ask(draft, 'Sí.', { history: [{ role: 'user', text: 'Envíalo' }, { role: 'assistant', text: 'Listo, el correo para Rene va en camino.' }] })
+  ok('no second draft', !r.a.actions.some((a: any) => a.name === 'draft_email') && /never draft it again/.test(toolSaid), { toolSaid, actions: r.a.actions })
+  r = await ask(draft, 'Sí.', { history: [{ role: 'user', text: 'Rene no sabe del presupuesto' }, { role: 'assistant', text: '¿Quieres que le escriba un correo a Rene?' }] })
+  ok('her yes to writing one still writes it', r.a.actions.some((a: any) => a.name === 'draft_email' && a.input.to === 'rene@example.com'), { toolSaid, actions: r.a.actions })
+  r = await ask(draft, 'Escríbele un correo a Rene sobre el presupuesto', { history: [{ role: 'assistant', text: 'Listo, el correo para Ana va en camino.' }] })
+  ok('another email she asks for is written', r.a.actions.some((a: any) => a.name === 'draft_email'), r.a.actions)
+
   console.log('Whether or not they keep her in their contacts')
   reset()
   await ask(add({ guests: ['René'] }), FOR_RENE)

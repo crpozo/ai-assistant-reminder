@@ -2,8 +2,8 @@
 // calendar (their Google Calendar when they connected one, their account's events when not) and their phone says
 // who invited them. Anybody with an account can be invited by whoever knows the address they sign in with: the
 // owner's call (reminders are stricter: see contactPush in push.ts).
-// What she sent is kept under her account (INVITE#…), so a meeting she later moves or deletes by voice leaves
-// the guests' calendars too.
+// What she sent is kept under her account (INVITE#…), so a meeting she later moves or deletes, by voice or by hand,
+// leaves the guests' calendars too.
 import { randomUUID } from 'node:crypto'
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
 import { DeleteCommand, DynamoDBDocumentClient, GetCommand, PutCommand, QueryCommand } from '@aws-sdk/lib-dynamodb'
@@ -42,6 +42,7 @@ export interface Invite {
   tz: string
   spanish?: boolean
   again?: boolean // a meeting they were already invited to, at its new time
+  changed?: boolean // …or with something else changed (its name, its place)
 }
 
 interface Copy {
@@ -56,6 +57,11 @@ interface Sent {
   key: string // the title, plain
   date: string
   start?: string
+  // The instant it starts, as her own event has it, and what sending it again needs (see followEvents).
+  // shortcut: one sent before December 28, 2026 has none of these, so only her voice takes it back.
+  at?: string
+  tz?: string
+  spanish?: boolean
   copies: Copy[]
 }
 
@@ -174,7 +180,7 @@ export async function sendInvites(sender: string, i: Invite): Promise<{ sent: st
         copy.doc = id
       }
       copies.push(copy)
-      const title = i.spanish ? `${i.again ? 'Nueva hora' : 'Invitación'} de ${guest.name}` : `${i.again ? 'New time' : 'Invitation'} from ${guest.name}`
+      const title = i.spanish ? `${i.again ? 'Nueva hora' : i.changed ? 'Cambio' : 'Invitación'} de ${guest.name}` : `${i.again ? 'New time' : i.changed ? 'Change' : 'Invitation'} from ${guest.name}`
       await pushNote(guest.userId, title, `${i.title}\n${whenWords(i)}`)
     } catch (err) {
       console.warn('Invitation not delivered', { name: (err as Error).name, message: (err as Error).message })
@@ -183,7 +189,7 @@ export async function sendInvites(sender: string, i: Invite): Promise<{ sent: st
   }
   if (copies.length) {
     const id = randomUUID()
-    const sent: Sent = { id, title: i.title, key: plain(i.title), date: i.date, ...(i.allDay ? {} : { start: i.start }), copies }
+    const sent: Sent = { id, title: i.title, key: plain(i.title), date: i.date, ...(i.allDay ? {} : { start: i.start }), at: instantOf(i.date, i.allDay ? '00:00' : (i.start as string), i.tz).toISOString(), tz: i.tz, spanish: i.spanish, copies }
     await db
       .send(new PutCommand({ TableName: TABLE, Item: { pk: `USER#${sender}`, sk: `INVITE#${id}`, sent: JSON.stringify(sent), updatedAt: new Date().toISOString() } }))
       .catch((err) => console.warn('Invitation not noted', { name: (err as Error).name }))
@@ -267,5 +273,72 @@ export async function withdrawInvites(sender: string, ids: string[], o: { spanis
       }
     }
     await db.send(new DeleteCommand({ TableName: TABLE, Key: { pk: `USER#${sender}`, sk: `INVITE#${s.id}` } })).catch(() => {})
+  }
+}
+
+// ---------- Changed by hand ----------
+/** One of her own events, as her document keeps it. */
+interface Own {
+  id: string
+  title: string
+  start: string
+  end: string
+  allDay?: boolean
+  source?: string
+  location?: string
+  repeat?: string
+}
+const own = (events: unknown[]): Map<string, Own> =>
+  new Map((events as Own[]).filter((e) => e && typeof e.id === 'string' && typeof e.title === 'string' && !Number.isNaN(Date.parse(e.start)) && !Number.isNaN(Date.parse(e.end))).map((e) => [e.id, e]))
+const isOver = (e: Own) => !e.repeat && Date.parse(e.allDay ? e.start : e.end) < Date.now() - (e.allDay ? 86_400_000 : 0)
+/** The day and time of an instant on the clock of `tz`: ["2026-12-28", "09:00"]. */
+const onClock = (iso: string, tz: string) =>
+  new Date(iso).toLocaleString('sv-SE', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).split(' ')
+
+/**
+ * Her document was saved: the meetings she deleted from it, or changed, do the same on the calendars of whoever she
+ * invited to them. (What she asks for by voice is done with the answer, before her app saves it: there is nothing left
+ * of it here.) Never throws: her own data is already saved.
+ */
+export async function followEvents(sender: string, before: string, after: string): Promise<void> {
+  try {
+    const [was, is] = [before, after].map((d) => (JSON.parse(d) as Doc).events)
+    if (!Array.isArray(was) || !Array.isArray(is)) return // (with Google her events are not in the document)
+    const now = own(is)
+    const touched = [...own(was).values()].filter((e) => JSON.stringify(e) !== JSON.stringify(now.get(e.id)))
+    if (!touched.length) return
+    const all = await sentBy(sender)
+    // (she connected a Google Calendar: her events just moved there)
+    if (!all.length || (await hasCalendar(sender))) return
+    for (const e of touched) {
+      const sent = all.find((s) => s.at === new Date(e.start).toISOString() && s.key === plain(e.title))
+      if (!sent) continue
+      const next = now.get(e.id)
+      if (!next) {
+        // (one of two that were the same: the other is still there)
+        const twin = [...now.values()].some((x) => x.start === e.start && plain(x.title) === sent.key)
+        if (!twin && !isOver(e)) await withdrawInvites(sender, [sent.id], { spanish: sent.spanish })
+        continue
+      }
+      const moved = (['start', 'end', 'allDay', 'repeat'] as const).some((k) => (e[k] || '') !== (next[k] || ''))
+      if ((!moved && e.title === next.title && (e.location ?? '') === (next.location ?? '')) || (isOver(e) && isOver(next))) continue
+      const tz = sent.tz as string
+      const [date, start] = onClock(next.start, tz)
+      await withdrawInvites(sender, [sent.id], { quiet: true })
+      await sendInvites(sender, {
+        title: next.title.slice(0, 140),
+        date,
+        ...(next.allDay ? { allDay: true } : { start, end: onClock(next.end, tz)[1] }),
+        repeat: next.repeat,
+        location: next.location,
+        calendar: next.source,
+        guests: sent.copies.map((c) => c.email),
+        tz,
+        spanish: sent.spanish,
+        ...(moved ? { again: true } : { changed: true }),
+      })
+    }
+  } catch (err) {
+    console.warn('Guests not told of a change', { name: (err as Error).name, message: (err as Error).message })
   }
 }

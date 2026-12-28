@@ -5,6 +5,7 @@ import { calendarCategories } from '../../src/lib/categories.js'
 import {
   addDays, addMonths, formatDay, formatLongDate, formatMonth, formatTime, fromInputs, isRepeat, isSameDay, REPEAT_OPTIONS, repeatLabel, repeatsOn, startOfDay, startOfMonth, startOfWeek, toDateInput, toTimeInput,
 } from '../../src/lib/date.js'
+import { isReminderCopy, spanOf } from '../../src/lib/editEvent.js'
 import useClock from '../../src/lib/useClock.js'
 import { Button, Card, Choice, Empty, Field, Heading, IconButton, Note, Screen, Sheet, useDelete, When } from './ui.js'
 import { styles, useColors } from './theme.js'
@@ -12,50 +13,55 @@ import { styles, useColors } from './theme.js'
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const HOUR = 60 * 60_000
 
-/** A new event on `day`, the one she is looking at. */
-function AddEvent({ day, onSave, onClose }) {
+/** A new event on `day`, the one she is looking at, or changing `e`. */
+function EditEvent({ day, e, onSave, onClose }) {
   const color = useColors()
-  const [title, setTitle] = useState('')
-  const [allDay, setAllDay] = useState(false)
+  const [title, setTitle] = useState(e?.title ?? '')
+  const [allDay, setAllDay] = useState(Boolean(e?.allDay))
   const [start, setStart] = useState(() => {
+    if (e && !e.allDay) return e.start
     const at = new Date(day)
     at.setHours(Math.min(new Date().getHours() + 1, 22), 0, 0, 0)
     return at
   })
-  const [end, setEnd] = useState(() => new Date(start.getTime() + HOUR))
-  const [repeat, setRepeat] = useState('')
-  const [source, setSource] = useState('work')
-  const [location, setLocation] = useState('')
+  const [end, setEnd] = useState(() => (e && !e.allDay ? e.end : new Date(start.getTime() + HOUR)))
+  const [repeat, setRepeat] = useState(e?.repeat ?? '')
+  const [source, setSource] = useState(e?.source ?? 'work')
+  const [location, setLocation] = useState(e?.location ?? '')
+  const oneDay = e?.repeats && !e.repeat // one day of a series in her Google Calendar
+  const over = spanOf({ start, end }) // 1: it goes past midnight
   const at = (d, time) => fromInputs(toDateInput(d), toTimeInput(time))
   const setDay = (d) => {
     setStart(at(d, start))
-    setEnd(at(d, end))
+    setEnd(addDays(at(d, end), over))
   }
-  // Moving the start keeps how long it lasts (within its day)
+  // Moving the start keeps how long it lasts (within its day, unless it already went past it)
   const setFrom = (d) => {
     const from = at(start, d)
     const to = new Date(from.getTime() + Math.max(end - start, 0))
     setStart(from)
-    setEnd(isSameDay(from, to) ? to : fromInputs(toDateInput(from), '23:59'))
+    setEnd(over || isSameDay(from, to) ? to : fromInputs(toDateInput(from), '23:59'))
   }
   const wrong = !allDay && end <= start
   const past = !repeat && startOfDay(start) < startOfDay(new Date())
   const save = () => {
     const from = allDay ? startOfDay(start) : start
-    onSave({ title: title.trim(), source, start: from, end: allDay ? from : end, allDay, location: location.trim() || undefined, ...(repeat ? { repeat } : {}) })
+    onSave({ title: title.trim(), source, start: from, end: allDay ? addDays(from, e?.allDay ? spanOf(e) : 0) : end, allDay, location: location.trim() || undefined, ...(repeat ? { repeat } : {}) })
     onClose()
   }
   return (
-    <Sheet open title="New event" onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !wrong} changed={Boolean(title.trim() || location.trim())}>
-      <Field label="Title" value={title} onChangeText={setTitle} autoFocus maxLength={140} returnKeyType="done" />
+    <Sheet open title={e ? 'Edit event' : 'New event'} saveLabel={e ? 'Save' : 'Add'} onClose={onClose} onSave={save} canSave={Boolean(title.trim()) && !wrong} changed={title.trim() !== (e?.title ?? '') || location.trim() !== (e?.location ?? '')}>
+      <Field label="Title" value={title} onChangeText={setTitle} autoFocus={!e} maxLength={140} returnKeyType="done" />
       <When label="Day" mode="date" value={start} text={`${formatDay(toDateInput(start))}, ${start.getFullYear()}`} onChange={setDay} />
       {past && <Note>This day has already passed. It is saved as a record.</Note>}
       <Choice label="Time" options={[[false, 'At a time'], [true, 'All day']]} value={allDay} onChange={setAllDay} />
       {!allDay && <When label="Starts" mode="time" value={start} text={formatTime(start)} onChange={setFrom} />}
-      {!allDay && <When label="Ends" mode="time" value={end} text={formatTime(end)} onChange={(d) => setEnd(at(start, d))} />}
+      {!allDay && <When label="Ends" mode="time" value={end} text={formatTime(end)} onChange={(d) => setEnd(addDays(at(start, d), over))} />}
       {wrong && <Note style={{ color: color.danger }}>It must end after it starts.</Note>}
-      <Choice label="Repeat" options={REPEAT_OPTIONS} value={repeat} onChange={setRepeat} />
+      {!oneDay && <Choice label="Repeat" options={REPEAT_OPTIONS} value={repeat} onChange={setRepeat} />}
       {repeat ? <Note>{repeatLabel(repeat, toDateInput(start))}</Note> : null}
+      {e?.repeats && <Note>{oneDay ? 'It repeats: only this day changes.' : 'It repeats: every time it comes changes.'}</Note>}
+      {e?.guests?.length > 0 && <Note>Google tells its guests about the change.</Note>}
       <Choice label="Calendar" options={calendarCategories.map((c) => [c.id, c.name])} value={source} onChange={setSource} />
       <Field label="Location (optional)" value={location} onChangeText={setLocation} maxLength={140} returnKeyType="done" />
     </Sheet>
@@ -67,7 +73,7 @@ export default function CalendarScreen({ data }) {
   const color = useColors()
   const now = useClock()
   const [day, setDay] = useState(() => startOfDay(new Date())) // always inside the month on screen
-  const [adding, setAdding] = useState(false)
+  const [form, setForm] = useState(null) // open on an event to change it, on {} for a new one
   const { gone, deleted, del } = useDelete(data.removeEvent)
   const series = (id) => String(id).split('@')[0]
   const events = data.events.filter((e) => !gone || series(e.id) !== series(gone))
@@ -93,8 +99,10 @@ export default function CalendarScreen({ data }) {
       ? Alert.alert('Delete every time it repeats?', `“${e.title}” repeats. All of them are deleted.`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Delete all', style: 'destructive', onPress: () => del(e.id, e.title) }], { cancelable: true })
       : del(e.id, e.title)
 
+  const edit = (e) => (isReminderCopy(e, data.reminders) ? Alert.alert('This is a reminder', 'Change it in the Reminders tab.') : setForm(e))
+
   return (
-    <Screen title="Calendar" addLabel="Add event" deleted={deleted} onAdd={() => setAdding(true)}>
+    <Screen title="Calendar" addLabel="Add event" deleted={deleted} onAdd={() => setForm({})}>
       <View style={s.bar}>
         <Text accessibilityRole="header" style={s.month}>{formatMonth(day)}</Text>
         <IconButton icon="chevron-back" label="Previous month" onPress={() => go(-1)} />
@@ -130,24 +138,30 @@ export default function CalendarScreen({ data }) {
           : ['Reminder', isRepeat(r.repeat) && repeatLabel(r.repeat, r.date)].filter(Boolean)
         return (
           <Card key={key} style={s.row}>
-            <Text style={s.time}>{r ? formatTime(fromInputs(iso, r.time)) : e.allDay ? 'All day' : `${formatTime(e.start)}\n${formatTime(e.end)}`}</Text>
-            <View style={s.what}>
-              <Text style={s.title}>{(e ?? r).title}</Text>
-              <Note>{lines.join(' · ')}</Note>
+            <View style={s.body}>
+              <Pressable disabled={!e} accessibilityRole={e ? 'button' : undefined} accessibilityLabel={e && `Edit ${e.title}`} onPress={() => edit(e)} style={s.open}>
+                <Text style={s.time}>{r ? formatTime(fromInputs(iso, r.time)) : e.allDay ? 'All day' : `${formatTime(e.start)}\n${formatTime(e.end)}`}</Text>
+                <View style={s.what}>
+                  <Text style={s.title}>{(e ?? r).title}</Text>
+                  <Note>{lines.join(' · ')}</Note>
+                </View>
+              </Pressable>
               {typeof e?.meet === 'string' && <Text accessibilityRole="link" onPress={() => Linking.openURL(e.meet)} style={s.link}>Join with Google Meet</Text>}
             </View>
             {e ? <IconButton icon="close" label={`Delete ${e.title}`} onPress={() => remove(e)} /> : <Ionicons name="notifications-outline" size={18} color={color.muted} style={s.bell} />}
           </Card>
         )
       })}
-      {adding && (
-        <AddEvent
+      {form && (
+        <EditEvent
           day={day}
+          e={form.id ? form : undefined}
           onSave={(e) => {
-            data.addEvent(e)
+            if (form.id) Promise.resolve(data.updateEvent(form, e)).then((problem) => problem && Alert.alert('Not changed', problem))
+            else data.addEvent(e)
             setDay(startOfDay(e.start))
           }}
-          onClose={() => setAdding(false)}
+          onClose={() => setForm(null)}
         />
       )}
     </Screen>
@@ -167,10 +181,12 @@ const useStyles = styles((color) => ({
   today: { color: color.accent, fontWeight: '700' },
   chosenDigit: { color: color.onAccent, fontWeight: '700', opacity: 1 },
   dot: { width: 5, height: 5, borderRadius: 3, marginTop: 2 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingRight: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', padding: 0, paddingRight: 4 },
+  body: { flex: 1 },
+  open: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14 },
   time: { minWidth: 72, color: color.accent, fontSize: 15, fontWeight: '600', lineHeight: 21, fontVariant: ['tabular-nums'] },
   what: { flex: 1, gap: 2 },
   title: { color: color.text, fontSize: 17, fontWeight: '500' },
-  link: { color: color.accent, fontSize: 15, fontWeight: '600', textDecorationLine: 'underline', paddingVertical: 6 },
+  link: { color: color.accent, fontSize: 15, fontWeight: '600', textDecorationLine: 'underline', paddingTop: 0, paddingBottom: 14, marginLeft: 98 },
   bell: { marginRight: 13 },
 }))

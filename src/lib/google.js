@@ -5,6 +5,7 @@ import { apiUrl, googleFetch, loadGoogleSession, saveGoogleSession } from './api
 import { registerPush, unregisterPush } from './push.js'
 import { isPhoneApp, onReturn, onWeb, openPage, origin, startProof, takeProof, takeReturn } from './signInPage.js'
 import { addDays, fromInputs, startOfDay, toDateInput, toTimeInput } from './date.js'
+import { googleChange } from './editEvent.js'
 
 const ASKED_KEY = 'ceo-assistant:asked-sign-in'
 // She just signed out: the page that starts over asks who she is (see signOut in userData.js)
@@ -39,8 +40,8 @@ function profileOf(session) {
   return { email, name: session.name ?? '', apple, calendar: !apple || Boolean(session.google), google: session.google, account: apple ? `apple:${email}` : email }
 }
 
-// Timed events arrive as instants; all-day ones as a day, shown on that day wherever she is
-const revive = (e) => (e.allDay ? { ...e, start: fromInputs(e.start), end: fromInputs(e.start) } : { ...e, start: new Date(e.start), end: new Date(e.end) })
+// Timed events arrive as instants; all-day ones as a day, shown on that day wherever she is (days: how many it lasts)
+const revive = (e) => (e.allDay ? { ...e, start: fromInputs(e.start), end: fromInputs(e.start), days: Math.round((fromInputs(e.end) - fromInputs(e.start)) / 86_400_000) || 1 } : { ...e, start: new Date(e.start), end: new Date(e.end) })
 const byStart = (a, b) => a.start - b.start
 
 export function forget(error = '') {
@@ -156,6 +157,28 @@ export async function addGoogleEvent(e) {
     set({ error: err.code === 'reconnect' ? 'Sign in with Google again.' : 'The event could not be saved to Google Calendar.' })
   }
   await refreshEvents()
+}
+
+/**
+ * She changed an event by hand: shown at once, then changed in Google, which tells its guests.
+ * Returns what to tell her when Google did not take it.
+ */
+export async function updateGoogleEvent(old, next) {
+  const change = googleChange(old, next)
+  if (!change) return
+  set({ events: state.events.map((e) => (e.id === old.id ? { ...e, ...next } : e)).sort(byStart) })
+  let error = ''
+  try {
+    await googleFetch('/calendar/events', { method: 'POST', body: { id: old.id, ...change, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } })
+  } catch (err) {
+    error =
+      err.code === 'reconnect'
+        ? 'Google Calendar did not accept the change. Only who created a meeting can change it; if it is yours, sign in with Google again.'
+        : 'The change could not be saved to Google Calendar.'
+  }
+  await refreshEvents()
+  if (error) set({ error })
+  return error || undefined
 }
 
 /** Delete an event from the dashboard: gone at once, then deleted in Google. */

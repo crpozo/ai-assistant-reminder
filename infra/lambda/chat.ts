@@ -408,6 +408,9 @@ async function askModel(
         if (heldReminder && call.name === 'delete_item' && /^r\d+$/.test(String((call.input as { ref?: unknown } | undefined)?.ref ?? ''))) {
           return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: 'Not deleted yet: this reminder stays until the new one is saved. Delete it in that same turn.' } }] } }
         }
+        if (call.name === 'draft_email' && !refs.has('d1') && yesToNothing(message, replies[replies.length - 1])) {
+          return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: NO_EMAIL_ASKED } }] } }
+        }
         if (held && 'done' in held) {
           actions.push(held.done)
           return { toolResult: { toolUseId: call.toolUseId, status: 'success', content: [{ json: { result: held.note } }] } }
@@ -857,6 +860,24 @@ export function nothingAsked(message: string, lastReply = ''): boolean {
   const drops = short <= 2 || DROPS.test(message) || plain !== message
   return proposed && /^\P{L}*no(?!\p{L})/iu.test(message) && drops && !CHANGING.test(plain) && !SAVED_ONE.test(message) && saidTimes(message).length === 0
 }
+
+// Her whole message is a yes, with nothing else in it ("Sí.", "Ok, gracias", "Envíalo")
+const BARE_YES =
+  /^(?:[\s,.!¡]*(?:yes|yeah|yep|sure|s[ií]|ok|okay|correct[oa]?|dale|claro|please|por favor|gracias|thanks|thank you|perfect[oa]?|est[aá] bien|muy bien|bien|bueno|vale|listo|de acuerdo|exact[oa]|confirm[oa]|adelante|hazlo|go ahead|do it|env[ií]al[oa]|m[aá]ndal[oa]|send it)(?!\p{L}))+[\s,.!]*$/iu
+const ANYTHING_ELSE = /(?<!\p{L})(algo m[aá]s|alguna otra cosa|anything else|something else)(?!\p{L})[^?]{0,30}\?\s*$/iu
+/**
+ * A yes that answers nothing: Pamina had asked her nothing (or only if there was anything else). There is no email in it
+ * to write: the one she said yes to is already on its way.
+ */
+export function yesToNothing(message: string, lastReply = ''): boolean {
+  if (!BARE_YES.test(message)) return false
+  // (a reply she cut short may have been asking, unless it began by saying it was done)
+  if (/…\s*$/.test(lastReply)) return DONE.test(lastReply)
+  const question = asking(lastReply)
+  return !question || ANYTHING_ELSE.test(question)
+}
+const NO_EMAIL_ASKED =
+  'Not drafted: she only said yes, and you had asked her nothing about an email. An email she already confirmed is on its way: never draft it again. Answer in one short sentence, without saying that you drafted or sent anything new.'
 
 const ALREADY =
   'Not added: this exact reminder is already on her list, saved in an earlier turn. Do not add it again, do not apologize and do not say it was not saved. If she asked for nothing new, just answer what she said in one short sentence.'

@@ -273,6 +273,20 @@ async function main() {
   const made = await api('POST /calendar/events', { token, body: { title: 'Lunch with investors', date: day(2), start: '13:00', end: '14:00', calendar: 'board', tz: 'America/New_York' } })
   ok(made.status === 201 && made.data.event.source === 'board', 'the dashboard form creates an event in Google (and keeps its dashboard calendar)')
   ok(google.events.get(made.data.event.id)?.start.timeZone === 'America/New_York', 'saved in her time zone')
+  const lunch = google.events.get(made.data.event.id)!
+  lunch.attendees = [{ email: 'chair@example.com' }]
+  const change = (body: object) => api('POST /calendar/events', { token, body: { id: lunch.id, tz: 'America/New_York', ...body } })
+  google.calls.length = 0
+  ok((await change({ title: 'Lunch' })).data.event.title === 'Lunch' && google.calls.join() === `PATCH /events/${lunch.id} (sendUpdates=all, conferenceDataVersion=1)` && lunch.start.dateTime === `${day(2)}T13:00:00` && lunch.attendees.length === 1, 'changed by hand: the same event, its time and guests kept, and Google tells them', { calls: google.calls, lunch })
+  await change({ when: { date: day(3), endDate: day(4), allDay: false, start: '22:00', end: '01:00' }, location: 'Room 2' })
+  ok(lunch.start.dateTime === `${day(3)}T22:00:00` && lunch.end.dateTime === `${day(4)}T01:00:00` && lunch.start.date === null && lunch.location === 'Room 2', 'a new time, past midnight', lunch)
+  await change({ when: { date: day(3), endDate: day(4), allDay: true } })
+  ok(lunch.start.date === day(3) && lunch.end.date === day(5) && lunch.start.dateTime === null, 'all day, two days (Google counts the day after the last)', lunch)
+  const saturday = '2027-01-02'
+  await change({ repeat: 'weekdays', when: { date: saturday, endDate: saturday, allDay: false, start: '09:00', end: '10:00' } })
+  ok(lunch.start.dateTime === '2027-01-04T09:00:00' && lunch.end.dateTime === '2027-01-04T10:00:00' && (lunch as any).recurrence[0].includes('MO,TU'), 'Monday to Friday, from a Saturday: it starts on Monday', lunch)
+  const bad = [{}, { title: ' ' }, { repeat: 'daily' }, { when: { date: day(3), endDate: day(2), allDay: true } }, { when: { date: day(3), endDate: day(3), start: '10:00', end: '09:00' } }, { id: '../x', title: 'x' }]
+  ok((await Promise.all(bad.map(change))).every((r) => r.status === 400), 'a change that makes no sense is refused')
   ok((await api('DELETE /calendar/events/{id}', { token, id: made.data.event.id })).status === 204 && !google.events.has(made.data.event.id), 'the dashboard deletes it in Google')
 
   // ---------- 3. What Pamina does by voice (the server step after the model answers) ----------

@@ -10,6 +10,7 @@ import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms'
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
 import type { Action } from './actions'
+import { followEvents } from './invites'
 import { deviceToken, removeDevice, removeDevices, saveAddress, saveDevice } from './push'
 import { timeZone } from './scheduler'
 
@@ -516,6 +517,37 @@ export async function insertEvent(userId: string, i: NewEvent, tz: string): Prom
   return toEvent(created) as CalendarEvent
 }
 
+/**
+ * What Google is sent when she changes an event by hand: only what she changed, so its guests, video link and notes
+ * stay. Undefined when it makes no sense.
+ */
+export function changeBody(b: Record<string, unknown>, tz: string): Record<string, unknown> | undefined {
+  const title = typeof b.title === 'string' ? b.title.trim().slice(0, 140) : undefined
+  if (title === '') return undefined
+  const rule = RULES[b.repeat as string]
+  let at = {}
+  if (b.when !== undefined || rule) {
+    const { date, endDate, allDay, start, end } = (b.when ?? {}) as Record<string, unknown>
+    if (!isDay(date) || !isDay(endDate) || endDate < date) return undefined
+    if (!allDay && (!isTime(start) || !isTime(end) || `${endDate}T${end}` <= `${date}T${start}`)) return undefined
+    const first = firstDay(date, b.repeat)
+    const last = new Date(Date.parse(endDate) + Date.parse(first) - Date.parse(date)).toISOString().slice(0, 10)
+    // (the other kind of time is taken off: Google refuses an event with a day and an hour)
+    const none = { date: null, dateTime: null, timeZone: null }
+    at = allDay
+      ? { start: { ...none, date: first }, end: { ...none, date: dayAfter(last) } }
+      : { start: { ...none, dateTime: `${first}T${start}:00`, timeZone: tz }, end: { ...none, dateTime: `${last}T${end}:00`, timeZone: tz } }
+  }
+  const change = {
+    ...(title ? { summary: title } : {}),
+    ...(typeof b.location === 'string' ? { location: b.location.slice(0, 200) } : {}),
+    ...(SOURCES.includes(b.calendar as string) ? { extendedProperties: { private: { pamina: b.calendar } } } : {}),
+    ...(rule ? { recurrence: [rule] } : {}),
+    ...at,
+  }
+  return Object.keys(change).length ? change : undefined
+}
+
 export const deleteEvent = (userId: string, id: string) => calendar<void>(userId, `/${encodeURIComponent(id)}?sendUpdates=all`, { method: 'DELETE' })
 
 // Same meeting under two wordings ("Sales meeting" / "Sales meeting with Juan"): they share a real word
@@ -667,14 +699,17 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
       const data = b.data && typeof b.data === 'object' && !Array.isArray(b.data) ? JSON.stringify(b.data) : ''
       if (base < 0 || !data || data.length > 300_000) return json(400, { error: 'Bad data' })
       try {
-        await db.send(
+        const { Attributes: old } = await db.send(
           new PutCommand({
             TableName: TABLE,
             Item: { pk: `USER#${user.userId}`, sk: 'DATA', data, version: base + 1, updatedAt: new Date().toISOString() },
             ConditionExpression: base ? 'version = :base' : 'attribute_not_exists(pk)',
             ...(base ? { ExpressionAttributeValues: { ':base': base } } : {}),
+            ReturnValues: 'ALL_OLD',
           })
         )
+        // A meeting she deleted or changed by hand: whoever she invited to it through the app sees it too
+        if (old) await followEvents(user.userId, old.data as string, data)
         return json(200, { version: base + 1 })
       } catch (err) {
         if ((err as Error).name !== 'ConditionalCheckFailedException') throw err
@@ -699,6 +734,13 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
     }
     if (route === 'POST /calendar/events') {
       const b = body(event)
+      // One she changed by hand (here, not in a route of its own: that would be a change of the infrastructure)
+      if (b.id !== undefined) {
+        const change = changeBody(b, timeZone(b.tz))
+        if (typeof b.id !== 'string' || !/^[\w-]{1,1024}$/.test(b.id) || !change) return json(400, { error: 'That change makes no sense' })
+        const made = await calendar<GoogleEvent>(user.userId, `/${encodeURIComponent(b.id)}?${NOTIFY}`, { method: 'PATCH', body: change })
+        return json(200, { event: toEvent(made) })
+      }
       const title = typeof b.title === 'string' ? b.title.trim().slice(0, 140) : ''
       if (!title || !isDay(b.date) || (!b.allDay && !isTime(b.start))) return json(400, { error: 'An event needs a title, a day and a start time' })
       const made = await insertEvent(user.userId, { ...b, title, date: b.date }, timeZone(b.tz))
