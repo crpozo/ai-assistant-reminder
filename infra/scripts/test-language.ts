@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, namedWithPlus, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
-import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, settled } from '../lambda/chat'
+import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, sameTask, settled } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -263,6 +263,14 @@ console.log('She asks for nothing')
   ok('the same event twice in one answer is saved once', twiceInOneAnswer({ ...lunch, input: { ...lunch.input } }, [lunch]), true)
   ok('another event the same day is saved', twiceInOneAnswer({ ...lunch, input: { ...lunch.input, start: '15:00', end: '16:00' } }, [lunch]), false)
   ok('the first one is saved', twiceInOneAnswer(lunch, []), false)
+  {
+    const list = 'Open tasks:\n- [t1] Comprar pan (medium priority)\n- [t2] Pagar el alquiler (high priority, due tomorrow)\n\nUpcoming reminders:\n- none'
+    ok('a task that is already on her list', sameTask({ title: 'comprar pan' }, list), 't1')
+    ok('a task with a day that is already on her list', sameTask({ title: 'Pagar el alquiler.' }, list), 't2')
+    ok('a task this same request deletes is no twin', sameTask({ title: 'Comprar pan' }, list, ['t1']), undefined)
+    ok('another task is new', sameTask({ title: 'Comprar café' }, list), undefined)
+    ok('no tasks, no twin', sameTask({ title: 'Comprar pan' }, 'Open tasks:\n- none'), undefined)
+  }
   ok('a delete is never dropped', twiceInOneAnswer({ name: 'delete_item', input: { ref: 'r1' } }, [{ name: 'delete_item', input: { ref: 'r1' } }]), false)
 }
 ok('she took it back in the same message', nothingAsked('Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo.'), true)

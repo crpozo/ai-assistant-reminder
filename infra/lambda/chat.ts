@@ -62,6 +62,7 @@ complete tasks, and delete or cancel items (use the [e1] / [t1] / [r1] refs from
 Work out dates from the calendar in the context ("tomorrow", "Friday", "in an hour").
 If she asks to be reminded of something but gives no time ("remind me to call my mom", "recuérdame pagar la luz"), never ask: add it as a task
 (add_task, with due set if she gave a day) and say in one short sentence that you noted it and that she can tell you a time if she wants a reminder.
+When she then gives the time, it is that same thing: add the reminder and delete that task (delete_item with its ref) in the same answer, so it is not on her lists twice.
 If an event has no time, ask for it in one short question instead of guessing.
 If she says an hour without morning or evening ("a las siete", "at 8"), never ask which one: save the one a person would mean and say it in your
 confirmation ("mañana a las tres de la tarde", "tomorrow at 10 AM") so she can correct you. Meetings, calls and errands: 7 to 11 is the morning,
@@ -441,12 +442,20 @@ async function askModel(
           // (unless its Google Calendar event is gone: then it is made again, in place of that one)
           const again = twin && offCalendar(action.input, context) ? twin : undefined
           if (twin && !again) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
+          // The very task that is already on her list, asked for again ("Añade una tarea: comprar pan", three times): not twice
+          const task = action.name === 'add_task' && !ANOTHER.test(message) ? sameTask(action.input, context, gone) : undefined
+          if (task && !action.input.due) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY_TASK } }] } }
+          // "Si me dices una hora, te pongo un recordatorio" and she gives it: the task that waited for its hour becomes the reminder
+          const waited = action.name === 'add_reminder' && WAITS_FOR_TIME.test(replies[replies.length - 1] ?? '') ? sameTask(action.input, context, gone) : undefined
           // The very same thing asked for twice in one answer (the model repeating its own call): it is saved once
           if (twiceInOneAnswer(action, actions)) {
             return { toolResult: { toolUseId: call.toolUseId, status: 'success', content: [{ json: { result: 'Saved, once: this is the same one you already saved in this answer.', ...action.input } }] } }
           }
           if (again) actions.push({ name: 'delete_item', input: { ref: again } })
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
+          // (asked for again with a day: it takes the place of the one on her list)
+          if (task) actions.push({ name: 'delete_item', input: { ref: task } })
+          if (waited) actions.push({ name: 'delete_item', input: { ref: waited } })
           // "Que sea todos los días": the one that came once gives way to the one that repeats
           const once = action.name === 'add_reminder' ? madeRepeating(action.input, context, [...gone, ...(old ? [old] : [])]) : undefined
           if (once) actions.push({ name: 'delete_item', input: { ref: once } })
@@ -845,6 +854,17 @@ export function nothingAsked(message: string, lastReply = ''): boolean {
 
 const ALREADY =
   'Not added: this exact reminder is already on her list, saved in an earlier turn. Do not add it again, do not apologize and do not say it was not saved. If she asked for nothing new, just answer what she said in one short sentence.'
+const ALREADY_TASK =
+  'Not added: this exact task is already on her list. Do not add it again, do not apologize and do not say it was not saved: tell her in one short sentence that it is already on her list.'
+/** The open task on her list with this title ("- [t1] Comprar pan (medium priority, due tomorrow)"): its ref. `deleted`: refs this same request removes. */
+export function sameTask(raw: unknown, context: string | undefined, deleted: string[] = []): string | undefined {
+  const title = (raw as { title?: unknown } | undefined)?.title
+  if (!context || typeof title !== 'string' || !title.trim()) return undefined
+  for (const line of context.matchAll(/^- \[(t\d+)\] (.+) \((?:\p{L}+) priority(?:, due [^)]*)?\)$/gmu)) {
+    if (!deleted.includes(line[1]) && sameTitle(line[2], title)) return line[1]
+  }
+  return undefined
+}
 /**
  * The reminder on her list that is the same as this one (title, day, time and email): its ref. The context lists each
  * day as "- Friday, December 11 (tomorrow) = 2026-12-11: reminder [r1] 9:00 AM Call mom; …" and the reminders as
