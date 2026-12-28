@@ -8,7 +8,7 @@ import { AssumeRoleCommand, STSClient } from '@aws-sdk/client-sts'
 import type { AwsCredentialIdentity } from '@aws-sdk/types'
 import { type Action, check, editDistance, EMAIL, forHerself, knownAddresses, refsIn, REPEATS, repeatWords, TOOLS, usefulNote } from './actions'
 import { assemblySpeech, POLLY_LIKE } from './assembly'
-import { guessAddress, plusWritten, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
+import { guessAddress, namedWithPlus, plusWritten, type Resolved, resolveAddress, spokenAddress, spokenAddresses, writtenAddresses } from './address'
 import { cancelReminderEmail, type EmailReminder, instantOf, reminderId, scheduleReminderEmail, sendReminderEmail, timeZone } from './scheduler'
 import { contactPush, ownPush } from './push'
 import { GOOGLE_ON, guestsOf, inviteGuests, isEvent } from './guests'
@@ -1007,7 +1007,7 @@ export async function chat({ message, context, fallback, history, tz, speak: wit
   const lang = languageOf(reply)
   // On screen an address is written (ana@empresa.ec); her voice says it ("ana arroba empresa punto e c")
   const used = actions.flatMap((a) => [a.input.to, a.input.email]).filter((v): v is string => typeof v === 'string' && EMAIL.test(v))
-  reply = writtenAddresses(reply, [...addresses, ...used, ...guestsOf(actions), ...knownAddresses(context ?? '')], used)
+  reply = writtenAddresses(reply, [...addresses, ...used, ...guestsOf(actions), ...knownAddresses(context ?? '')], [...used, ...namedWithPlus(reply, context ?? '')])
   const say = spokenAddresses(reply, lang === 'es')
   let voice: string = lang === 'es' ? VOICE_ID_ES : VOICE_ID
   let audio: string | null = null

@@ -249,6 +249,13 @@ export function plusWritten(text: string, addresses: string[]): string {
 }
 
 const CONTACT = /^- (.+?) <([^<>\s]+@[^<>\s]+)>/gmu
+/** success+ana@x.com → ana@x.com: what is left when an address with a plus sign is said without its beginning */
+const plusTail = (address: string) => {
+  const [user, domain] = address.split('@')
+  return user?.includes('+') && domain ? `${user.slice(user.lastIndexOf('+') + 1)}@${domain}` : ''
+}
+/** The saved contacts a reply names whose address has a plus sign: said in that reply, their address is said whole. */
+export const namedWithPlus = (reply: string, context: string): string[] => contactsNamed(reply, context).filter((a) => plusTail(a))
 const contactAddresses = (context: string) => [...context.matchAll(CONTACT)].map((m) => m[2].toLowerCase())
 /** The saved contacts a sentence names, by a word of their name said exactly. */
 function contactsNamed(text: string, context: string): string[] {
@@ -333,6 +340,10 @@ export async function guessAddress(turns: string[], context = '', replies: strin
       // An address read back earlier for one contact ("…for Carlos, at carlos@x.com") is not the one for the contact
       // her yes answers now ("Le enviaría el recordatorio a Ana… ¿Lo confirmo?")
       const others = contactAddresses(context)
+      // Read back with less than the address ("para Ana… a ana arroba x punto com" for success+ana@x.com): it is that
+      // contact's own address, never another one made of its ending
+      const whole = r.address && !others.includes(r.address) ? contactsNamed(reply, context).find((c) => plusTail(c) === r.address) : undefined
+      if (whole) return { address: whole, sure: true, heard: latest }
       if (reply !== last && asked.length === 1 && asked[0] !== r.address && !!r.address && others.includes(r.address)) {
         return { address: asked[0], sure: true, heard: latest }
       }

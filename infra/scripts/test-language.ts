@@ -1,7 +1,7 @@
 // Which language Pamina answers in: only a phrase in that language changes it, never a name with an accent.
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
-import { guessAddress, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
+import { guessAddress, namedWithPlus, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
 import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, settled } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
@@ -192,6 +192,16 @@ console.log('An address with a plus sign, said and written')
   ok('and from English', writtenAddresses('It goes to ana plus work at empresa dot ec. Should I send it?', [a]), `It goes to ${a}. Should I send it?`)
   ok('only its ending said, and this turn sends to it: the whole address', writtenAddresses('Preparé un correo para Ana, dirigido a work arroba empresa punto e c. ¿Lo envío?', [a], [a]), `Preparé un correo para Ana, dirigido a ${a}. ¿Lo envío?`)
   ok('the whole address is left alone', writtenAddresses(`Va a ${a}. ¿Lo envío?`, [a], [a]), `Va a ${a}. ¿Lo envío?`)
+  {
+    // Read back before anything is sent, with only the ending of the contact's address: she hears the whole address,
+    // and her yes sets it for that address
+    const plus = 'Names:\n- Carlos <carlos@empresa.ec>\n- Ana <success+ana@empresa.ec>\n'
+    const asks = 'Listo, tu recordatorio quedó guardado. Para Ana, el recordatorio va por correo a ana arroba empresa punto e c, con el mismo texto. ¿Lo confirmo?'
+    ok('the contact a reply names, with a plus in her address', namedWithPlus(asks, plus).join(), 'success+ana@empresa.ec')
+    ok('…said whole in that reply', writtenAddresses(asks, ['success+ana@empresa.ec'], namedWithPlus(asks, plus)), asks.replace('ana arroba empresa punto e c', 'success+ana@empresa.ec'))
+    ok('her yes is for the contact, not for the ending of her address', (await guessAddress(['Recuérdanos a Ana y a mí cada lunes a las 9 la reunión de equipo.', 'Sí.'], plus, [asks]))?.address, 'success+ana@empresa.ec')
+    ok('a contact without a plus is not touched', namedWithPlus('Para Carlos, va por correo a carlos arroba empresa punto e c. ¿Lo confirmo?', plus).length, 0)
+  }
   ok('not sent to in this turn: as the reply has it', writtenAddresses('Va a work arroba empresa punto e c.', [a]), 'Va a work arroba empresa punto e c.')
   ok('that ending is somebody else: theirs', writtenAddresses('Va a work arroba empresa punto e c.', [a, 'work@empresa.ec'], [a]), 'Va a work@empresa.ec.')
   ok('no plus: as before', writtenAddresses('Va a luis punto perez arroba empresa punto e c.', ['luis.perez@empresa.ec']), 'Va a luis.perez@empresa.ec.')
