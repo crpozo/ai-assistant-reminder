@@ -1,7 +1,9 @@
-# Does the Android app open? Installs it on an emulator, opens it and reads the crash log.
-# - play: the very bundle that was built for Google Play (the artifact of a "Native app" run)
-# - build: this branch, built as Google Play gets it (minify on) and as the test APK is built (minify off)
-# Runs when mobile/launch-check/run.json changes on a claude/ branch, or by hand.
+# Does the Android app open? Installs it on emulated phones, opens it and reads the crash log.
+# - play: the very bundle that was built for Google Play (the artifact of a "Native app" run), on each phone
+#   listed in mobile/launch-check/run.json
+# - build: this branch, built as Google Play gets it (minify on) and as the test APK is built (minify off);
+#   only when run.json says "build": true
+# Runs when mobile/launch-check/ changes on a claude/ branch, or by hand.
 name: Android launch check
 
 on:
@@ -21,9 +23,31 @@ defaults:
     shell: bash
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      images: ${{ steps.read.outputs.images }}
+      build: ${{ steps.read.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: read
+        run: |
+          echo "images=$(jq -c .images mobile/launch-check/run.json)" >> "$GITHUB_OUTPUT"
+          echo "build=$(jq -r '.build // false' mobile/launch-check/run.json)" >> "$GITHUB_OUTPUT"
+      - name: Phones that can be emulated
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list 2> /dev/null | grep -E "system-images;android-(3[5-9]|[A-Z])[^;]*;google_apis[^;]*;x86_64" | awk '{print $1}' | sort -u
+
   play:
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(needs.plan.outputs.images) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,28 +68,27 @@ jobs:
           java -jar bundletool.jar build-apks --bundle=aab/app-release.aab --output=app.apks --mode=universal \
             --ks=test.keystore --ks-pass=pass:android --ks-key-alias=test --key-pass=pass:android
           unzip -q -o app.apks universal.apk
-          ls -la universal.apk
       - name: Let the emulator use the processor
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash mobile/launch-check/open.sh universal.apk play
+      - name: Start the phone
+        run: bash mobile/launch-check/emulator.sh "${{ matrix.image }}"
+      - name: Open the app
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          bash mobile/launch-check/open.sh universal.apk play
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: launch-play
+          name: launch-play-${{ strategy.job-index }}
           path: out
           retention-days: 7
 
   build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -106,14 +129,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          target: google_apis
-          arch: x86_64
-          disable-animations: true
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
-          script: bash mobile/launch-check/open.sh mobile/android/app/build/outputs/apk/release/app-release.apk minify-${{ matrix.minify }}
+      - name: Start the phone
+        run: bash mobile/launch-check/emulator.sh "$(jq -r '.buildImage // .images[0]' mobile/launch-check/run.json)"
+      - name: Open the app
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          bash mobile/launch-check/open.sh mobile/android/app/build/outputs/apk/release/app-release.apk minify-${{ matrix.minify }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
