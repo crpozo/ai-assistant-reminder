@@ -10,8 +10,8 @@ import { DecryptCommand, EncryptCommand, KMSClient } from '@aws-sdk/client-kms'
 import { GetParametersCommand, SSMClient } from '@aws-sdk/client-ssm'
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda'
 import type { Action } from './actions'
-import { followEvents } from './invites'
-import { deviceToken, removeDevice, removeDevices, saveAddress, saveDevice } from './push'
+import { followEvents, type News, onClock, tellGuests } from './invites'
+import { accountOf, deviceToken, removeDevice, removeDevices, saveAddress, saveDevice } from './push'
 import { timeZone } from './scheduler'
 
 const db = DynamoDBDocumentClient.from(new DynamoDBClient({}), { marshallOptions: { removeUndefinedValues: true } })
@@ -365,6 +365,8 @@ interface GoogleEvent {
   start?: { date?: string; dateTime?: string }
   end?: { date?: string; dateTime?: string }
   attendees?: { email?: string; self?: boolean; responseStatus?: string }[]
+  organizer?: { self?: boolean }
+  recurrence?: string[]
   conferenceData?: unknown
   extendedProperties?: { private?: Record<string, string> }
   recurringEventId?: string // one day of an event that repeats: the id of the whole series
@@ -480,7 +482,10 @@ interface NewEvent {
   meet?: unknown // true: with a Google Meet link
   repeat?: unknown // 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'yearly': a reminder that repeats is a repeating event
   description?: unknown // who it comes from, when somebody who uses the app put it here (see invites.ts)
+  reminder?: unknown // true: the calendar copy of a reminder
 }
+
+type Invited = Parameters<typeof tellGuests>[3]
 
 const RULES: Record<string, string> = { daily: 'RRULE:FREQ=DAILY', weekdays: 'RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', weekly: 'RRULE:FREQ=WEEKLY', monthly: 'RRULE:FREQ=MONTHLY', yearly: 'RRULE:FREQ=YEARLY' }
 /** Google makes the first day an occurrence, so Monday to Friday never starts on a weekend. */
@@ -502,7 +507,7 @@ export function eventBody(i: NewEvent, tz: string) {
     ...(guests.length ? { attendees: guests.map((email) => ({ email })) } : {}),
     ...(i.meet === true ? meetRoom() : {}),
     // Which of her dashboard calendars it belongs to (Work, Board…) rides along with the event
-    extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work' } },
+    extendedProperties: { private: { pamina: SOURCES.includes(i.calendar as string) ? i.calendar : 'work', ...(i.reminder === true ? { reminder: '1' } : {}) } },
   }
 }
 
@@ -550,6 +555,36 @@ export function changeBody(b: Record<string, unknown>, tz: string): Record<strin
 
 export const deleteEvent = (userId: string, id: string) => calendar<void>(userId, `/${encodeURIComponent(id)}?sendUpdates=all`, { method: 'DELETE' })
 
+/**
+ * What Google tells the guests of one of her meetings by email, told on their phones by the app too.
+ * Not for the calendar copy of a reminder: that one reaches them as a reminder, at its time (see push.ts).
+ */
+async function tellOthers(userId: string, what: News, e: GoogleEvent, o: { at?: NewEvent; tz?: string; to?: string[]; spanish?: boolean } = {}): Promise<void> {
+  const to = o.to ?? (e.attendees ?? []).flatMap((a) => (a.self || !a.email ? [] : [a.email]))
+  if (!to.length || e.extendedProperties?.private?.reminder) return
+  const [date, start] = o.at ? [o.at.date, o.at.start as string | undefined] : e.start?.dateTime ? onClock(e.start.dateTime, o.tz ?? 'UTC') : [e.start?.date ?? '', undefined]
+  await tellGuests(userId, to, what, { title: e.summary?.trim() || '(No title)', date, start, allDay: !start, repeat: o.at?.repeat as string | undefined, spanish: o.spanish })
+}
+
+/** Deletes one of her events; when it was a meeting of hers still ahead, its guests hear that it was cancelled. */
+async function cancelEvent(userId: string, id: string, spanish?: boolean): Promise<void> {
+  const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,end,recurrence,organizer(self),attendees(email,self),extendedProperties/private`).catch(() => undefined)
+  await deleteEvent(userId, id)
+  // (a meeting somebody else invited her to only leaves her own calendar)
+  if (old?.organizer?.self && (old.recurrence || Date.parse(old.end?.dateTime ?? old.end?.date ?? '') > Date.now())) await tellOthers(userId, 'cancelled', old, { spanish })
+}
+
+/**
+ * The address of the Google Calendar an Apple account connected is hers as well, once Google says it checked it:
+ * whoever invites her there finds her phone (see accountOf in push.ts).
+ */
+async function saveGoogleAddress(userId: string, email: unknown): Promise<void> {
+  if (typeof email !== 'string' || !email || (await accountOf(email))) return
+  const res = await fetch('https://openidconnect.googleapis.com/v1/userinfo', { headers: { authorization: `Bearer ${await accessToken(userId)}` }, signal: AbortSignal.timeout(5000) })
+  const who = res.ok ? ((await res.json()) as { email?: string; email_verified?: boolean }) : {}
+  if (who.email_verified === true && who.email?.toLowerCase() === email.toLowerCase()) await saveAddress(userId, email)
+}
+
 // Same meeting under two wordings ("Sales meeting" / "Sales meeting with Juan"): they share a real word
 const words = (s: string) =>
   new Set(
@@ -577,7 +612,8 @@ export async function syncCalendar(
   userId: string,
   actions: Action[],
   ids: Record<string, string>,
-  tzRaw?: string
+  tzRaw?: string,
+  spanish?: boolean
 ): Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }> {
   const tz = timeZone(tzRaw)
   const isDelete = (a: Action) => a.name === 'delete_item' && typeof a.input.ref === 'string' && Boolean(ids[a.input.ref])
@@ -600,7 +636,7 @@ export async function syncCalendar(
     const [add] = adds
     const id = ids[del.input.ref as string]
     try {
-      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,start,end,hangoutLink,recurringEventId,attendees(email,self,responseStatus)`)
+      const old = await calendar<GoogleEvent>(userId, `/${encodeURIComponent(id)}?fields=id,summary,location,start,end,hangoutLink,recurringEventId,attendees(email,self,responseStatus),extendedProperties/private`)
       const title = String(add.input.title ?? '')
       if (sameMeeting(old.summary ?? '', title)) {
         // "Todos los jueves a las 8": it starts repeating (or, one day of a series, the whole series changes)
@@ -625,6 +661,10 @@ export async function syncCalendar(
             ...(add.input.meet === true && !old.hangoutLink ? meetRoom() : {}),
           },
         })
+        const now = { ...old, summary: sameTime ? title : old.summary }
+        const about = { at: add.input as unknown as NewEvent, spanish }
+        if (!sameTime || rule || title !== old.summary || (add.input.location && add.input.location !== old.location)) await tellOthers(userId, !sameTime || rule ? 'moved' : 'changed', now, about)
+        if (more.length) await tellOthers(userId, 'invite', now, { ...about, to: more })
         out.set(del, { name: del.name, input: { ...del.input, synced: true, moved: true } })
         out.set(add, { name: add.name, input: { ...add.input, synced: true, moved: true } })
         moved = true
@@ -641,12 +681,16 @@ export async function syncCalendar(
   if (!moved) {
     await Promise.all([
       ...deletes.map((a) =>
-        deleteEvent(userId, ids[a.input.ref as string])
+        cancelEvent(userId, ids[a.input.ref as string], spanish)
           .then(() => out.set(a, { name: a.name, input: { ...a.input, synced: true } }))
           .catch((err) => fail(err, a))
       ),
       ...adds.map((a) =>
         insertEvent(userId, a.input as unknown as NewEvent, tz)
+          .then(async (made) => {
+            if (a.input.reminder !== true) await tellGuests(userId, guestList(a.input.guests), 'invite', { ...(a.input as unknown as Invited), spanish })
+            return made
+          })
           .then((made) => out.set(a, { name: a.name, input: { ...a.input, synced: true, ...(made?.id ? { eventId: made.id } : {}) } }))
           .catch((err) => fail(err, a))
       ),
@@ -680,6 +724,7 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
     if (route === 'GET /me') {
       const p = await db.send(new GetCommand({ TableName: TABLE, Key: { pk: `USER#${user.userId}`, sk: 'GOOGLE' } }))
       if (!p.Item) return json(401, { error: 'Sign in with Google', code: 'reconnect' })
+      if (p.Item.google) await saveGoogleAddress(user.userId, p.Item.google).catch((err) => console.warn('Google address not kept', { message: (err as Error).message }))
       return json(200, { email: p.Item.email, name: p.Item.name, provider: p.Item.provider, google: p.Item.google })
     }
     if (route === 'POST /google/connect') return await connect(event, user.userId)
@@ -739,17 +784,19 @@ export async function googleRoute(event: APIGatewayProxyEventV2): Promise<APIGat
         const change = changeBody(b, timeZone(b.tz))
         if (typeof b.id !== 'string' || !/^[\w-]{1,1024}$/.test(b.id) || !change) return json(400, { error: 'That change makes no sense' })
         const made = await calendar<GoogleEvent>(user.userId, `/${encodeURIComponent(b.id)}?${NOTIFY}`, { method: 'PATCH', body: change })
+        if (change.start || change.summary || change.location !== undefined) await tellOthers(user.userId, change.start ? 'moved' : 'changed', made, { tz: timeZone(b.tz) })
         return json(200, { event: toEvent(made) })
       }
       const title = typeof b.title === 'string' ? b.title.trim().slice(0, 140) : ''
       if (!title || !isDay(b.date) || (!b.allDay && !isTime(b.start))) return json(400, { error: 'An event needs a title, a day and a start time' })
       const made = await insertEvent(user.userId, { ...b, title, date: b.date }, timeZone(b.tz))
+      await tellGuests(user.userId, guestList(b.guests), 'invite', { ...(b as unknown as Invited), title, date: b.date })
       return json(201, { event: made })
     }
     if (route === 'DELETE /calendar/events/{id}') {
       const id = event.pathParameters?.id ?? ''
       if (!/^[\w-]{1,1024}$/.test(id)) return json(400, { error: 'Bad event id' })
-      await deleteEvent(user.userId, id)
+      await cancelEvent(user.userId, id)
       return json(204)
     }
     return json(404, { error: 'Route not found' })

@@ -186,7 +186,7 @@ export interface ChatInput {
   history?: Turn[] // recent conversation, oldest first
   tz?: string // her time zone (IANA), for reminders sent by email
   /** Signed in with Google: writes the calendar changes to her Google Calendar (see google.ts). */
-  calendar?: (actions: Action[]) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
+  calendar?: (actions: Action[], spanish?: boolean) => Promise<{ actions: Action[]; failed?: 'reconnect' | 'google' }>
   /** Signed in with Google: who she is, so reminders can go to phones as notifications (see push.ts). */
   userId?: string
   /**
@@ -1183,7 +1183,7 @@ const notInvited = (reply: string, failed: string[]): string =>
 
 /** Her Google Calendar is written before she hears "done"; if Google refused, she hears that instead. */
 async function writeCalendar(reply: string, actions: Action[], own: boolean, calendar: NonNullable<ChatInput['calendar']>): Promise<{ reply: string; actions: Action[]; failed: boolean }> {
-  const done = await calendar(actions).catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
+  const done = await calendar(actions, languageOf(reply) === 'es').catch(() => ({ actions: actions.filter((a) => a.name !== 'add_event'), failed: 'google' as const }))
   if (!done.failed) return { reply, actions: done.actions, failed: false }
   if (!own) return { reply: notOnCalendar(reply, done.failed), actions: done.actions, failed: true }
   const spanish = languageOf(reply) === 'es'

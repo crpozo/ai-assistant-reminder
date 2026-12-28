@@ -97,10 +97,12 @@ const apple = createServer((req, res) => {
 // Fake Google Calendar: the events of whoever's token it is
 const gcal: { id: string; body: any }[] = []
 let googleDown = false
+let userinfo = {} // what Google says of the address whose calendar was connected
 globalThis.fetch = (async (input: any, init?: any) => {
   const url = new URL(String(input?.url ?? input))
   const answer = (status: number, body?: unknown) => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
   if (url.host === 'oauth2.googleapis.com') return answer(200, { access_token: 'access', expires_in: 3600 })
+  if (url.host === 'openidconnect.googleapis.com') return answer(200, userinfo)
   if (url.host !== 'www.googleapis.com') throw new Error(`Fake fetch: ${url.host}`)
   if (googleDown) return answer(500, {})
   if (init?.method === 'POST') {
@@ -109,6 +111,9 @@ globalThis.fetch = (async (input: any, init?: any) => {
     gcal.push({ id, body })
     return answer(200, { id, summary: body.summary, start: body.start, end: body.end })
   }
+  const one = gcal.find((e) => e.id === decodeURIComponent(url.pathname.split('/events/')[1] ?? ''))
+  if (one && init?.method === 'PATCH') Object.assign(one.body, JSON.parse(init.body))
+  if (one && init?.method !== 'DELETE') return answer(200, { id: one.id, organizer: { self: true }, ...one.body })
   if (init?.method === 'DELETE') {
     const n = gcal.findIndex((e) => e.id === decodeURIComponent(url.pathname.split('/').pop() as string))
     if (n >= 0) gcal.splice(n, 1)
@@ -181,13 +186,13 @@ async function main() {
     gcal.length = 0
   }
   /** One answer of Pamina's, said (so what it left to do is done), as the app does it. */
-  const ask = async (calls: { name: string; input: any }[], message: string, o: { who?: string; context?: string; history?: object[]; hold?: boolean; say?: boolean } = {}) => {
+  const ask = async (calls: { name: string; input: any }[], message: string, o: { who?: string; context?: string; history?: object[]; hold?: boolean; say?: boolean; eventIds?: object } = {}) => {
     got = []
     toolSaid = ''
     toolCalls = calls
-    const a = await call('POST /chat', 'who' in o ? o.who : 'carlos', { message, context: o.context ?? context, history: o.history ?? [], speak: false, hold: o.hold !== false, tz: 'America/New_York' })
+    const a = await call('POST /chat', 'who' in o ? o.who : 'carlos', { message, context: o.context ?? context, history: o.history ?? [], speak: false, hold: o.hold !== false, tz: 'America/New_York', eventIds: o.eventIds })
     const waiting = { rene: eventsOf('rene').length, pushes: got.length }
-    const done = a.commit && o.say !== false ? await call('POST /chat', 'who' in o ? o.who : 'carlos', { commit: a.commit, reply: a.reply, actions: a.actions, tz: 'America/New_York' }) : a
+    const done = a.commit && o.say !== false ? await call('POST /chat', 'who' in o ? o.who : 'carlos', { commit: a.commit, reply: a.reply, actions: a.actions, tz: 'America/New_York', eventIds: o.eventIds }) : a
     await new Promise((r) => setTimeout(r, 30))
     return { a, done, waiting, event: (done.actions ?? a.actions)?.find((x: any) => x.name === 'add_event')?.input, reply: done.reply ?? a.reply }
   }
@@ -367,6 +372,65 @@ async function main() {
   await save([{ ...mine, id: 'h3', start: lastWeek('14:00'), end: lastWeek('14:30'), repeat: undefined }])
   await save([])
   ok('one that is over, cleared from her calendar: nobody is told it was cancelled', guestOf('rene').length === 1 && got.length === 0, got)
+
+  console.log('Invited through Google: the ones who use the app hear it there too')
+  reset()
+  mails = 0
+  const online = `Current time: x (${new Date().toISOString().slice(0, 10)} 00:00).\n\nNames:\n- Rene <rene@example.com>\n- Nora <nora@example.com>\n- Rob <rg@work.com>\n\nGoogle Calendar: connected as gina@example.com. The events below are her Google Calendar.\nOnly the items below exist.\nAll events:\n`
+  const asGina = (calls: { name: string; input: any }[], message: string, events = '- none', eventIds = {}, last = 'Should I send the invitations?') =>
+    ask(calls, message, { who: 'gina', context: online + events, eventIds, history: [{ role: 'user', text: 'Invite Rene and Nora' }, { role: 'assistant', text: last }] })
+  const pushed = () => got.map((g) => [g.token === phone('rene') ? 'rene' : g.token, g.body.aps.alert.title, g.body.aps.alert.body])
+  r = await asGina(add({ guests: ['Rene', 'Nora'], confirmed: true, repeat: undefined }), 'Yes')
+  ok('the invitation is on Google, and on the phone of the one who uses the app', gcal.length === 1 && gcal[0].body.attendees.length === 2 && got.length === 1 && pushed()[0][0] === 'rene' && pushed()[0][1] === 'Invitation from Gina' && /^AI News\n.* 9:00 AM$/.test(pushed()[0][2]), { gcal, got })
+  ok('it is not put on their own calendar as well: Google already does', guestOf('rene').length === 0)
+  const [gid] = gcal.map((e) => e.id)
+  const line = '- [e1] Tomorrow, 9:00 AM–9:30 AM: AI News · guests: rene@example.com, nora@example.com'
+  gcal[0].body.start = { dateTime: iso('14:00') }
+  gcal[0].body.end = { dateTime: iso('14:30') }
+  r = await asGina([{ name: 'delete_item', input: { ref: 'e1' } }, ...add({ start: '10:00', end: '10:30', repeat: undefined })], 'Move AI News to 10', line, { e1: gid }, 'Done.')
+  ok('moved by voice: they hear the new time', gcal.length === 1 && got.length === 1 && pushed()[0][1] === 'New time from Gina' && /10:00 AM$/.test(pushed()[0][2]), { got, toolSaid })
+  const byHand = async (route: string, body?: object, id = gid) => {
+    got = []
+    const res = (await handler({ routeKey: route, headers: { authorization: `Bearer ${'gina'.padEnd(24, '_')}` }, body: body && JSON.stringify(body), pathParameters: { id }, requestContext: {} } as any)) as any
+    return res.statusCode
+  }
+  await byHand('POST /calendar/events', { id: gid, title: 'AI Weekly', tz: 'America/New_York' })
+  ok('renamed by hand: they hear of the change', got.length === 1 && pushed()[0][1] === 'Change from Gina' && /^AI Weekly\n/.test(pushed()[0][2]), got)
+  gcal[0].body.start = { dateTime: iso('16:00') }
+  await byHand('POST /calendar/events', { id: gid, when: { date: day, endDate: day, start: '11:00', end: '12:00' }, tz: 'America/New_York' })
+  ok('moved by hand: they hear the new time, on her clock', got.length === 1 && pushed()[0][1] === 'New time from Gina', got)
+  await byHand('POST /calendar/events', { id: gid, calendar: 'board', tz: 'America/New_York' })
+  ok('only her own calendar colour changed: they hear nothing', got.length === 0, got)
+  gcal[0].body.end = { dateTime: iso('17:00') }
+  ok('deleted by hand: they hear it was cancelled', (await byHand('DELETE /calendar/events/{id}')) === 204 && gcal.length === 0 && got.length === 1 && pushed()[0][1] === 'Cancelled by Gina' && pushed()[0][2] === 'AI Weekly', got)
+  await asGina(add({ guests: ['Rene'], confirmed: true, repeat: undefined }), 'Yes')
+  gcal[0].body.end = { dateTime: iso('14:30') }
+  got = []
+  r = await ask([{ name: 'delete_item', input: { ref: 'e1' } }], 'Borra AI News', { who: 'gina', context: online + line, eventIds: { e1: gcal[0].id } })
+  ok('deleted by voice: they hear it', gcal.length === 0 && got.length === 1 && /Cancelled by Gina|Gina canceló/.test(pushed()[0][1]), got)
+  const put = (body: object) => (gcal.length = 0, gcal.push({ id: 'gx', body: { summary: 'AI News', start: { dateTime: iso('14:00') }, end: { dateTime: iso('14:30') }, attendees: [{ email: 'gina@example.com', self: true }, { email: 'rene@example.com' }], ...body } }))
+  put({ organizer: { self: false } })
+  await byHand('DELETE /calendar/events/{id}', undefined, 'gx')
+  ok("somebody else's meeting taken off her calendar: nobody is told it was cancelled", gcal.length === 0 && got.length === 0, got)
+  put({ end: { dateTime: new Date(Date.now() - 3_600_000).toISOString() } })
+  await byHand('DELETE /calendar/events/{id}', undefined, 'gx')
+  ok('nor of one that is over', gcal.length === 0 && got.length === 0, got)
+  put({ extendedProperties: { private: { reminder: '1' } } })
+  await byHand('DELETE /calendar/events/{id}', undefined, 'gx')
+  ok('nor of the copy of a reminder (it reaches them as a reminder)', gcal.length === 0 && got.length === 0, got)
+  // René signs in with Apple; his Google Calendar has another address
+  const google = { ...table.get('USER#rene|GOOGLE') }
+  table.set('USER#rene|GOOGLE', { ...google, google: 'rg@work.com', refresh: Buffer.from('sealed:refresh').toString('base64') })
+  userinfo = { email: 'rg@work.com', email_verified: false }
+  await call('GET /me', 'rene')
+  ok('an address Google did not check is nobody\'s', !table.has('EMAIL#rg@work.com|USER'))
+  userinfo = { email: 'rg@work.com', email_verified: true }
+  await call('GET /me', 'rene')
+  await asGina(add({ guests: ['Rob'], confirmed: true, repeat: undefined }), 'Yes', '- none')
+  ok('invited at the address of the Google Calendar they connected: their phone too', got.length === 1 && pushed()[0][0] === 'rene', { got, toolSaid })
+  table.set('USER#rene|GOOGLE', google)
+  gcal.length = 0
+  ok('no email of ours goes out', mails === 0)
 
   console.log('A yes after the email went out')
   const draft = [{ name: 'draft_email', input: { to_name: 'Rene', subject: 'Budget', body: 'Hello' } }]

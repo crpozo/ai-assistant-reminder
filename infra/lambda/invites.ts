@@ -148,6 +148,30 @@ export function whenWords(i: Pick<Invite, 'date' | 'start' | 'allDay' | 'repeat'
   return again ? `${day} · ${again}` : day
 }
 
+/** What the notification says first: who did what. */
+export type News = 'invite' | 'moved' | 'changed' | 'cancelled'
+const headline = (what: News, name: string, spanish?: boolean): string => {
+  if (!spanish) return `${{ invite: 'Invitation from', moved: 'New time from', changed: 'Change from', cancelled: 'Cancelled by' }[what]} ${name}`
+  return what === 'cancelled' ? `${name} canceló` : `${{ invite: 'Invitación', moved: 'Nueva hora', changed: 'Cambio' }[what]} de ${name}`
+}
+
+/**
+ * Guests of a meeting on her Google Calendar, whom Google tells by email: the ones who use the app with that address
+ * hear it on their phone too. Never throws: the meeting is already written.
+ */
+export async function tellGuests(sender: string, emails: string[], what: News, m: Pick<Invite, 'title' | 'date' | 'start' | 'allDay' | 'repeat' | 'spanish'>): Promise<void> {
+  await Promise.all(
+    [...new Set(emails.map((e) => e.toLowerCase()))].slice(0, 30).map(async (email) => {
+      try {
+        const guest = await reach(sender, email)
+        if (typeof guest !== 'string') await pushNote(guest.userId, headline(what, guest.name, m.spanish), what === 'cancelled' ? m.title : `${m.title}\n${whenWords(m)}`)
+      } catch (err) {
+        console.warn('Guest not notified', { name: (err as Error).name, message: (err as Error).message })
+      }
+    })
+  )
+}
+
 // ---------- Sending ----------
 /** Puts the meeting on each guest's calendar and tells their phone. `failed`: the addresses it did not reach. */
 export async function sendInvites(sender: string, i: Invite): Promise<{ sent: string[]; failed: string[] }> {
@@ -180,8 +204,7 @@ export async function sendInvites(sender: string, i: Invite): Promise<{ sent: st
         copy.doc = id
       }
       copies.push(copy)
-      const title = i.spanish ? `${i.again ? 'Nueva hora' : i.changed ? 'Cambio' : 'Invitación'} de ${guest.name}` : `${i.again ? 'New time' : i.changed ? 'Change' : 'Invitation'} from ${guest.name}`
-      await pushNote(guest.userId, title, `${i.title}\n${whenWords(i)}`)
+      await pushNote(guest.userId, headline(i.again ? 'moved' : i.changed ? 'changed' : 'invite', guest.name, i.spanish), `${i.title}\n${whenWords(i)}`)
     } catch (err) {
       console.warn('Invitation not delivered', { name: (err as Error).name, message: (err as Error).message })
       failed.push(email)
@@ -267,7 +290,7 @@ export async function withdrawInvites(sender: string, ids: string[], o: { spanis
         if (c.doc) await changeEvents(c.userId, (events) => (events.some((e) => (e as { id?: unknown } | null)?.id === c.doc) ? events.filter((e) => (e as { id?: unknown } | null)?.id !== c.doc) : undefined))
         if (c.google) await deleteEvent(c.userId, c.google)
         const name = o.quiet ? undefined : (await nameOf(sender)) || 'Hey Reminders'
-        if (name) await pushNote(c.userId, o.spanish ? `${name} canceló` : `Cancelled by ${name}`, s.title)
+        if (name) await pushNote(c.userId, headline('cancelled', name, o.spanish), s.title)
       } catch (err) {
         console.warn('Invitation not withdrawn', { name: (err as Error).name, message: (err as Error).message })
       }
@@ -292,7 +315,7 @@ const own = (events: unknown[]): Map<string, Own> =>
   new Map((events as Own[]).filter((e) => e && typeof e.id === 'string' && typeof e.title === 'string' && !Number.isNaN(Date.parse(e.start)) && !Number.isNaN(Date.parse(e.end))).map((e) => [e.id, e]))
 const isOver = (e: Own) => !e.repeat && Date.parse(e.allDay ? e.start : e.end) < Date.now() - (e.allDay ? 86_400_000 : 0)
 /** The day and time of an instant on the clock of `tz`: ["2026-12-28", "09:00"]. */
-const onClock = (iso: string, tz: string) =>
+export const onClock = (iso: string, tz: string) =>
   new Date(iso).toLocaleString('sv-SE', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).split(' ')
 
 /**
