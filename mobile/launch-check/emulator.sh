@@ -5,6 +5,9 @@ set -eu
 IMAGE="$1"
 SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 TOOLS="$SDK/cmdline-tools/latest/bin"
+# (avdmanager and the emulator each look somewhere else unless both are told where)
+export ANDROID_AVD_HOME="$HOME/.android/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 (yes || true) | "$TOOLS/sdkmanager" --licenses > /dev/null 2>&1 || true
 (yes || true) | "$TOOLS/sdkmanager" --install "$IMAGE" emulator platform-tools > /dev/null
 echo no | "$TOOLS/avdmanager" create avd --force -n launch -k "$IMAGE" -d pixel_7 > /dev/null
