@@ -757,13 +757,17 @@ const YES = /^\P{L}*(yes|yeah|yep|sure|s[ií]|ok|okay|correct|correcto|dale|clar
 // may add a sentence after the question, such as the hint about connecting Google Calendar). '' when it asks nothing,
 // or she cut it short (kept ending in "…").
 const HINT = /\s*(si conectas tu google calendar[^.?]*\.|if you connect your google calendar[^.?]*\.)\s*$/i
+// The same request for her go-ahead, said without a question ("…; dime si lo confirmo.", "Let me know if I should set it."):
+// her "sí" answers it just the same, so it is not asked a second time
+const WANTS_YES =
+  /(?<!\p{L})(?:(?:dime|d[ií]game|av[ií]same|ind[ií]came)\s+si\s+(?:l[oa]s?\s+)?(?:confirmo|env[ií]o|programo|guardo|agrego|pongo|mando)|conf[ií]rma(?:me|lo)|(?:let me know|tell me)\s+(?:if|whether)\s+(?:i should|you want me to|you'd like me to)\s+(?:set|send|schedule|add|save|go ahead)|(?:just )?say (?:yes|the word)|di(?:me)? que s[ií])(?!\p{L})[^.?!]{0,60}[.!]?\s*$/iu
 export function asking(reply = ''): string {
   const text = reply.replace(HINT, '').trim()
   if (/…$/.test(text)) return ''
-  return text.match(/^[\s\S]*\?(?=[^?]{0,160}$)/)?.[0] ?? ''
+  return text.match(/^[\s\S]*\?(?=[^?]{0,160}$)/)?.[0] ?? (WANTS_YES.test(text) ? text : '')
 }
 /** Pamina's reply asked for her go-ahead ("¿Lo confirmo?", "Should I set it?"). */
-const offered = (reply = ''): boolean => OFFERED.test(asking(reply))
+const offered = (reply = ''): boolean => OFFERED.test(asking(reply)) || WANTS_YES.test(reply.replace(HINT, '').trim())
 
 // Other short ways to give it ("Perfecto", "Está bien", "Sounds good"): only as a whole short answer with no "but" in it
 const NODS = /^\P{L}*(perfect[oa]?|est[aá] bien|muy bien|bien|bueno|vale|de acuerdo|listo|exact[oa]|exactly|as[ií] es|as[ií] est[aá] bien|confirmad[oa]|confirm[oa]?|env[ií]al[oa]|m[aá]ndal[oa]|gu[aá]rdal[oa]|progr[aá]mal[oa]|cr[eé]al[oa]|ponl[oa]|sounds good|looks good|good|great|fine|alright|all right|right|that's right|that is right|that's it|absolutely|definitely|of course|por supuesto|desde luego)(?!\p{L})/iu

@@ -236,6 +236,17 @@ console.log('Hours the model gets wrong')
   ok('just twelve: as the model had it', at('Recuérdame mañana a las 12 comer.', { date: '2026-12-28', time: '12:00' }), '2026-12-28 12:00')
 }
 console.log('She asks for nothing')
+{
+  // Her own reminder is saved ("Listo…") and the one for Ana waits for her yes, asked without a question mark
+  const waits = 'Listo, tu recordatorio de la reunión de equipo se repetirá todos los lunes a las nueve de la mañana. Para Ana, el recordatorio va por correo a Ana, con el mismo texto y horario; dime si lo confirmo.'
+  ok('"dime si lo confirmo" asks for her yes', asking(waits) !== '', true)
+  ok('…so her yes is an answer, not a nod to something done', nothingAsked('Sí.', waits), false)
+  ok('in English', asking("Your reminder is set. Ana's would go by email every Monday at 9. Let me know if I should set it.") !== '', true)
+  ok('"confírmame y lo envío"', asking('El correo para Carlos está listo. Confírmame y lo envío.') !== '', true)
+  ok('an offer of a time is no such request', asking('Listo, anoté la tarea de llamar al banco para mañana. Dime a qué hora y te pongo un recordatorio.'), '')
+  ok('a plain confirmation is no such request', asking('Listo, te lo recuerdo mañana a las nueve de la mañana.'), '')
+  ok('…and her "sí" after it asks for nothing', nothingAsked('Sí.', 'Listo, te lo recuerdo mañana a las nueve de la mañana.'), true)
+}
 ok('she took it back in the same message', nothingAsked('Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo.'), true)
 ok('in English', nothingAsked('Remind me tomorrow at 9 to call the bank. Actually, never mind.'), true)
 ok('a request that only mentions leaving something', nothingAsked('Recuérdame mañana a las 9 decirle a Juan que mejor no venga el lunes.'), false)
