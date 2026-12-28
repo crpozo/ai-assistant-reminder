@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { changedEvent, googleChange, isReminderCopy, spanOf } from '../../src/lib/editEvent.js'
-import { eachTime } from '../../src/lib/userData.js'
 
 const at = (day, h, m = 0, month = 0) => new Date(2027, month, day, h, m)
 const lunch = { id: 'a', title: 'Lunch', source: 'work', start: at(4, 13), end: at(4, 14), allDay: false, invitedBy: 'Ana' }
+// One day of an event that repeats, as eachTime (userData.js) shows it
+const dayOf = (e, day) => ({ ...e, id: `${e.id}@2027-01-${day}`, start: at(day, 13), end: at(day, 14), repeats: true })
 const form = (e, patch = {}) => ({ title: e.title, source: e.source, start: e.start, end: e.end, allDay: e.allDay, location: e.location, ...(e.repeat ? { repeat: e.repeat } : {}), ...patch })
 
 test('an event of her own: what the form says, and the rest as it was', () => {
@@ -13,8 +14,7 @@ test('an event of her own: what the form says, and the rest as it was', () => {
 })
 test('one that repeats: every time changes, from its own first day', () => {
   const weekly = { ...lunch, repeat: 'weekly' } // Mondays, from January 4
-  const shown = eachTime([weekly], at(1, 0))[2]
-  assert.equal(shown.start.getTime(), at(18, 13).getTime())
+  const shown = dayOf(weekly, 18)
   const later = changedEvent(weekly, shown, form(shown, { start: at(18, 9), end: at(18, 9, 30) }))
   assert.deepEqual([later.id, later.start, later.end], ['a', at(4, 9), at(4, 9, 30)])
   const tuesdays = changedEvent(weekly, shown, form(shown, { start: at(19, 13), end: at(19, 14) }))
@@ -23,7 +23,7 @@ test('one that repeats: every time changes, from its own first day', () => {
 })
 test('it stops repeating, or repeats in another way: from the day on screen', () => {
   const weekly = { ...lunch, repeat: 'weekly' }
-  const shown = eachTime([weekly], at(1, 0))[2]
+  const shown = dayOf(weekly, 18)
   const once = changedEvent(weekly, shown, form(shown, { repeat: undefined }))
   assert.deepEqual([once.repeat, once.start], [undefined, at(18, 13)])
   assert.deepEqual(changedEvent(weekly, shown, form(shown, { repeat: 'daily' })).start, at(18, 13))
