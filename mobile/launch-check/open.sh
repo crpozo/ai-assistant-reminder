@@ -9,6 +9,8 @@ FAILED=0
 
 # Where on the screen is the button with this text? ("x y", or nothing)
 where() {
+  # (a screen that keeps moving, like Pamina's sphere, cannot be read: then it says nothing rather than the screen before)
+  rm -f out/ui.xml; adb shell rm -f /sdcard/ui.xml > /dev/null 2>&1
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml out/ui.xml > /dev/null 2>&1
   # (a slow emulator says that its own home screen isn't responding, on top of the app: wait for it)
@@ -18,6 +20,7 @@ where() {
     adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
     adb pull /sdcard/ui.xml out/ui.xml > /dev/null 2>&1
   fi
+  [ -f out/ui.xml ] || return 0
   python3 - "$1" << 'PY'
 import re, sys
 xml = open('out/ui.xml', encoding='utf8', errors='replace').read()
@@ -27,7 +30,7 @@ if m:
     print((a[0] + a[2]) // 2, (a[1] + a[3]) // 2)
 PY
 }
-texts() { python3 -c "import re;print(' | '.join(t for t in re.findall(r'text=\"([^\"]+)\"', open('out/ui.xml', encoding='utf8', errors='replace').read()))[:600])"; }
+texts() { [ -f out/ui.xml ] && python3 -c "import re;print(' | '.join(t for t in re.findall(r'text=\"([^\"]+)\"', open('out/ui.xml', encoding='utf8', errors='replace').read()))[:600])" || echo "(not readable: see the picture)"; }
 
 # Is the app alive? Writes the screen, the crash log and what is on top.
 check() {
