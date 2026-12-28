@@ -29,6 +29,23 @@ El inicio de sesión con Google no usa el paquete ni las huellas (va por la web 
 servidor de notificaciones tampoco cambia, porque el proyecto de Firebase es el mismo. En los teléfonos de prueba hay que
 desinstalar la app anterior: las dos responden a `heyreminders://`.
 
+### Antes de subir un `.aab` a Google Play: comprobar que abre
+
+El 28 de diciembre de 2026 la versión que estaba en Google Play (compilación 8) se cerraba en cuanto se salía de la pantalla
+de inicio de sesión («Not now» o «Continue with Google») y, desde entonces, cada vez que se abría. Causa: el `.aab` de Google
+Play era la única compilación con *minify* (R8) activado, y R8 quitaba el constructor que Expo busca en la vista de la esfera
+(`java.lang.IllegalStateException: Didn't find a correct constructor`). El APK de prueba siempre se compiló sin *minify*, por
+eso en los teléfonos de prueba funcionaba.
+
+- Desde la compilación 9, `mobile.yml` compila el `.aab` sin *minify*, igual que el APK de prueba. **Hay que lanzar «Native
+  app > Run workflow» desde `main`** (o desde una rama que ya tenga ese cambio): una rama anterior vuelve a generar el `.aab`
+  que se cierra.
+- «Actions > Android launch check > Run workflow» instala en teléfonos emulados (Android 15 y 17, este con páginas de 16 KB)
+  el `.aab` de la compilación que diga `mobile/launch-check/run.json` (`playRun`: el número de la ejecución de «Native app»),
+  lo abre como instalación nueva, pulsa «Not now» y «Continue with Google» y falla si la app se cierra. Deja capturas y el
+  registro del fallo en Artifacts. Con `"build": true` además compila la rama con y sin *minify*.
+- Lo que esa comprobación no cubre: un teléfono real, terminar el inicio de sesión con Google, la voz y las notificaciones.
+
 ## Qué incluye
 
 - Micrófono para la voz y regreso del inicio de sesión con Google por `heyreminders://signin`.
