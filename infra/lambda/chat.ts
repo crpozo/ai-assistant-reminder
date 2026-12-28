@@ -657,6 +657,8 @@ export function fixTwelve(action: Action, message: string): void {
   }
 }
 
+// She asks for it again and again, whether or not it can repeat that way ("cada dos días", "every other day")
+const CADENCE = /(?<!\p{L})(cada|tod[oa]s l[oa]s (d[ií]as|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bados|domingos|semanas|meses)|a diario|diariamente|de lunes a viernes|entre semana|every|each|daily|weekly|monthly|weekdays)(?!\p{L})/iu
 // (earlier: what she said just before, when this message only completes it: "Recuérdame mañana" … "a las nueve llamar al contador")
 export function fixHalfDay(action: Action, message: string, context?: string, moved = false, earlier = ''): void {
   if (action.name !== 'add_event' && action.name !== 'add_reminder') return
@@ -690,7 +692,10 @@ export function fixHalfDay(action: Action, message: string, context?: string, mo
     }
   }
   // Waking up, breakfast, a flight, a pill, the gym: the early hour is what she means
-  const early = EARLY.test(message)
+  // (and one that repeats, "todos los días a las 8", "cada dos días a las 8": a habit starts at its next morning, not tonight)
+  // (from seven on: "todos los días a las 5" is still the afternoon)
+  const habit = (Boolean((action.input as { repeat?: unknown }).repeat) || CADENCE.test(message)) && h % 12 >= 7
+  const early = EARLY.test(message) || habit
   // Only this evening is still ahead...
   if (now && input.date === now[1] && am <= now[2] && pm > now[2]) {
     if (!early) return toPm()
