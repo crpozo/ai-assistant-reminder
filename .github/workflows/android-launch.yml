@@ -39,7 +39,10 @@ jobs:
           RUN="$(jq -r .playRun mobile/launch-check/run.json)"
           gh run download "$RUN" --repo "$GITHUB_REPOSITORY" --name hey-reminders-google-play --dir aab
           curl -fsSL -o bundletool.jar https://github.com/google/bundletool/releases/download/1.18.1/bundletool-all-1.18.1.jar
-          java -jar bundletool.jar build-apks --bundle=aab/app-release.aab --output=app.apks --mode=universal
+          # (signed with a throwaway key so the emulator takes it: Google Play signs the real one with its own)
+          keytool -genkeypair -keystore test.keystore -storepass android -keypass android -alias test -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Launch check" > /dev/null 2>&1
+          java -jar bundletool.jar build-apks --bundle=aab/app-release.aab --output=app.apks --mode=universal \
+            --ks=test.keystore --ks-pass=pass:android --ks-key-alias=test --key-pass=pass:android
           unzip -q -o app.apks universal.apk
           ls -la universal.apk
       - name: Let the emulator use the processor
