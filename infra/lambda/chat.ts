@@ -124,6 +124,8 @@ tells you what to say and ask. For a new address, read back the reminder, the da
 just the address again, slowly, letter by letter if needed.
 A reminder for somebody else ("mándales un recordatorio a mis hijos", "send Carlos a reminder") goes by email to that person the same way: if you
 don't have their address, ask for it (and for what it should say, if she didn't tell you). Never say you can only remind her.
+When she says no to something you only proposed ("No", "No, mejor no lo mandes", "Never mind"), nothing was saved: say so in one short sentence
+("Entendido, no lo envío." / "Okay, I won't set it.") and ask nothing more.
 For somebody else and for her too ("remind Ana and me", "recuérdanos a Ana y a mí"): two add_reminder calls. Hers is an ordinary reminder in the app, with no email
 at all: save it right away, never ask for her own address for it and never say you couldn't set hers. The other person's goes by email as above.
 Once it is set, with Google Calendar connected it is also an event on her Google Calendar with that person invited (Google sends them the
@@ -434,6 +436,10 @@ async function askModel(
           // (unless its Google Calendar event is gone: then it is made again, in place of that one)
           const again = twin && offCalendar(action.input, context) ? twin : undefined
           if (twin && !again) return { toolResult: { toolUseId: call.toolUseId, status: 'error', content: [{ json: { error: ALREADY } }] } }
+          // The very same thing asked for twice in one answer (the model repeating its own call): it is saved once
+          if (twiceInOneAnswer(action, actions)) {
+            return { toolResult: { toolUseId: call.toolUseId, status: 'success', content: [{ json: { result: 'Saved, once: this is the same one you already saved in this answer.', ...action.input } }] } }
+          }
           if (again) actions.push({ name: 'delete_item', input: { ref: again } })
           if (old) actions.push({ name: 'delete_item', input: { ref: old } })
           // "Que sea todos los días": the one that came once gives way to the one that repeats
@@ -499,6 +505,10 @@ const GOODBYE =
 
 // The reply is spoken: drop markdown the model sometimes writes anyway (bullets, bold, headings)
 export function spoken(text: string): string {
+  // The model corrected itself out loud ("…¿Quieres que lo deje así? Wait, I shouldn't ask a follow-up question.
+  // Corrected: Entendido, no lo envío."): she hears only the corrected answer
+  const second = text.match(/(?<!\p{L})(?:wait|espera),[^:]{0,160}(?:corrected|correction|corregido|correcci[oó]n)[^:]{0,40}:\s*([\s\S]{3,})$/iu)
+  if (second) text = second[1]
   return text
     .replace(/\*\*|__|`|^#+\s*/gm, '')
     .replace(/^\s*(?:[-*•]|\d+[.)])\s+(.*?)[.;:]?\s*$/gm, '$1.') // a list item becomes a sentence
@@ -749,6 +759,13 @@ const CLAIMED =
 const PROMISED =
   /(?<!\p{L})(te (lo |la |los |las )?(recuerdo|recordar[eé]|aviso|avisar[eé])|(recordatorio|aviso)\P{L}+(\p{L}+\P{L}+){0,8}?(est[aá]|qued[oó]|queda) (ajustad|cambiad|actualizad|programad|movid|list|puest|configurad)[ao]|i('ll| will) remind you|reminder\P{L}+(\p{L}+\P{L}+){0,8}?(is|has been|was) (now |already )?(set|updated|changed|rescheduled|moved))(?!\p{L})/iu
 
+/** An event, task or reminder of her own that this same answer already saved, field for field. */
+export function twiceInOneAnswer(action: Action, saved: Action[]): boolean {
+  if (!['add_event', 'add_task', 'add_reminder'].includes(action.name) || action.input.emailId) return false
+  const same = JSON.stringify(action.input)
+  return saved.some((x) => x.name === action.name && JSON.stringify(x.input) === same)
+}
+
 // Pamina's last reply asked for her go-ahead, and her answer gives it
 const OFFERED = /(should i (set|send|add|schedule) it|shall i (set|send|add|schedule) it|¿lo confirmo|¿l[oa] (programo|env[ií]o|agrego|pongo))\?\s*$/i
 const YES = /^\P{L}*(yes|yeah|yep|sure|s[ií]|ok|okay|correct|correcto|dale|claro|please|por favor|go ahead|do it|set it|send it|hazlo|adelante)(?!\p{L})(?!.*(?<!\p{L})(no|not|don't|wait|espera)(?!\p{L}))/iu
@@ -815,7 +832,10 @@ export function nothingAsked(message: string, lastReply = ''): boolean {
   if (agrees(message) && !cut && !asking(lastReply) && (DONE.test(lastReply) || CLAIMED.test(lastReply) || PROMISED.test(lastReply))) return true
   const proposed = cut || offered(lastReply)
   const short = message.trim().split(/\s+/).length
-  return proposed && /^\P{L}*no(?!\p{L})/iu.test(message) && (short <= 2 || DROPS.test(message)) && !CHANGING.test(message) && !SAVED_ONE.test(message) && saidTimes(message).length === 0
+  // ("No, mejor no lo mandes", "No, better not", "Actually, never mind": "mejor" and "actually" change nothing here)
+  const plain = message.replace(/(?<!\p{L})(?:(?:mejor|better|rather) (?=not?(?!\p{L}))|actually,? (?=(?:no|not|don't|never ?mind|forget)(?!\p{L})))/giu, '')
+  const drops = short <= 2 || DROPS.test(message) || plain !== message
+  return proposed && /^\P{L}*no(?!\p{L})/iu.test(message) && drops && !CHANGING.test(plain) && !SAVED_ONE.test(message) && saidTimes(message).length === 0
 }
 
 const ALREADY =

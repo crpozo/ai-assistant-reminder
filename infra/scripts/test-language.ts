@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, namedWithPlus, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
-import { agrees, asking, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, settled } from '../lambda/chat'
+import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, settled } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -247,6 +247,24 @@ console.log('She asks for nothing')
   ok('a plain confirmation is no such request', asking('Listo, te lo recuerdo mañana a las nueve de la mañana.'), '')
   ok('…and her "sí" after it asks for nothing', nothingAsked('Sí.', 'Listo, te lo recuerdo mañana a las nueve de la mañana.'), true)
 }
+{
+  const asks = 'Es para Carlos, por correo: "Enviar el contrato", mañana a las 4:00 de la tarde, una sola vez. ¿Lo confirmo?'
+  ok('"No, mejor no lo mandes" to what was only proposed asks for nothing', nothingAsked('No, mejor no lo mandes.', asks), true)
+  ok('"No, better not"', nothingAsked('No, better not.', 'Carlos gets it by email tomorrow at 4 PM. Should I set it?'), true)
+  ok('"No, actually never mind"', nothingAsked('No, actually never mind.', 'Carlos gets it by email tomorrow at 4 PM. Should I set it?'), true)
+  ok('"No, mejor a las 5" is a change', nothingAsked('No, mejor a las 5.', asks), false)
+  ok('"No, mejor mándaselo a Ana" is a change', nothingAsked('No, mejor mándaselo a Ana.', asks), false)
+  ok('second thoughts said aloud are not heard', spoken("Entendido, no envío nada. ¿Quieres que lo deje sin programar? Wait, I shouldn't ask a follow-up question. Corrected: Entendido, no lo envío."), 'Entendido, no lo envío.')
+  ok('an ordinary reply is left alone', spoken('Listo, te lo recuerdo mañana a las nueve.'), 'Listo, te lo recuerdo mañana a las nueve.')
+  ok('"espera" in an ordinary reply is left alone', spoken('Claro, espera, lo busco: tienes una reunión a las tres.'), 'Claro, espera, lo busco: tienes una reunión a las tres.')
+}
+{
+  const lunch = { name: 'add_event', input: { title: 'Lunch with the team', date: '2027-01-01', start: '12:00', end: '13:00', allDay: false, calendar: 'work' } }
+  ok('the same event twice in one answer is saved once', twiceInOneAnswer({ ...lunch, input: { ...lunch.input } }, [lunch]), true)
+  ok('another event the same day is saved', twiceInOneAnswer({ ...lunch, input: { ...lunch.input, start: '15:00', end: '16:00' } }, [lunch]), false)
+  ok('the first one is saved', twiceInOneAnswer(lunch, []), false)
+  ok('a delete is never dropped', twiceInOneAnswer({ name: 'delete_item', input: { ref: 'r1' } }, [{ name: 'delete_item', input: { ref: 'r1' } }]), false)
+}
 ok('she took it back in the same message', nothingAsked('Recuérdame mañana a las 9 llamar al banco. No, mejor no, déjalo.'), true)
 ok('in English', nothingAsked('Remind me tomorrow at 9 to call the bank. Actually, never mind.'), true)
 ok('a request that only mentions leaving something', nothingAsked('Recuérdame mañana a las 9 decirle a Juan que mejor no venga el lunes.'), false)
@@ -260,7 +278,7 @@ ok('"Perfecto, gracias" after it was done', nothingAsked('Perfecto, gracias.', D
 ok('"Sí" to the question is an answer', nothingAsked('Sí.', ASK_ES), false)
 ok('"Perfecto" that cut the reading is an answer', nothingAsked('Perfecto.', CUT_ES), false)
 ok('"Sí, y otro para Ana" after it was done', nothingAsked('Sí, y pon otro para Ana el martes a las tres.', DONE_ES), false)
-ok('"No, mejor no lo mandes" to the question', nothingAsked('No, mejor no lo mandes.', ASK_ES), false) // "mejor": it may be a change; the model decides
+ok('"No, mejor no lo mandes" to the question', nothingAsked('No, mejor no lo mandes.', ASK_ES), true) // "mejor no" drops it; "mejor a las 5" is a change
 ok('"No, no lo mandes" to the question', nothingAsked('No, no lo mandes.', ASK_ES), true)
 ok('"No, espera, no lo mandes" that cut the reading', nothingAsked('No, espera, no lo mandes.', CUT_ES), true)
 ok('"No." to the question', nothingAsked('No.', ASK_ES), true)
