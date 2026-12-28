@@ -2,7 +2,7 @@
 //   npm run test:language    (no AWS, no cost)
 import { check, contactNamed, spokenEmail, usefulNote } from '../lambda/actions'
 import { guessAddress, namedWithPlus, plusWritten, resolveAddress, spokenAddress, writtenAddresses } from '../lambda/address'
-import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, sameTask, settled, yesToNothing } from '../lambda/chat'
+import { agrees, asking, spoken, twiceInOneAnswer, emailReminder, heardInstead, lastReadBack, fixHalfDay, fixPast, fixTwelve, nothingAsked, hourPassed, languageHint, languageOf, rightName, sameTask, settled, yesToNothing, emailGone } from '../lambda/chat'
 import { withButton } from '../lambda/mail'
 import { scheduleOf } from '../lambda/scheduler'
 import { isSpanish } from '../../src/lib/useVoice.js'
@@ -106,6 +106,14 @@ for (const [said, last, nothing] of [
   ['Sí, y escríbele otro a Juan.', 'Listo, el correo para Ana va en camino.', false],
   ['Siete', 'Listo.', false],
 ] as const) ok(`"${said}" after "${last}"`, yesToNothing(said, last), nothing)
+for (const [said, last, went] of [
+  ['Sí.', 'Listo, el correo para Ana va en camino.', true],
+  ['Ok, gracias', 'Listo, enviado a Ana.', true],
+  ['Yes.', 'Your email to Ana is on its way. Anything else?', true],
+  ['Sí.', 'Listo, agregué la tarea.', false],
+  ['Sí.', 'Todavía no he enviado nada.', false],
+  ['Sí, y otro a Juan', 'Listo, el correo para Ana va en camino.', false],
+] as const) ok(`it went out: "${said}" after "${last}"`, emailGone(said, last), went)
 console.log('The question is not the last thing said')
 const HINT_ES = 'Listo, te lo recuerdo mañana a la una. Para Genesis, el recordatorio dirá "Happy birthday, Genesis!" y saldrá por correo mañana a la una de la tarde, una sola vez. ¿Lo confirmo? Si conectas tu Google Calendar, también lo pongo ahí.'
 ok('a question before the Google Calendar hint', asking(HINT_ES).endsWith('¿Lo confirmo?'), true)

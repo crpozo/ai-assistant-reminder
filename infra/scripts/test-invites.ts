@@ -70,10 +70,12 @@ let mails = 0
 let toolCalls: { name: string; input: any }[] = []
 let toolSaid = ''
 let seen = '' // the context it was given
+let heard = '' // her message, with what the server adds to it
 ;(BedrockRuntimeClient.prototype as any).send = async (cmd: any) => {
   const last = cmd.input.messages.at(-1)
   const results = last.content.filter((c: any) => c.toolResult)
   seen = JSON.stringify(cmd.input.system)
+  if (!results.length) heard = last.content[0].text
   if (!results.length) return { stopReason: 'tool_use', output: { message: { role: 'assistant', content: toolCalls.map((c, n) => ({ toolUse: { toolUseId: `t${n}`, ...c } })) } } }
   toolSaid = JSON.stringify(last.content)
   const asks = results.some((r: any) => r.toolResult.status === 'error')
@@ -369,7 +371,13 @@ async function main() {
   console.log('A yes after the email went out')
   const draft = [{ name: 'draft_email', input: { to_name: 'Rene', subject: 'Budget', body: 'Hello' } }]
   r = await ask(draft, 'Sí.', { history: [{ role: 'user', text: 'Envíalo' }, { role: 'assistant', text: 'Listo, el correo para Rene va en camino.' }] })
+  ok('the model knows it went out, so it never says it did not', /has already gone out/.test(heard) && /Reply in Spanish/.test(heard), heard)
   ok('no second draft', !r.a.actions.some((a: any) => a.name === 'draft_email') && /never draft it again/.test(toolSaid), { toolSaid, actions: r.a.actions })
+  const waiting = `${base}All events:\n- none\n\nUpcoming reminders:\n- [r1] Tomorrow 9:00 AM: Pay rent (by email to sam@example.com, id pamina-00000000-0000-0000-0000-000000000000)`
+  r = await ask([{ name: 'send_email', input: {} }], 'Sí.', { context: waiting, history: [{ role: 'user', text: 'Envíalo' }, { role: 'assistant', text: 'Listo, el correo para Rene va en camino.' }] })
+  ok('nor is a reminder to somebody else sent ahead of its time', mails === 0 && !r.a.commit && !r.a.actions.length, { mails, actions: r.a.actions })
+  r = await ask([{ name: 'send_email', input: {} }], 'Envíalo ya', { context: waiting, history: [{ role: 'user', text: 'Recuérdale a Sam pagar la renta' }, { role: 'assistant', text: 'Listo, le llegará mañana a las nueve.' }] })
+  ok('...unless she asks for it', mails === 1 && r.a.actions.some((a: any) => a.name === 'delete_item' && a.input.ref === 'r1'), { mails, actions: r.a.actions, toolSaid })
   r = await ask(draft, 'Sí.', { history: [{ role: 'user', text: 'Rene no sabe del presupuesto' }, { role: 'assistant', text: '¿Quieres que le escriba un correo a Rene?' }] })
   ok('her yes to writing one still writes it', r.a.actions.some((a: any) => a.name === 'draft_email' && a.input.to === 'rene@example.com'), { toolSaid, actions: r.a.actions })
   r = await ask(draft, 'Escríbele un correo a Rene sobre el presupuesto', { history: [{ role: 'assistant', text: 'Listo, el correo para Ana va en camino.' }] })

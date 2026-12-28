@@ -320,16 +320,22 @@ async function askModel(
 (System: the email address she means is ${address.address}. Use exactly that in tool fields, and when you say it, say it like this: "${spokenAddress(address.address, spanishOut)}". Never repeat what speech recognition wrote.)`
       : `
 (System: she is dictating an email address and speech recognition garbled it. Do not say any address or any part of one (no "${spanishOut ? 'arroba' : 'at'}", no letters), and do not ask anything else yet. Ask her in one short sentence to say it once more, slowly, ${spanishOut ? 'with "arroba" and "punto"' : 'with "at" and "dot"'}, or to add it once in Contacts so you always get it right.)`
+  const refs = refsIn(context)
+  // Her "sí" after "va en camino": left to itself the model writes that email again, or says it was never sent (no draft on screen)
+  const gone = !refs.has('d1') && emailGone(message, replies[replies.length - 1])
+  const goneNote = gone
+    ? `
+(System: that email has already gone out, which is why there is no draft on her screen any more. She is only acknowledging it: call no tool, and answer in one very short sentence (${spanishOut ? '"Perfecto."' : '"Great."'}), or, if you had just asked whether she needs anything else, ask what it is. Never say it was not sent. She does not see this note.)`
+    : ''
   const system = [
     { text: SYSTEM_PROMPT },
     ...(context ? [{ text: `Context:\n${context}` }] : []),
     { text: `Her latest message is in ${language}: reply in ${language}.` },
   ]
   // The language note rides on her message itself: a system hint alone loses to a history in the other language
-  const messages = toMessages(history, `${message}${addressNote}
+  const messages = toMessages(history, `${message}${addressNote}${goneNote}
 
 (Reply in ${language}.)`)
-  const refs = refsIn(context)
   const actions: Action[] = []
   // Addresses this turn is about (worked out from what she dictated, or given back by a tool): shown written on screen
   const addresses: string[] = address?.address ? [address.address] : []
@@ -378,8 +384,10 @@ async function askModel(
     // Reminders by email: the address is checked (and the email scheduled, once she confirmed) before the results go back
     const mail = await Promise.all(
       calls.map((call) =>
-        // (an email drafted in this same answer is what "send it" means, never an older reminder)
-        call.name === 'send_email' && !refs.has('d1') && ![...actions, ...calls].some((x) => x.name === 'draft_email')
+        // (an email drafted in this same answer is what "send it" means, never an older reminder; nor does a yes to nothing send one)
+        call.name === 'send_email' && gone
+          ? { error: NO_EMAIL_ASKED }
+          : call.name === 'send_email' && !refs.has('d1') && ![...actions, ...calls].some((x) => x.name === 'draft_email')
           ? sendReminderNow(context, tz, spanishOut, userId)
           : call.name === 'add_event'
             ? // guests are invited by email: addresses checked, then her yes (the ones of a meeting being moved are already invited)
@@ -876,8 +884,12 @@ export function yesToNothing(message: string, lastReply = ''): boolean {
   const question = asking(lastReply)
   return !question || ANYTHING_ELSE.test(question)
 }
+const GONE = /(?<!\p{L})(en camino|enviad[oa]s?|(?:lo|se) envi[eéó]|on its way|sent)(?!\p{L})/iu
+/** Pamina had just said an email went out, and all she says is yes. (One that failed is still on her screen.) */
+export const emailGone = (message: string, lastReply = ''): boolean =>
+  yesToNothing(message, lastReply) && GONE.test(lastReply) && !/(?<!\p{L})(no|not|couldn't|didn't)(?!\p{L})/iu.test(lastReply)
 const NO_EMAIL_ASKED =
-  'Not drafted: she only said yes, and you had asked her nothing about an email. An email she already confirmed is on its way: never draft it again. Answer in one short sentence, without saying that you drafted or sent anything new.'
+  'Not done: she only said yes, and you had asked her nothing about an email. The one she confirmed before did go out: never draft it again and never say it was not sent. Answer in one short sentence, without saying that you drafted or sent anything new.'
 
 const ALREADY =
   'Not added: this exact reminder is already on her list, saved in an earlier turn. Do not add it again, do not apologize and do not say it was not saved. If she asked for nothing new, just answer what she said in one short sentence.'
