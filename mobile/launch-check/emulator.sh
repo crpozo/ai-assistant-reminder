@@ -5,12 +5,12 @@ set -eu
 IMAGE="$1"
 SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
 TOOLS="$SDK/cmdline-tools/latest/bin"
-yes | "$TOOLS/sdkmanager" --licenses > /dev/null 2>&1 || true
-"$TOOLS/sdkmanager" --install "$IMAGE" emulator platform-tools > /dev/null
+(yes || true) | "$TOOLS/sdkmanager" --licenses > /dev/null 2>&1 || true
+(yes || true) | "$TOOLS/sdkmanager" --install "$IMAGE" emulator platform-tools > /dev/null
 echo no | "$TOOLS/avdmanager" create avd --force -n launch -k "$IMAGE" -d pixel_7 > /dev/null
-nohup "$SDK/emulator/emulator" -avd launch -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -memory 4096 > emulator.log 2>&1 &
+nohup "$SDK/emulator/emulator" -avd launch -no-window -no-snapshot -gpu swiftshader_indirect -noaudio -no-boot-anim -no-metrics > emulator.log 2>&1 &
 export PATH="$SDK/platform-tools:$PATH"
-adb wait-for-device
+timeout 240 adb wait-for-device || { echo "The emulator did not come up:"; tail -40 emulator.log; exit 1; }
 for i in $(seq 1 120); do
   [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break
   sleep 5

@@ -1,11 +1,8 @@
 {
   "playRun": "51514157022",
   "images": [
-    "system-images;android-36.1;google_apis_ps16k;x86_64",
-    "system-images;android-37.0;google_apis;x86_64",
-    "system-images;android-37.2;google_apis;x86_64",
-    "system-images;android-37.2;google_apis_ps16k;x86_64",
-    "system-images;android-38.0-beta2;google_apis_ps16k;x86_64"
+    "system-images;android-35;google_apis;x86_64",
+    "system-images;android-37.2;google_apis_ps16k;x86_64"
   ],
   "build": false
 }
