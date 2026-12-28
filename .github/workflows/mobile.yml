@@ -71,7 +71,10 @@ jobs:
             echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD. See docs/android.md."
             exit 1
           fi
-          bash ./gradlew --no-daemon bundleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64
+          # Built as the test version is (no minify): minified, the app closed as soon as it left the sign-in screen
+          # ("Didn't find a correct constructor": the sphere's view lost the one Expo looks for). The launch check
+          # (android-launch.yml) opens this very bundle on an emulated phone.
+          bash ./gradlew --no-daemon bundleRelease -PreactNativeArchitectures=arm64-v8a,armeabi-v7a,x86_64 -Pandroid.enableMinifyInReleaseBuilds=false
           trap 'rm -f "$RUNNER_TEMP/upload.p12"' EXIT
           (umask 077 && printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/upload.p12")
           AAB=app/build/outputs/bundle/release/app-release.aab

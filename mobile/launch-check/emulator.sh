@@ -20,4 +20,5 @@ for i in $(seq 1 120); do
 done
 [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] || { echo "The phone did not start"; tail -30 emulator.log; exit 1; }
 adb shell input keyevent 82 || true
+sleep 45 # the home screen and Google's apps settle
 echo "PHONE: Android $(adb shell getprop ro.build.version.release | tr -d '\r') (API $(adb shell getprop ro.build.version.sdk | tr -d '\r')), page size $(adb shell getconf PAGE_SIZE | tr -d '\r'), $(adb shell getprop ro.product.cpu.abi | tr -d '\r')"

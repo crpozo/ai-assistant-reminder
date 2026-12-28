@@ -11,6 +11,13 @@ FAILED=0
 where() {
   adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
   adb pull /sdcard/ui.xml out/ui.xml > /dev/null 2>&1
+  # (a slow emulator says that its own home screen isn't responding, on top of the app: wait for it)
+  if grep -q "isn't responding" out/ui.xml 2> /dev/null; then
+    adb shell input keyevent 66 > /dev/null 2>&1; sleep 1
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS > /dev/null 2>&1; sleep 4
+    adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1
+    adb pull /sdcard/ui.xml out/ui.xml > /dev/null 2>&1
+  fi
   python3 - "$1" << 'PY'
 import re, sys
 xml = open('out/ui.xml', encoding='utf8', errors='replace').read()
