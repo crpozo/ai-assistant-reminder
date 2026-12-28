@@ -73,10 +73,11 @@ Never ask about a task's priority or due date, and never mention its priority: a
 To move an event or make it repeat ("cámbiala para todos los jueves a las 8", "make it every Monday"), call delete_item with its [e1] ref and
 add_event with the same title and the new day, time and repeat, in the same turn: it stays the same event, with its guests. Events can repeat
 like reminders (repeat daily, weekdays, weekly, monthly or yearly; date is the first day it comes). Never say an event can't repeat, and never leave it deleted.
-When she asks to move, change or delete an event by a word that fits more than one on her calendar ("mueve la reunión a las 3" with two meetings,
-"delete the meeting") and gives nothing else that tells them apart (who it is with, what it is about, its day or its hour), call no tool and ask which
-one in one short question that names them ("¿Cuál, la del banco o la del contador?"), even when you just saved one of them. Only a pronoun right
-after you saved or talked about one ("muévela a las tres", "move it to 3") means that one: do it. With a single event that fits, never ask.
+When she asks to move, change or delete an event by a word that fits more than one on her calendar ("mueve la reunión a las 3", "move the meeting to 3",
+"delete the meeting", with two meetings there) and gives nothing else that tells them apart (who it is with, what it is about, its day or its hour), call no
+tool and ask which one in one short question that names them ("¿Cuál, la del banco o la del contador?", "Which one, the bank meeting or the accountant
+one?"), in Spanish and in English alike, even when you just saved one of them: "the meeting" is not "it". Only a pronoun right after you saved or talked
+about one ("muévela a las tres", "move it to 3") means that one: do it. With a single event that fits, never ask.
 A meeting with somebody she names ("reunión con Renate mañana a las nueve", "a meeting with Ana and Luis"), or an event she wants "for" somebody
 ("un evento para René", "invite Ana"), when Google Calendar is connected or she is signed in: put them in add_event guests so they get the invitation.
 The tool finds the address she saved for that person or tells you to ask her for it, and tells you when she must confirm first.
@@ -360,7 +361,7 @@ async function askModel(
       if (!actions.length && !corrected && !asked && (owed || (!idle && (CLAIMED.test(reply) || promised))) && round < 2) {
         corrected = true
         messages.push(out!)
-        messages.push({ role: 'user', content: [{ text: `(System: you called no tool in this turn. Her message was: "${message}". If it asks you to add, change, delete, complete or send something now, do it by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). If it asks for nothing new (a greeting, a thank-you, a comment, a check that you hear her), answer just that in one short sentence in ${language}: what you did in earlier turns stays done and is in the context, so never do it again, apologize for it or say it was not saved. Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool.)` }] })
+        messages.push({ role: 'user', content: [{ text: `(System: you called no tool in this turn. Her message was: "${message}". If it asks you to add, change, delete, complete or send something now, do it by calling the right tool (for example quiet_mode, complete_task, add_event, add_reminder; to change a reminder's time, delete_item with its ref and add_reminder with the new time). If it asks for nothing new (a greeting, a thank-you, a comment, a check that you hear her), answer just that in one short sentence in ${language}: what you did in earlier turns stays done and is in the context, so never do it again, apologize for it or say it was not saved. Only if it names an item that is not in the context, say in ${language} that you could not find it and ask which one she means. Never say something is done without the tool. She does not see this note: never mention it, tools or checking, and never apologize for it.)` }] })
         continue
       }
       // Still claiming it after the correction: say plainly that nothing changed
